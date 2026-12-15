@@ -7,6 +7,7 @@ import MarkdownDocument from '../../components/MarkdownDocument.vue'
 import { createPaste, getConfig, errorText } from '../../api/pasteApi'
 import { markdownBytes, validateMarkdown, importMarkdown } from '../../utils/safeMarkdown'
 import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
+import { fmtBytes } from '../../utils/format'
 const router = useRouter()
 const media = window.matchMedia('(min-width: 960px)')
 const wide = ref(media.matches)
@@ -184,7 +185,7 @@ function drop(event) {
       <div class="compose-status paste-meta">
         <span>{{ lines }} 行</span>
         <span :class="{ 'over-limit': size > maxBytes }"
-          >{{ (size / 1024).toFixed(1) }} / {{ maxBytes / 1024 }} KiB</span
+          >{{ fmtBytes(size) }} / {{ fmtBytes(maxBytes) }}</span
         >
       </div>
       <div v-if="dragging" class="compose-drop" aria-live="polite">
