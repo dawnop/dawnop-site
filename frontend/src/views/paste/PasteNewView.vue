@@ -228,7 +228,7 @@ function drop(event) {
   overflow: hidden;
 }
 .compose-title {
-  padding: 24px var(--tool-panel-padding);
+  padding: 16px var(--tool-panel-padding);
 }
 .compose-title input {
   display: block;
@@ -239,8 +239,8 @@ function drop(event) {
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 22px;
-  font-weight: 500;
+  font-size: 18px;
+  font-weight: 600;
   line-height: 1.5;
 }
 .compose-title input::placeholder {
@@ -254,7 +254,7 @@ function drop(event) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 24px;
+  padding: 8px var(--tool-panel-padding);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
@@ -274,7 +274,7 @@ function drop(event) {
   border-radius: 0;
   resize: none;
   outline: none;
-  padding: 26px var(--tool-panel-padding);
+  padding: 18px var(--tool-panel-padding);
   color: var(--fg);
   background: var(--bg);
   font:
@@ -293,7 +293,7 @@ function drop(event) {
 .compose-preview {
   min-width: 0;
   min-height: 0;
-  padding: 26px var(--tool-panel-padding);
+  padding: 18px var(--tool-panel-padding);
   overflow: auto;
 }
 .is-split .compose-preview {
@@ -315,8 +315,10 @@ function drop(event) {
 .compose-status {
   display: flex;
   justify-content: space-between;
-  padding: 10px 24px;
+  padding: 8px var(--tool-panel-padding);
   border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
 }
 .over-limit {
   color: var(--el-color-danger);
@@ -343,7 +345,7 @@ function drop(event) {
   justify-content: space-between;
   gap: 20px;
   align-items: center;
-  margin-top: 24px;
+  margin-top: 16px;
 }
 .publish-actions {
   display: flex;
@@ -353,11 +355,7 @@ function drop(event) {
 .publish-actions .el-select {
   width: 100px;
 }
-.publish-actions :deep(.el-select__wrapper) {
-  min-height: 40px;
-}
 .publish-actions .el-button {
-  height: 40px;
   min-width: 88px;
   gap: 8px;
 }
@@ -374,23 +372,17 @@ function drop(event) {
 }
 @media (max-width: 600px) {
   .compose-heading {
-    margin-bottom: 24px;
+    margin-bottom: 16px;
   }
   .compose-title {
-    padding: 20px;
+    padding: 14px var(--tool-panel-padding);
   }
   .compose-title input {
-    font-size: 20px;
-  }
-  .compose-tools {
-    padding: 10px 16px;
+    font-size: 17px;
   }
   .compose-input,
   .compose-preview {
-    padding: 22px 20px;
-  }
-  .compose-status {
-    padding: 10px 16px;
+    padding: 16px var(--tool-panel-padding);
   }
   .compose-workspace {
     min-height: 320px;
@@ -401,8 +393,8 @@ function drop(event) {
   }
   .paste-publish {
     flex-wrap: wrap;
-    gap: 16px;
-    margin-top: 20px;
+    gap: 12px;
+    margin-top: 16px;
   }
   .publish-visibility {
     width: 100%;
@@ -419,11 +411,11 @@ function drop(event) {
     display: none;
   }
   .compose-title {
-    padding: 18px 16px;
+    padding: 12px var(--tool-panel-padding);
   }
   .compose-input,
   .compose-preview {
-    padding: 20px 16px;
+    padding: 14px var(--tool-panel-padding);
   }
 }
 </style>
