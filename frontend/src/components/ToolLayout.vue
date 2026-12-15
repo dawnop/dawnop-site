@@ -1,16 +1,18 @@
 <script setup>
-// Drop 和 Paste 共用页面尺度，功能区通过插槽提供。
+// Drop 和 Paste 共用页面骨架，视觉与后台一致（令牌见 assets/admin.css 的 .tool-page）。
 defineProps({ name: { type: String, required: true } })
 </script>
 
 <template>
   <div class="tool-page">
     <header class="tool-header">
-      <span class="tool-brand">
-        <img src="/logo.svg" alt="" width="26" height="26" />
-        <span>dawnop</span><span class="tool-name">{{ name }}</span>
-      </span>
-      <slot name="nav" />
+      <div class="tool-header-inner">
+        <span class="tool-brand">
+          <img src="/logo.svg" alt="" width="24" height="24" />
+          <span>dawnop</span><span class="tool-name">{{ name }}</span>
+        </span>
+        <slot name="nav" />
+      </div>
     </header>
     <main class="tool-main"><slot /></main>
   </div>
@@ -18,18 +20,23 @@ defineProps({ name: { type: String, required: true } })
 
 <style>
 .tool-page {
-  --tool-panel-padding: 28px;
-  --tool-heading-gap: 32px;
+  --tool-panel-padding: 24px;
+  --tool-heading-gap: 20px;
   min-height: 100dvh;
-  padding: 0 32px;
-  background: var(--bg);
+  background: var(--layout-bg);
   color: var(--fg);
 }
+/* 顶栏同后台：白底、56px、底部分隔线 */
 .tool-header {
-  max-width: 1040px;
-  height: 88px;
-  margin: 0 auto;
+  height: 56px;
+  padding: 0 20px;
+  background: var(--container);
   border-bottom: 1px solid var(--border);
+}
+.tool-header-inner {
+  max-width: 960px;
+  height: 100%;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -39,9 +46,9 @@ defineProps({ name: { type: String, required: true } })
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: -0.5px;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--fg);
   white-space: nowrap;
 }
 .tool-brand img {
@@ -55,36 +62,37 @@ defineProps({ name: { type: String, required: true } })
   width: 100%;
   max-width: 960px;
   margin: 0 auto;
-  padding: 54px 0 64px;
+  padding: 20px clamp(14px, 2.2vw, 28px) 32px;
 }
 .tool-page .tool-heading {
   margin: 0;
-  font-size: clamp(26px, 3.3vw, 36px);
-  line-height: 1.35;
+  font-size: 22px;
+  line-height: 1.4;
   font-weight: 600;
-  letter-spacing: -0.8px;
+  letter-spacing: -0.4px;
   color: var(--fg);
   overflow-wrap: anywhere;
 }
 .tool-page .tool-panel {
-  background: var(--bg);
+  background: var(--container);
   border: 1px solid var(--border);
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
 }
 .tool-page .tool-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  height: 40px;
-  padding: 9px 15px;
+  gap: 6px;
+  height: 32px;
+  padding: 8px 15px;
   border: 0;
   border-radius: var(--el-border-radius-base);
   background: var(--accent);
-  color: var(--bg);
+  color: #fff;
   font: inherit;
-  font-size: var(--el-font-size-base);
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1;
   text-decoration: none;
   cursor: pointer;
 }
@@ -97,14 +105,14 @@ defineProps({ name: { type: String, required: true } })
 }
 .tool-page .tool-state {
   max-width: 540px;
-  margin: 42px auto 0;
+  margin: 24px auto 0;
   padding: 40px 32px;
   text-align: center;
 }
 .tool-state h1,
 .tool-state h2 {
   margin: 0 0 12px;
-  font-size: 24px;
+  font-size: 18px;
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -132,15 +140,14 @@ defineProps({ name: { type: String, required: true } })
 }
 @media (max-width: 760px) {
   .tool-page {
-    --tool-panel-padding: 20px;
-    --tool-heading-gap: 24px;
-    padding: 0 20px;
+    --tool-panel-padding: 16px;
+    --tool-heading-gap: 16px;
   }
   .tool-header {
-    height: 70px;
+    padding: 0 12px;
   }
   .tool-main {
-    padding: 32px 0 40px;
+    padding: 14px 14px 24px;
   }
   .tool-page .tool-state {
     margin-top: 16px;
@@ -149,10 +156,9 @@ defineProps({ name: { type: String, required: true } })
 }
 @media (max-width: 380px) {
   .tool-page {
-    --tool-panel-padding: 16px;
-    padding: 0 12px;
+    --tool-panel-padding: 14px;
   }
-  .tool-header {
+  .tool-header-inner {
     gap: 12px;
   }
 }

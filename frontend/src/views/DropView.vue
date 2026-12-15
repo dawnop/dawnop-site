@@ -475,7 +475,7 @@ onUnmounted(() => {
   color: var(--accent);
   font-size: var(--el-font-size-extra-small);
   font-weight: 600;
-  letter-spacing: 2px;
+  letter-spacing: 1px;
 }
 .intro {
   margin-bottom: var(--tool-heading-gap);
@@ -483,7 +483,7 @@ onUnmounted(() => {
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 270px;
-  gap: 24px;
+  gap: 16px;
   align-items: start;
 }
 .upload-panel {
@@ -497,7 +497,7 @@ onUnmounted(() => {
   gap: 12px;
 }
 .panel-heading {
-  margin-bottom: 22px;
+  margin-bottom: 16px;
 }
 h2 {
   margin: 0;
@@ -537,10 +537,10 @@ h2 {
 .zone {
   border: 1px dashed var(--el-border-color);
   border-radius: var(--el-border-radius-base);
-  padding: 36px 16px 25px;
+  padding: 28px 16px 20px;
   text-align: center;
   cursor: pointer;
-  background: var(--bg);
+  background: var(--container);
   transition:
     border-color 0.18s,
     background 0.18s;
@@ -590,8 +590,8 @@ h2 {
 }
 .zone h3 {
   margin: 0 0 5px;
-  font-weight: 550;
-  font-size: 18px;
+  font-weight: 600;
+  font-size: 16px;
   color: var(--fg);
 }
 .choose-button {
@@ -611,7 +611,7 @@ button.choose-button:hover {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin: 15px 0 28px;
+  margin: 12px 0 20px;
   color: var(--muted);
   font-size: var(--el-font-size-extra-small);
   line-height: 1.8;
@@ -621,7 +621,7 @@ button.choose-button:hover {
 }
 .list {
   border-top: 1px solid var(--border);
-  padding-top: 20px;
+  padding-top: 16px;
 }
 .list-head {
   margin-bottom: 16px;
@@ -659,7 +659,7 @@ button.choose-button:hover {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 15px 0;
+  padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
 .row:last-child {
@@ -725,7 +725,7 @@ button.choose-button:hover {
   color: var(--el-color-danger);
 }
 .details-panel {
-  padding: 26px 24px;
+  padding: 20px 24px;
 }
 .destination-icon {
   display: grid;
@@ -743,15 +743,16 @@ button.choose-button:hover {
   font-size: var(--el-font-size-extra-small);
 }
 .destination-name {
-  font-size: 20px;
-  margin: 8px 0 20px;
+  font-size: 18px;
+  font-weight: 600;
+  margin: 8px 0 16px;
   overflow-wrap: anywhere;
 }
 .facts {
   margin: 0;
 }
 .facts > div {
-  padding: 15px 0;
+  padding: 12px 0;
   border-top: 1px solid var(--border);
 }
 .facts dt {
@@ -800,10 +801,10 @@ button.choose-button:hover {
 @media (max-width: 760px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
-    gap: 20px;
+    gap: 12px;
   }
   .details-panel {
-    padding: 22px 20px;
+    padding: 16px;
   }
   .destination-icon {
     display: none;

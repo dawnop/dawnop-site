@@ -154,14 +154,14 @@ function duplicate() {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 18px;
-  margin-top: 14px;
+  margin-top: 8px;
 }
 .detail-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 20px;
+  padding: 8px var(--tool-panel-padding);
   border-bottom: 1px solid var(--border);
 }
 .detail-actions {
@@ -192,20 +192,20 @@ function duplicate() {
 }
 @media (max-width: 600px) {
   .detail-heading {
-    margin-bottom: 24px;
+    margin-bottom: 16px;
   }
   .detail-meta {
     gap: 6px 14px;
   }
   .detail-toolbar {
-    padding: 10px 12px;
+    padding: 6px 12px;
     gap: 8px;
   }
   .detail-copy-link {
     display: none;
   }
   .detail-body {
-    padding: 24px 20px 32px;
+    padding: 16px var(--tool-panel-padding) 24px;
   }
   .detail-actions {
     gap: 0;
@@ -216,10 +216,10 @@ function duplicate() {
 }
 @media (max-width: 380px) {
   .detail-toolbar {
-    padding: 10px 8px;
+    padding: 6px 8px;
   }
   .detail-body {
-    padding: 22px 16px 28px;
+    padding: 14px var(--tool-panel-padding) 20px;
   }
   .paste-tabs button {
     min-width: 48px;

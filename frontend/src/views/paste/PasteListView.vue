@@ -142,7 +142,7 @@ watch(() => route.fullPath, load, { immediate: true })
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
   margin-bottom: var(--tool-heading-gap);
 }
 .paste-index-heading {
@@ -156,7 +156,8 @@ watch(() => route.fullPath, load, { immediate: true })
   align-items: center;
   width: 300px;
   min-width: 0;
-  border: 1px solid var(--border);
+  background: var(--container);
+  border: 1px solid var(--border-strong);
   border-radius: var(--el-border-radius-base);
 }
 .paste-search:focus-within {
@@ -188,9 +189,9 @@ watch(() => route.fullPath, load, { immediate: true })
 }
 .paste-row {
   display: flex;
-  gap: 24px;
+  gap: 16px;
   align-items: center;
-  padding: 26px 12px;
+  padding: 16px 12px;
   margin: 0 -12px;
   color: var(--fg);
   text-decoration: none;
@@ -208,7 +209,7 @@ watch(() => route.fullPath, load, { immediate: true })
 }
 .paste-row h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.5;
   overflow: hidden;
@@ -219,8 +220,8 @@ watch(() => route.fullPath, load, { immediate: true })
   color: var(--accent);
 }
 .paste-row p {
-  margin: 8px 0 14px;
-  font-size: 14px;
+  margin: 6px 0 10px;
+  font-size: 13px;
   color: var(--muted);
   line-height: 1.7;
   display: -webkit-box;
@@ -242,7 +243,7 @@ watch(() => route.fullPath, load, { immediate: true })
   color: var(--accent);
 }
 .paste-skeleton .el-skeleton {
-  padding: 26px 0;
+  padding: 16px 0;
   border-top: 1px solid var(--border);
 }
 .paste-skeleton :deep(.el-skeleton__h3) {
@@ -260,7 +261,7 @@ watch(() => route.fullPath, load, { immediate: true })
 }
 .paste-pagination {
   justify-content: center;
-  margin-top: 28px;
+  margin-top: 20px;
 }
 @media (max-width: 600px) {
   .paste-pagination :deep(.el-pager li),
@@ -272,19 +273,19 @@ watch(() => route.fullPath, load, { immediate: true })
   .paste-index-head {
     align-items: stretch;
     flex-direction: column;
-    gap: 20px;
-    margin-bottom: 24px;
+    gap: 12px;
+    margin-bottom: 16px;
   }
   .paste-search {
     width: 100%;
   }
   .paste-row {
-    padding-top: 22px;
-    padding-bottom: 22px;
-    gap: 16px;
+    padding-top: 14px;
+    padding-bottom: 14px;
+    gap: 12px;
   }
   .paste-row h2 {
-    font-size: 18px;
+    font-size: 15px;
   }
 }
 </style>

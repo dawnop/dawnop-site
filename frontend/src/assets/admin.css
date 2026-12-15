@@ -1,8 +1,9 @@
 /* 后台（Ant Design Pro 亮色风）设计令牌与共享样式。
-   全部作用域限定在 .admin / .login-page，前台样式不受影响。 */
+   令牌限定在 .admin / .login-page / .tool-page（Drop、Paste 公开页共用），前台样式不受影响。 */
 
 .admin,
-.login-page {
+.login-page,
+.tool-page {
   --accent: #1677ff; /* Ant 主色 */
   --accent-hover: #4096ff;
   --accent-active: #0958d9;
