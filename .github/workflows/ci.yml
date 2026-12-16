@@ -90,7 +90,7 @@ jobs:
           shellcheck -x backend-dawn/deploy/*.sh backend-dawn/build.sh
           backend-dawn/scripts/mutant-shard.sh
           backend-dawn/scripts/*/run.sh scripts/fetch-dawn*.sh
-          deploy/*.sh client/scripts/*.sh client/e2e/run.sh
+          deploy/*.sh client/scripts/*.sh client/e2e/run.sh scripts/check-client-version.sh
 
   backend:
     runs-on: ubuntu-latest
@@ -857,8 +857,14 @@ jobs:
         run: go test ./...
         working-directory: client
 
+      # client/VERSION is the one source; the page must agree with it.
+      - name: version matches the download page
+        run: scripts/check-client-version.sh
+
+      # No argument: build.sh reads client/VERSION, so the artifact reports
+      # exactly the version the /net page advertises.
       - name: cross-compile
-        run: client/scripts/build.sh "dev-${GITHUB_SHA::7}"
+        run: client/scripts/build.sh
 
       - uses: actions/upload-artifact@v4
         with:

@@ -331,7 +331,7 @@ pytest tests/test_articles.py::test_x   # 单个测试
 # ---- 客户端 dawnnet（Go 1.26，不用 Python）----
 client/scripts/fetch-easytier.sh        # 先取钉死版本的 EasyTier（校验 sha256），产物在 .gitignore
 cd client && go vet ./... && go test ./...     # 无 EasyTier 时加 -tags noembed
-client/scripts/build.sh 0.1.0           # 五平台交叉编译到 client/dist/ + SHA256SUMS
+client/scripts/build.sh                 # 五平台交叉编译到 client/dist/ + SHA256SUMS；版本默认读 client/VERSION（须与 frontend/src/utils/dawnnet.js 一致，CI 校验）
 client/e2e/run.sh <dawnnet> <easytier目录>  # 端到端；WSL2 上加 E2E_SOCKS_LISTEN=0.0.0.0
 
 # ---- 前端 ----

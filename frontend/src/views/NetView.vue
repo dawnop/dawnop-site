@@ -114,6 +114,16 @@ dawnnet leave</pre>
       <pre class="net-code">
 ssh -o ProxyCommand="ncat --proxy 127.0.0.1:1080 --proxy-type socks5 %h %p" \
     -p &lt;ssh 端口&gt; &lt;用户&gt;@&lt;虚拟 IP&gt; &lt;命令&gt;</pre>
+      <p>没有 ncat 的话，OpenBSD 版 <code>nc</code> 等价：</p>
+      <pre class="net-code">
+ssh -o ProxyCommand="nc -X 5 -x 127.0.0.1:1080 %h %p" \
+    -p &lt;ssh 端口&gt; &lt;用户&gt;@&lt;虚拟 IP&gt; &lt;命令&gt;</pre>
+      <p>
+        Windows 自带的 OpenSSH 客户端没有现成的 SOCKS 工具，可借用 Git for Windows 自带的
+        <code>connect.exe</code>（路径按实际安装位置调整）：
+      </p>
+      <pre class="net-code">
+ssh -o ProxyCommand="\"C:/Program Files/Git/mingw64/bin/connect.exe\" -S 127.0.0.1:1080 %h %p" -p &lt;ssh 端口&gt; &lt;用户&gt;@&lt;虚拟 IP&gt; &lt;命令&gt;</pre>
 
       <h3>WinPE / 受限环境</h3>
       <p>

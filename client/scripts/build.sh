@@ -3,12 +3,20 @@
 # dist/SHA256SUMS. Needs the bundles from fetch-easytier.sh. Pure Go
 # (CGO_ENABLED=0), so one host builds all targets.
 #
-# usage: client/scripts/build.sh [version]    (default: "dev")
+# usage: client/scripts/build.sh [version]
+#
+# The version defaults to the contents of client/VERSION, the single source of
+# truth: CI builds with it, and scripts/check-client-version.sh makes CI fail if
+# the download page (frontend/src/utils/dawnnet.js) names a different one. The
+# binary reports exactly that string, with no commit suffix, so what a release
+# ships is what the page advertises. An explicit argument overrides it, for
+# ad-hoc builds (e.g. "dev-<sha>").
 set -euo pipefail
 
-version="${1:-dev}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 client="$(cd "$here/.." && pwd)"
+version="${1:-$(tr -d '[:space:]' <"$client/VERSION")}"
+[ -n "$version" ] || { echo "empty version" >&2; exit 1; }
 dist="$client/dist"
 rm -rf "$dist"
 mkdir -p "$dist"

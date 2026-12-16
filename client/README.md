@@ -54,6 +54,19 @@ ssh -o ProxyCommand="ncat --proxy 127.0.0.1:1080 --proxy-type socks5 %h %p" \
     -p <ssh-port> <user>@<virtual-ip> <command>
 ```
 
+Without `ncat`, OpenBSD netcat (`nc`) does the same:
+
+```
+ssh -o ProxyCommand="nc -X 5 -x 127.0.0.1:1080 %h %p" \
+    -p <ssh-port> <user>@<virtual-ip> <command>
+```
+
+On Windows, the OpenSSH client that ships with the system has no SOCKS tool of its own, but Git for Windows includes `connect.exe`, which speaks SOCKS5 with `-S`:
+
+```
+ssh -o ProxyCommand="\"C:/Program Files/Git/mingw64/bin/connect.exe\" -S 127.0.0.1:1080 %h %p" -p <ssh-port> <user>@<virtual-ip> <command>
+```
+
 `dawnnet licenses` prints the licenses of dawnnet, the bundled EasyTier (LGPL-3.0) and the Go dependencies, so the binary alone carries its notices.
 
 The run state (control secret, extracted binaries) lives in a directory that is created 0700 and, on every start, must be a real directory (no symlink), owned by the current user and closed to others, otherwise dawnnet refuses it. State files name their work directory only by a generated name and cleanup never deletes anything outside the state directory. On hosts without a user profile (WinPE) it falls back to a directory next to the executable, with the same checks, or pass `--state-dir`.
@@ -62,7 +75,7 @@ The run state (control secret, extracted binaries) lives in a directory that is 
 
 ```
 client/scripts/fetch-easytier.sh     # download + verify the pinned EasyTier, once
-client/scripts/build.sh 0.1.0        # five platforms into client/dist/ + SHA256SUMS
+client/scripts/build.sh              # five platforms into client/dist/ + SHA256SUMS; version from client/VERSION
 cd client && go vet ./... && go test ./...
 client/e2e/run.sh <dawnnet binary> <dir with easytier-core and easytier-cli>
 ```
