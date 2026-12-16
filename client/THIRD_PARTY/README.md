@@ -47,12 +47,17 @@ of the embedded copy.
 
 ## Go modules
 
-| Module | License | File |
-|--------|---------|------|
-| golang.org/x/crypto | BSD-3-Clause | [`golang-x-crypto-LICENSE.txt`](golang-x-crypto-LICENSE.txt) |
-| golang.org/x/sys | BSD-3-Clause | [`golang-x-sys-LICENSE.txt`](golang-x-sys-LICENSE.txt) |
-| github.com/pkg/sftp | BSD-2-Clause | [`pkg-sftp-LICENSE.txt`](pkg-sftp-LICENSE.txt) |
-| github.com/kr/fs | BSD-3-Clause | [`kr-fs-LICENSE.txt`](kr-fs-LICENSE.txt) |
+Every Go module linked into the binary, including tailscale.com and tailcat
+(BSD-3-Clause, the `remote`/`connect` transport) with their transitive
+dependencies (gVisor, wireguard-go, ...), and the Go standard library, has its
+license text in [`go-modules.txt`](go-modules.txt), together with the exact
+module versions. The file is generated, not hand-written:
+
+    client/scripts/third_party.py generate
+
+`client/scripts/third_party.py check` runs in CI and fails when go.mod needs a
+module (or version) the file does not list, so a new dependency cannot ship
+without its license.
 
 ## Certificates
 

@@ -960,6 +960,10 @@ jobs:
       - name: tailcat e2e
         run: client/e2e/tailcat.sh
 
+      # THIRD_PARTY/go-modules.txt must list every module go.mod links in.
+      - name: third-party licenses are complete
+        run: python3 -I client/scripts/third_party.py check
+
       # client/VERSION is the one source; the page must agree with it.
       - name: version matches the download page
         run: scripts/check-client-version.sh
