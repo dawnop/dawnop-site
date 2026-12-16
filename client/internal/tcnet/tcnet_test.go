@@ -210,3 +210,104 @@ func TestRegionValidation(t *testing.T) {
 		t.Fatalf("zero DERP: %v %v", r, err)
 	}
 }
+
+// With a live ssh session, cancelling Forward and closing the remote must both
+// return promptly (this used to hang: the relay loops of an open session were
+// never told to stop).
+func TestShutdownWithLiveSessionIsBounded(t *testing.T) {
+	for _, forceDERP := range []bool{false, true} {
+		name := "direct"
+		if forceDERP {
+			name = "derp"
+		}
+		t.Run(name, func(t *testing.T) {
+			if forceDERP {
+				t.Setenv("TS_DEBUG_ALWAYS_USE_DERP", "1")
+			}
+			d := localDERP(t)
+			good := signer(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			r, err := Start(ctx, d, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := sshd.New([]ssh.PublicKey{good.PublicKey()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Logf = func(string, ...any) {}
+			s.Attach(r.Listener)
+			go func() { _ = s.Serve() }()
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fctx, stop := context.WithCancel(context.Background())
+			fdone := make(chan struct{})
+			go func() { defer close(fdone); _ = Forward(fctx, NewClient(r.Addr, d, nil), ln, nil) }()
+
+			cl, err := dialSSH(ln.Addr().String(), good)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cl.Close()
+			sess, err := cl.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sess.Start("sleep 60"); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(500 * time.Millisecond)
+
+			t0 := time.Now()
+			stop()
+			select {
+			case <-fdone:
+			case <-time.After(8 * time.Second):
+				t.Fatal("Forward still running 8 s after cancel with a live session")
+			}
+			t.Logf("Forward returned after %v", time.Since(t0))
+
+			t0 = time.Now()
+			done := make(chan struct{})
+			go func() { s.Close(); _ = r.Close(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(8 * time.Second):
+				t.Fatal("remote close still running 8 s after start with a live session")
+			}
+			t.Logf("remote closed after %v", time.Since(t0))
+		})
+	}
+}
+
+// Path status comes from tailscale's status API: with direct paths forbidden
+// both ends must report the relay, not a direct endpoint.
+func TestPathReportsRelayWhenForced(t *testing.T) {
+	t.Setenv("TS_DEBUG_ALWAYS_USE_DERP", "1")
+	d := localDERP(t)
+	good := signer(t)
+	r := startRemote(t, d, nil, good.PublicKey())
+	c := NewClient(r.Addr, d, nil)
+	defer BoundedClose(c)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := c.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ClientPath(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Direct() || p.Relay == "" || p.RTT <= 0 {
+		t.Fatalf("client path = %+v, want relayed with an rtt", p)
+	}
+	ps := r.Paths()
+	if len(ps) != 1 || ps[0].Direct() || ps[0].Relay == "" {
+		t.Fatalf("remote paths = %+v, want one relayed client", ps)
+	}
+	t.Log(p.String(), "|", ps[0].String())
+}

@@ -90,6 +90,15 @@ func ParseNodeKeys(list []string) ([]key.NodePublic, error) {
 	return out, nil
 }
 
+// quiet turns a nil logger into a silent one; tailcat would otherwise fall
+// back to log.Printf and print its engine chatter.
+func quiet(logf func(string, ...any)) func(string, ...any) {
+	if logf == nil {
+		return func(string, ...any) {}
+	}
+	return logf
+}
+
 // Remote is a running tailcat server. Close ends it and invalidates Addr.
 type Remote struct {
 	Addr     tailcat.Addr
@@ -106,9 +115,7 @@ func Start(ctx context.Context, d DERP, allow []key.NodePublic, logf func(string
 		return nil, err
 	}
 	s := &tailcat.Server{Region: region, DERPMapURL: d.MapURL}
-	if logf != nil {
-		s.Logf = logf
-	}
+	s.Logf = quiet(logf)
 	if len(allow) > 0 {
 		var ks tailcat.KeySet
 		for _, k := range allow {
@@ -127,7 +134,8 @@ func Start(ctx context.Context, d DERP, allow []key.NodePublic, logf func(string
 // Close stops the server.
 func (r *Remote) Close() error {
 	_ = r.Listener.Close()
-	return r.srv.Close()
+	BoundedClose(r.srv)
+	return nil
 }
 
 // NewClient makes a tailcat client for addr with an ephemeral node key. The
@@ -136,20 +144,65 @@ func (r *Remote) Close() error {
 // --allow list needs.
 func NewClient(addr tailcat.Addr, d DERP, logf func(string, ...any)) *tailcat.Client {
 	c := &tailcat.Client{Server: addr, DERPMapURL: d.MapURL}
-	if logf != nil {
-		c.Logf = logf
-	}
+	c.Logf = quiet(logf)
 	return c
 }
 
 // Forward relays connections accepted on local to SSHPort of the tailcat
 // server c talks to, until ctx ends. The client starts on the first
 // connection and is shared by all of them; Forward closes it on return.
+//
+// When ctx ends every live relayed connection is closed (otherwise an open
+// ssh session keeps its copy loops, and so Forward, alive forever), and the
+// shutdown is bounded by closeGrace even if the tailcat client is slow to
+// close.
 func Forward(ctx context.Context, c *tailcat.Client, local net.Listener, logf func(string, ...any)) error {
-	defer c.Close()
-	go func() { <-ctx.Done(); _ = local.Close() }()
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	var (
+		mu     sync.Mutex
+		live   = map[net.Conn]struct{}{}
+		closed bool
+		wg     sync.WaitGroup
+	)
+	track := func(cs ...net.Conn) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return false
+		}
+		for _, c := range cs {
+			live[c] = struct{}{}
+		}
+		return true
+	}
+	untrack := func(cs ...net.Conn) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range cs {
+			delete(live, c)
+		}
+	}
+	shutdown := func() {
+		mu.Lock()
+		closed = true
+		for c := range live {
+			_ = c.Close()
+		}
+		mu.Unlock()
+		_ = local.Close()
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown()
+		case <-stop:
+		}
+	}()
+	defer func() {
+		shutdown()
+		boundedWait(func() { wg.Wait(); _ = c.Close() }, closeGrace)
+	}()
 	for {
 		lc, err := local.Accept()
 		if err != nil {
@@ -158,22 +211,47 @@ func Forward(ctx context.Context, c *tailcat.Client, local net.Listener, logf fu
 			}
 			return err
 		}
+		if !track(lc) {
+			_ = lc.Close()
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer untrack(lc)
 			defer lc.Close()
 			dctx, cancel := context.WithTimeout(ctx, dialTimeout)
 			rc, err := c.DialTCPPort(dctx, SSHPort)
 			cancel()
 			if err != nil {
-				if logf != nil {
+				if logf != nil && ctx.Err() == nil {
 					logf("dial remote: %v", err)
 				}
 				return
 			}
+			if !track(rc) {
+				_ = rc.Close()
+				return
+			}
+			defer untrack(rc)
 			defer rc.Close()
 			pipe(lc, rc)
 		}()
+	}
+}
+
+// closeGrace bounds how long shutdown may wait for tailcat and for relayed
+// connections; the address is dead once the process exits anyway.
+const closeGrace = 3 * time.Second
+
+// boundedWait runs f and returns when it finishes or after d, whichever is
+// first. A stuck f is abandoned, not stopped.
+func boundedWait(f func(), d time.Duration) {
+	done := make(chan struct{})
+	go func() { f(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
 	}
 }
 

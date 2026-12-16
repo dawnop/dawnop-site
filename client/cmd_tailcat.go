@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -37,14 +38,34 @@ relay options (both commands):
   --derp-cert-pin PIN     sha256-raw:<hex> certificate pin for a self-signed --derp relay
   --derp-stun-port N      STUN port of that relay (default 3478, -1 = none)
   --derpmap-url URL       fetch the DERP map from URL instead
+  --verbose               also print tailscale's internal log (or set DAWNNET_DEBUG=1)
 
 remote options:
   --allow KEY[,KEY...]    only these client node keys may connect (connect prints its key)
 `
 
 type tcFlags struct {
-	derp  tcnet.DERP
-	allow string
+	derp    tcnet.DERP
+	allow   string
+	verbose bool
+}
+
+// statusEvery is how often the path is checked; statusRefresh how often the
+// line is repeated unchanged so the round trip time stays current.
+const (
+	statusEvery   = 5 * time.Second
+	statusRefresh = 60 * time.Second
+)
+
+// logger returns the tailscale-internals logger: silent unless --verbose or
+// DAWNNET_DEBUG is set. It also silences the standard logger, which some
+// tailscale packages write to directly.
+func (t *tcFlags) logger(stderr io.Writer) func(string, ...any) {
+	if t.verbose || os.Getenv("DAWNNET_DEBUG") != "" {
+		return func(f string, a ...any) { fmt.Fprintf(stderr, "[tailcat] "+f+"\n", a...) }
+	}
+	log.SetOutput(io.Discard)
+	return nil
 }
 
 func (t *tcFlags) register(fs *flag.FlagSet, withAllow bool) {
@@ -52,6 +73,7 @@ func (t *tcFlags) register(fs *flag.FlagSet, withAllow bool) {
 	fs.StringVar(&t.derp.CertPin, "derp-cert-pin", "", "")
 	fs.IntVar(&t.derp.STUNPort, "derp-stun-port", 0, "")
 	fs.StringVar(&t.derp.MapURL, "derpmap-url", "", "")
+	fs.BoolVar(&t.verbose, "verbose", false, "")
 	if withAllow {
 		fs.StringVar(&t.allow, "allow", "", "")
 	}
@@ -124,21 +146,12 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r, err := tcnet.Start(ctx, t.derp, nk, nil)
+	r, err := tcnet.Start(ctx, t.derp, nk, t.logger(stderr))
 	if err != nil {
 		return err
 	}
 	ssh.Attach(r.Listener)
-	// Closing a tailcat server with live sessions can take long; the address is
-	// dead once the process exits anyway, so bound the wait.
-	defer func() {
-		closed := make(chan struct{})
-		go func() { ssh.Close(); _ = r.Close(); close(closed) }()
-		select {
-		case <-closed:
-		case <-time.After(3 * time.Second):
-		}
-	}()
+	defer func() { ssh.Close(); _ = r.Close() }()
 
 	fmt.Fprintf(stdout, "address    : %s\n", r.Addr)
 	fmt.Fprintf(stdout, "host key   : %s (new on every start)\n", ssh.Fingerprint)
@@ -148,6 +161,10 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\non the other machine:\n  dawnnet connect %s\n", r.Addr)
 	fmt.Fprintf(stdout, "\nThe address stops working when this process exits. Press Ctrl-C to stop.\n")
+
+	go tcnet.Watch(ctx, statusEvery, statusRefresh,
+		func(context.Context) ([]tcnet.Path, error) { return r.Paths(), nil },
+		func(line string) { fmt.Fprintf(stdout, "[path] %s\n", line) })
 
 	done := make(chan error, 1)
 	go func() { done <- ssh.Serve() }()
@@ -196,12 +213,23 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Bind first, so a busy port fails at once. Connections that arrive while
+	// the tunnel comes up wait in the kernel's accept queue instead of being
+	// refused, and "ready" is printed only after the remote has answered.
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}
-	logf := func(f string, a ...any) { fmt.Fprintf(stderr, "[tailcat] "+f+"\n", a...) }
-	c := tcnet.NewClient(tailcat.Addr(addr), t.derp, nil)
+	defer ln.Close()
+	c := tcnet.NewClient(tailcat.Addr(addr), t.derp, t.logger(stderr))
+	fmt.Fprintf(stdout, "connecting ...\n")
+	if _, err := c.Ping(ctx); err != nil {
+		tcnet.BoundedClose(c)
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("reach remote: %w", err)
+	}
 	u := "<user>"
 	if cu, err := user.Current(); err == nil {
 		u = cu.Username
@@ -214,8 +242,17 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "forwarding : %s -> remote ssh\n", ln.Addr())
 	fmt.Fprintf(stdout, "\n  ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@%s <cmd>\n", lp.Port, u, lp.IP)
 	fmt.Fprintf(stdout, "  sftp -P %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@%s\n", lp.Port, u, lp.IP)
-	fmt.Fprintf(stdout, "\nPress Ctrl-C to stop.\n")
-	return tcnet.Forward(ctx, c, ln, logf)
+	fmt.Fprintf(stdout, "\nready. Press Ctrl-C to stop.\n")
+	go tcnet.Watch(ctx, statusEvery, statusRefresh,
+		func(pctx context.Context) ([]tcnet.Path, error) {
+			p, err := tcnet.ClientPath(pctx, c)
+			if err != nil {
+				return nil, err
+			}
+			return []tcnet.Path{p}, nil
+		},
+		func(line string) { fmt.Fprintf(stdout, "[path] %s\n", line) })
+	return tcnet.Forward(ctx, c, ln, func(f string, a ...any) { fmt.Fprintf(stderr, "[tailcat] "+f+"\n", a...) })
 }
 
 func splitList(s string) []string {
