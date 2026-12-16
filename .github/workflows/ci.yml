@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual reruns on main. A rebase merge whose push event never produced a run
+  # (2026-12-16, cd23dab) left main without the artifact deploy.sh needs.
+  workflow_dispatch:
 
 jobs:
   # This repo is public, and the convention is that the server's real IP and ssh
@@ -38,7 +41,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
             range="origin/${{ github.base_ref }}...HEAD"
-          elif [ "${{ github.event.before }}" = 0000000000000000000000000000000000000000 ]; then
+          elif [ -z "${{ github.event.before }}" ] || [ "${{ github.event.before }}" = 0000000000000000000000000000000000000000 ]; then
             range="HEAD~1..HEAD"
           else
             range="${{ github.event.before }}..HEAD"
