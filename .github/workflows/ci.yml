@@ -12,6 +12,15 @@ on:
   # (2026-12-16, cd23dab) left main without the artifact deploy.sh needs.
   workflow_dispatch:
 
+# A new push to a pull request cancels that PR's earlier run: three pushes in a
+# row used to leave three full runs fighting for the account's 20 runner slots.
+# Pushes to main and manual runs are never cancelled (deploy.sh needs every main
+# sha's artifact). They get a group of their own per run, because a group holds
+# one running and one pending run and a newer pending run replaces the older.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # This repo is public, and the convention is that the server's real IP and ssh
   # username live only in a private local note — the tree writes <user>@<server>.
