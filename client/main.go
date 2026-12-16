@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,6 +34,13 @@ import (
 	"github.com/dawnop/dawnop-site/client/internal/token"
 )
 
+// licenseFS carries the license texts so a copy of the binary alone is enough
+// to satisfy the notices it must carry (MIT, LGPL-3.0 for the bundled EasyTier,
+// the Go dependencies' licenses).
+//
+//go:embed LICENSE THIRD_PARTY
+var licenseFS embed.FS
+
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
@@ -44,6 +52,7 @@ usage:
   dawnnet join <code> [options]   join and stay connected until Ctrl-C
   dawnnet status                  show the running instance
   dawnnet leave                   stop the running instance
+  dawnnet licenses                print the licenses of dawnnet and everything it bundles
   dawnnet version
 
 join options:
@@ -55,6 +64,8 @@ join options:
   --ssh-port PORT      local port of the --remote ssh server (default: a free port)
   --easytier-bin PATH  use this easytier-core instead of the bundled one
   --socks5-listen IP   address of the SOCKS5 gateway (default 127.0.0.1; 0.0.0.0 shares it with the LAN)
+  --state-dir DIR      private directory for run state (default: user cache dir, or DAWNNET_STATE_DIR);
+                       status and leave accept it too
   --bind-device=false  do not bind sockets to the physical network card (WSL2, tests)
 `
 
@@ -72,9 +83,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "join":
 		err = cmdJoin(args[1:], stdout, stderr)
 	case "status":
-		err = cmdStatus(stdout)
+		err = cmdStatus(args[1:], stdout)
 	case "leave":
-		err = cmdLeave(stdout)
+		err = cmdLeave(args[1:], stdout)
+	case "licenses", "--licenses":
+		err = cmdLicenses(stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "dawnnet", version)
 	case "help", "--help", "-h":
@@ -95,6 +108,7 @@ type joinOpts struct {
 	name, server, easytierBin string
 	socks5, sshPort           int
 	socks5Listen              string
+	stateDir                  string
 	tun, remote               bool
 	bindDevice                bool
 	readyTimeout              time.Duration
@@ -111,6 +125,7 @@ func parseJoin(args []string, stderr io.Writer) (code string, o joinOpts, err er
 	fs.IntVar(&o.socks5, "socks5", 1080, "")
 	fs.IntVar(&o.sshPort, "ssh-port", 0, "")
 	fs.StringVar(&o.socks5Listen, "socks5-listen", "127.0.0.1", "")
+	fs.StringVar(&o.stateDir, "state-dir", os.Getenv("DAWNNET_STATE_DIR"), "")
 	fs.BoolVar(&o.tun, "tun", false, "")
 	fs.BoolVar(&o.remote, "remote", false, "")
 	fs.BoolVar(&o.bindDevice, "bind-device", true, "")
@@ -166,13 +181,18 @@ func cmdJoin(args []string, stdout, stderr io.Writer) (err error) {
 		}
 	}
 
+	if err := state.Init(o.stateDir, true); err != nil {
+		return err
+	}
 	// One instance at a time. A recorded instance that no longer answers is a
 	// leftover from a crash: clean it up and carry on.
 	if st, lerr := state.Load(); lerr == nil {
 		if st.Alive() {
 			return errors.New("dawnnet is already running here; run `dawnnet leave` first")
 		}
-		_ = os.RemoveAll(st.WorkDir)
+		if err := state.RemoveWork(st.WorkDir); err != nil {
+			fmt.Fprintln(stderr, "warning:", err)
+		}
 		state.Remove()
 	}
 	if o.socks5 > 0 {
@@ -196,11 +216,11 @@ func cmdJoin(args []string, stdout, stderr io.Writer) (err error) {
 	}
 	fmt.Fprintf(stdout, "joined as %q (device %s), network %q\n", o.name, resp.DeviceID, resp.NetworkName)
 
-	work, err := os.MkdirTemp("", "dawnnet-run-")
+	work, workName, err := state.NewWorkDir()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = state.RemoveWork(workName) }()
 
 	core, cli, err := locateBinaries(o.easytierBin, work)
 	if err != nil {
@@ -287,7 +307,7 @@ func cmdJoin(args []string, stdout, stderr io.Writer) (err error) {
 		}
 	})
 	if err := state.Save(state.State{
-		PID: os.Getpid(), CorePID: proc.Cmd.Process.Pid, WorkDir: work, CLI: cli,
+		PID: os.Getpid(), CorePID: proc.Cmd.Process.Pid, WorkDir: workName, CLI: cli,
 		RPCPort: cfg.RPCPort, Socks5Port: o.socks5, SSHPort: cfg.SSHPort,
 		DeviceID: resp.DeviceID, Network: resp.NetworkName, ExpiresAt: resp.ExpiresAt,
 		Server: o.server, CtlPort: ctlPort, CtlSecret: secret,
@@ -361,14 +381,32 @@ func portFree(port int) error {
 	return l.Close()
 }
 
-func cmdStatus(stdout io.Writer) error {
+// openState parses the optional --state-dir of status and leave and opens the
+// state directory read-only: a missing directory just means nothing runs.
+func openState(args []string) error {
+	fs := flag.NewFlagSet("state", flag.ContinueOnError)
+	dirFlag := fs.String("state-dir", os.Getenv("DAWNNET_STATE_DIR"), "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return state.Init(*dirFlag, false)
+}
+
+func staleCleanup(st state.State) {
+	_ = state.RemoveWork(st.WorkDir)
+	state.Remove()
+}
+
+func cmdStatus(args []string, stdout io.Writer) error {
+	if err := openState(args); err != nil {
+		return err
+	}
 	st, err := state.Load()
 	if err != nil {
 		return err
 	}
 	if !st.Alive() {
-		_ = os.RemoveAll(st.WorkDir)
-		state.Remove()
+		staleCleanup(st)
 		return state.ErrNone
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -397,14 +435,16 @@ func cmdStatus(stdout io.Writer) error {
 // cmdLeave stops the local instance. The server has no self-service leave
 // endpoint: the device credential stays valid until it expires or the
 // administrator removes the device, so leaving only ends the local process.
-func cmdLeave(stdout io.Writer) error {
+func cmdLeave(args []string, stdout io.Writer) error {
+	if err := openState(args); err != nil {
+		return err
+	}
 	st, err := state.Load()
 	if err != nil {
 		return err
 	}
 	if !st.Alive() {
-		_ = os.RemoveAll(st.WorkDir)
-		state.Remove()
+		staleCleanup(st)
 		return state.ErrNone
 	}
 	if _, err := state.Call(st.CtlPort, st.CtlSecret, "quit"); err != nil {
@@ -419,4 +459,27 @@ func cmdLeave(stdout io.Writer) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	return errors.New("the instance did not stop within 20 seconds")
+}
+
+// cmdLicenses prints dawnnet's own license, then the third-party notice, then
+// every license text under THIRD_PARTY.
+func cmdLicenses(w io.Writer) error {
+	order := []string{"LICENSE", "THIRD_PARTY/README.md"}
+	ents, err := licenseFS.ReadDir("THIRD_PARTY")
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if n := "THIRD_PARTY/" + e.Name(); !e.IsDir() && n != "THIRD_PARTY/README.md" {
+			order = append(order, n)
+		}
+	}
+	for _, name := range order {
+		b, err := licenseFS.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "==================== %s ====================\n%s\n", name, b)
+	}
+	return nil
 }

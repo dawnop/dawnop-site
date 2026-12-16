@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +26,18 @@ func TestParseJoinOrder(t *testing.T) {
 	_, o, _ := parseJoin([]string{"X", "--bind-device=false"}, io.Discard)
 	if o.bindDevice {
 		t.Error("--bind-device=false ignored")
+	}
+}
+
+func TestLicensesIncludeEverything(t *testing.T) {
+	var b strings.Builder
+	if err := cmdLicenses(&b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"MIT License", "GNU LESSER GENERAL PUBLIC LICENSE", "EasyTier", "v2.6.4", "BSD", "Npcap"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("licenses output lacks %q", want)
+		}
 	}
 }
