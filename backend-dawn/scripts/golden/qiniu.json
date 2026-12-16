@@ -3197,6 +3197,30 @@
      "detail": "address 长度必须在 16~1024 之间"
     }
    },
+   "host-key-not-ed25519": {
+    "status": 400,
+    "body": {
+     "detail": "host_key 必须是 ssh-ed25519 公钥行"
+    }
+   },
+   "host-key-bad-char": {
+    "status": 400,
+    "body": {
+     "detail": "host_key 含有不允许的字符"
+    }
+   },
+   "host-key-too-long": {
+    "status": 400,
+    "body": {
+     "detail": "host_key 必须是 ssh-ed25519 公钥行"
+    }
+   },
+   "host-key-number": {
+    "status": 422,
+    "body": {
+     "detail": "host_key 必须是字符串"
+    }
+   },
    "missing-name": {
     "status": 422,
     "body": {
@@ -3274,6 +3298,7 @@
    "count": 1,
    "item_keys": [
     "address",
+    "host_key",
     "last_seen",
     "name"
    ],
@@ -3493,6 +3518,55 @@
    "status": 201,
    "ends_with_the_code": true
   },
+  "net.remote.host-key.roundtrip": {
+   "registered": [
+    201,
+    201
+   ],
+   "lookup": [
+    [
+     "with-key",
+     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContractHostKey"
+    ],
+    [
+     "without-key",
+     ""
+    ]
+   ],
+   "stored": [
+    [
+     "with-key",
+     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContractHostKey"
+    ],
+    [
+     "without-key",
+     ""
+    ]
+   ],
+   "admin_list_has_no_host_key_field": true
+  },
+  "net.remote.errors.no-store": {
+   "unknown-code-lookup": {
+    "status": 404,
+    "cache_control": "no-store"
+   },
+   "unknown-code-config": {
+    "status": 404,
+    "cache_control": "no-store"
+   },
+   "bad-body-register": {
+    "status": 422,
+    "cache_control": "no-store"
+   },
+   "spent-code-register": {
+    "status": 410,
+    "cache_control": "no-store"
+   },
+   "gone-heartbeat": {
+    "status": 410,
+    "cache_control": "no-store"
+   }
+  },
   "net.remote.register.race": {
    "statuses": [
     201,
@@ -3516,6 +3590,7 @@
     "token_id",
     "name",
     "address",
+    "host_key",
     "created_at",
     "expires_at",
     "last_seen"

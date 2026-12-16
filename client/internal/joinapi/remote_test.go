@@ -45,7 +45,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 		"POST /api/net/remote/register":  {201, `{"remote_id":"r1","ssh_authorized_keys":["ssh-ed25519 AAAA k"],"derp":{"host":"derp.example","port":8443,"cert_pin":"","stun_port":3478},"heartbeat_s":20,"expires_at":1800000000}`},
 		"POST /api/net/remote/heartbeat": {200, `{"ok":true}`},
 		"POST /api/net/remote/close":     {200, `{"ok":true}`},
-		"GET /api/net/remote/lookup":     {200, `{"items":[{"name":"pe","address":"tcAAAA","last_seen":5}]}`},
+		"GET /api/net/remote/lookup":     {200, `{"items":[{"name":"pe","address":"tcAAAA","host_key":"ssh-ed25519 AAAA h","last_seen":5}]}`},
 	}, &codes)
 	defer srv.Close()
 	r := &Remote{HC: srv.Client(), Server: srv.URL, Code: "ABCDEFGH"}
@@ -55,7 +55,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 	if err != nil || cfg.Relay.HostPort() != "derp.example:8443" || cfg.Relay.CertPin != "sha256-raw:ab" || len(cfg.SSHAuthorizedKeys) != 1 {
 		t.Fatalf("config: %+v %v", cfg, err)
 	}
-	reg, err := r.Register(ctx, "pe", "tcAAAA")
+	reg, err := r.Register(ctx, "pe", "tcAAAA", "ssh-ed25519 AAAA h")
 	if err != nil || reg.RemoteID != "r1" || reg.HeartbeatS != 20 {
 		t.Fatalf("register: %+v %v", reg, err)
 	}
@@ -63,7 +63,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := r.Lookup(ctx)
-	if err != nil || len(items) != 1 || items[0].Name != "pe" || items[0].Address != "tcAAAA" {
+	if err != nil || len(items) != 1 || items[0].Name != "pe" || items[0].Address != "tcAAAA" || items[0].HostKey != "ssh-ed25519 AAAA h" {
 		t.Fatalf("lookup: %+v %v", items, err)
 	}
 	if err := r.Close(ctx, "r1"); err != nil {

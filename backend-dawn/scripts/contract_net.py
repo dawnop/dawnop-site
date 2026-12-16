@@ -505,17 +505,16 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
 
     addr = "tc" + "AbC-_" * 12
     ssh_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContractRemote contract-key"
+    host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContractHostKey"
 
     def remote_call(method, path, code, body=None):
         return _call(base, method, path, None, body, code)
 
-    def publish(code, name="pe-box", address=addr):
-        return remote_call(
-            "POST",
-            "/api/net/remote/register",
-            code,
-            {"name": name, "address": address},
-        )
+    def publish(code, name="pe-box", address=addr, host_key=None):
+        body = {"name": name, "address": address}
+        if host_key is not None:
+            body["host_key"] = host_key
+        return remote_call("POST", "/api/net/remote/register", code, body)
 
     def used_of(tid):
         return sql("select used from net_tokens where id = ?", (tid,))[0][0]
@@ -591,6 +590,10 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
         ("bad-char", {"address": "tc" + "A" * 20 + " " + "A" * 20}),
         ("slash", {"address": "tc" + "A" * 20 + "/../" + "A" * 20}),
         ("too-long", {"address": "tc" + "A" * 1100}),
+        ("host-key-not-ed25519", {"host_key": "ssh-rsa AAAAB3NzaC1yc2E"}),
+        ("host-key-bad-char", {"host_key": host_key + " x;y"}),
+        ("host-key-too-long", {"host_key": "ssh-ed25519 " + "A" * 300}),
+        ("host-key-number", {"host_key": 5}),
     ):
         st, out, _ = publish(code, **args)
         refused[label] = {"status": st, "body": out}
@@ -899,6 +902,57 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
             "ends_with_the_code": out.get("expires_at") == t_short["expires_at"],
         },
     )
+
+    print("\n== net remote: the host key travels with the address ==")
+    _, t_hk = issue(max_uses=2)
+    st_hk, out_hk, _ = publish(t_hk["token"], "with-key", host_key=host_key)
+    st_nk, out_nk, _ = publish(t_hk["token"], "without-key")
+    st_l, out_l, _ = remote_call("GET", "/api/net/remote/lookup", t_hk["token"])
+    g.case(
+        "net.remote.host-key.roundtrip",
+        {
+            "registered": [st_hk, st_nk],
+            "lookup": sorted(
+                [i["name"], i["host_key"]] for i in out_l.get("items", [])
+            ),
+            "stored": sorted(
+                [
+                    list(r)
+                    for r in sql(
+                        "select name, host_key from net_remotes where token_id = ?",
+                        (t_hk["id"],),
+                    )
+                ]
+            ),
+            "admin_list_has_no_host_key_field": all(
+                "host_key" not in i
+                for i in admin("GET", "/api/net/remotes")[1].get("items", [])
+            ),
+        },
+    )
+
+    print("\n== net remote: refusals are no-store too ==")
+    errs = {}
+    for label, (method, path, c, body) in {
+        "unknown-code-lookup": ("GET", "/api/net/remote/lookup", "ZZZZZZZZ", None),
+        "unknown-code-config": ("GET", "/api/net/remote/config", "ZZZZZZZZ", None),
+        "bad-body-register": ("POST", "/api/net/remote/register", code, {"name": 5}),
+        "spent-code-register": (
+            "POST",
+            "/api/net/remote/register",
+            t_hk["token"],
+            {"name": "x", "address": addr},
+        ),
+        "gone-heartbeat": (
+            "POST",
+            "/api/net/remote/heartbeat",
+            code,
+            {"remote_id": "nope"},
+        ),
+    }.items():
+        st, _, hdrs = remote_call(method, path, c, body)
+        errs[label] = {"status": st, "cache_control": hdrs.get("cache-control")}
+    g.case("net.remote.errors.no-store", errs)
 
     print("\n== net remote: the last uses go to exactly that many publishers ==")
     _, t_race = issue(max_uses=3)

@@ -68,12 +68,23 @@ test "the remote routes are gated by the relay settings, not by EasyTier" {
     body = bytes.utf8(""), body_file = None, route = None,
   }
   match serving_remote(et_off, tc_off, req, _r => { panic("the body must not run") }) {
-    Err(e) -> { assert e.status == 503 }
+    Err(e) -> {
+      assert e.status == 503
+      assert e.headers == [("Cache-Control", "no-store")]
+    }
     Ok(_) -> { assert false }
   }
   match serving_remote(et_off, tc_on, req, _r => Ok(json_ok(JNull))) {
     Ok(_r) -> { assert true }
     Err(_e) -> { assert false }
+  }
+  # a refusal from inside the route is not cacheable either
+  match serving_remote(et_off, tc_on, req, _r => Err(http_error(404, "x"))) {
+    Err(e) -> {
+      assert e.status == 404
+      assert e.headers == [("Cache-Control", "no-store")]
+    }
+    Ok(_) -> { assert false }
   }
   # the codes themselves are served when either half is configured
   match serving_codes(et_off, tc_on, req, _r => Ok(json_ok(JNull))) {

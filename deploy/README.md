@@ -575,8 +575,10 @@ KEEP 必须至少为 1；单引号与空格路径按 SQL 参数绑定，不经�
 新端点：`GET /api/net/remote/config`、`POST /api/net/remote/{register,heartbeat,close}`、
 `GET /api/net/remote/lookup`，全部匿名、只认 `X-Net-Token`。**nginx 建议**：像 `/api/net/join` 一样
 给 `/api/net/remote/` 一个独立的按 IP 限流 zone（码只有 40 位，lookup/config 是猜码的探针；
-heartbeat 每台 3 次/分钟，故 burst 要留余量，建议 `rate=30r/m burst=20` 量级），响应都已带
-`Cache-Control: no-store`，不要在 nginx 里缓存。derper 的部署（独立进程、非 443 端口、systemd 限额、
+heartbeat 每台 3 次/分钟，故 burst 要留余量，建议 `rate=30r/m burst=20` 量级），响应（含 404/410/503 等错误）都带
+`Cache-Control: no-store`，不要在 nginx 里缓存。register 另收一个可选的 `host_key`（`ssh-ed25519` 公钥行，
+会话行里存 `host_key` 列），lookup 原样返回，供 `connect` 钉住 ssh 主机密钥；后端不解析地址，地址内中继
+是否为本站由客户端校验（见 `client/README.md` 的 Trust model）derper 的部署（独立进程、非 443 端口、systemd 限额、
 STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HTTP 反代后面。
 
 ### 发布 dawnnet 客户端

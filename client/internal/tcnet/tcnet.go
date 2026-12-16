@@ -116,8 +116,8 @@ func Start(ctx context.Context, d DERP, allow []key.NodePublic, logf func(string
 	}
 	s := &tailcat.Server{Region: region, DERPMapURL: d.MapURL}
 	s.Logf = quiet(logf)
+	var ks tailcat.KeySet
 	if len(allow) > 0 {
-		var ks tailcat.KeySet
 		for _, k := range allow {
 			ks.Add(k)
 		}
@@ -135,6 +135,11 @@ func Start(ctx context.Context, d DERP, allow []key.NodePublic, logf func(string
 		return nil, err
 	}
 	quiet(logf)("home relay chosen after %v", time.Since(t0).Round(time.Millisecond))
+	if err := probeRelay(ctx, s, d, &ks, len(allow) > 0, logf); err != nil {
+		_ = ln.Close()
+		BoundedClose(s)
+		return nil, err
+	}
 	return &Remote{Addr: s.TailcatAddr(), Listener: ln, srv: s}, nil
 }
 
@@ -164,6 +169,77 @@ func waitHomeRelay(ctx context.Context, s *tailcat.Server) error {
 			return errors.New("no home relay chosen after " + homeRelayWait.String() + ": is the relay reachable?")
 		}
 	}
+}
+
+// probeWait bounds the self-probe; tailcat's own ping gives up after 10 s per
+// try, so this is two tries.
+var probeWait = 22 * time.Second
+
+// probeRelay proves the relay is usable from this machine: a throwaway client
+// pings the server through the relay, which only succeeds when both sides can
+// open their TLS connection to it (certificate pin included) and the relay
+// forwards between them. Choosing a home relay (waitHomeRelay) says nothing
+// about that: it is decided by STUN, before any TLS handshake, so with a wrong
+// pin or a closed relay port the server would still look healthy and publish an
+// address nobody can reach. The probe client uses the address the server will
+// publish, so it also exercises the relay details embedded in it.
+func probeRelay(ctx context.Context, s *tailcat.Server, d DERP, ks *tailcat.KeySet, restricted bool, logf func(string, ...any)) error {
+	c := NewClient(s.TailcatAddr(), d, logf)
+	defer BoundedClose(c)
+	// The probe must leave no trace: drop its peer entry so the status lines
+	// that list connected clients only ever show real ones.
+	defer s.DisconnectClient(c.PublicKey())
+	if restricted {
+		// The probe is this process's own client; without this an --allow list
+		// would turn it away.
+		ks.Add(c.PublicKey())
+		defer ks.Remove(c.PublicKey())
+	}
+	pctx, cancel := context.WithTimeout(ctx, probeWait)
+	defer cancel()
+	t0 := time.Now()
+	var err error
+	for pctx.Err() == nil {
+		if _, err = c.Ping(pctx); err == nil {
+			quiet(logf)("relay probe answered after %v", time.Since(t0).Round(time.Millisecond))
+			return nil
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("the relay does not carry traffic from this machine (%v): check --derp-cert-pin and that the relay port is reachable", err)
+}
+
+// CheckAddrRelay refuses an address whose embedded relay is not the one in d:
+// exactly one region with exactly one node, that node's host, port and
+// certificate pin equal to d's, and no switch that turns certificate checks
+// off. An address carries its own relay details and whoever holds a join code
+// can publish any address, so a client that dials one must first make sure it
+// would only talk to the site's relay.
+func CheckAddrRelay(addr tailcat.Addr, d DERP) error {
+	want, err := d.Region()
+	if err != nil {
+		return err
+	}
+	if want == nil {
+		return errors.New("no relay to compare with")
+	}
+	ci, err := tailcat.ParseAddr(addr)
+	if err != nil {
+		return fmt.Errorf("bad address: %w", err)
+	}
+	if len(ci.Region) != 1 || len(ci.Region[0].Nodes) != 1 {
+		return errors.New("the address does not name exactly one relay")
+	}
+	got, w := ci.Region[0].Nodes[0], want.Nodes[0]
+	if got.InsecureForTests {
+		return errors.New("the address asks to skip relay certificate checks")
+	}
+	if got.HostName != w.HostName || got.DERPPort != w.DERPPort || got.CertName != w.CertName {
+		return fmt.Errorf("the address uses relay %s:%d, not this site's %s:%d", got.HostName, got.DERPPort, w.HostName, w.DERPPort)
+	}
+	return nil
 }
 
 // Close stops the server.
