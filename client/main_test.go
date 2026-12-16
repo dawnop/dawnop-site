@@ -35,7 +35,7 @@ func TestLicensesIncludeEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"MIT License", "GNU LESSER GENERAL PUBLIC LICENSE", "EasyTier", "v2.6.4", "BSD", "Npcap"} {
+	for _, want := range []string{"MIT License", "GNU LESSER GENERAL PUBLIC LICENSE", "EasyTier", "v2.6.4", "BSD", "Npcap", "tailscale.com v1", "github.com/tailscale/tailcat v0.8.0", "gvisor.dev/gvisor", "github.com/tailscale/wireguard-go", "github.com/pkg/sftp"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("licenses output lacks %q", want)
 		}
