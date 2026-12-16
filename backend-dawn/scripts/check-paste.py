@@ -512,10 +512,10 @@ def main():
                 {"password": ""},
                 {"password": "x" * 129},
             ):
-                assert (
-                    fetch("/" + lk["id"] + "/unlock", "POST", body, source=src)[0]
-                    == 422
+                code, rh, _ = fetch(
+                    "/" + lk["id"] + "/unlock", "POST", body, source=src
                 )
+                assert code == 422 and rh["Cache-Control"] == "no-store"
             # The right password: a short-lived token that opens exactly this paste.
             code, rh, raw = fetch(
                 "/" + lk["id"] + "/unlock",
@@ -551,6 +551,8 @@ def main():
                 grant["unlock_token"][:-1]
                 + ("0" if grant["unlock_token"][-1] != "0" else "1"),
                 f"{exp + 1}." + grant["unlock_token"].split(".")[1],
+                f"0{exp}." + grant["unlock_token"].split(".")[1],
+                f"+{exp}." + grant["unlock_token"].split(".")[1],
                 "junk",
                 "",
             ):
@@ -668,7 +670,7 @@ def main():
                 == 403
             )
             # Bad passwords at creation.
-            for bad in ("abc", "x" * 129, "ab\ncd", 5):
+            for bad in ("abc", "abcde", "x" * 129, "ab\ncd", 5):
                 post("x", status=422, password=bad, source=s)
             assert post("x", password=None, source=s)["has_password"] is False
             # Guessing is throttled per (paste, source), before bcrypt, and survives a restart.
@@ -742,25 +744,90 @@ def main():
             )
             assert code == 429 and int(rh["Retry-After"]) > 60
             sql("delete from paste_budgets where source like 'unlock-%'")
-            # The global ceiling stops everyone and clears with the minute.
+            # Distributed guessing: wrong guesses on one paste from many sources cool that
+            # paste down for the hour, right passwords included, and nothing else.
+            cd = post("cooling body", password="cooldown-pw", source=s)
+            cd2 = post("other body", password="cooldown-pw", source=s)
+            for i in range(5):
+                code = fetch(
+                    "/" + cd["id"] + "/unlock",
+                    "POST",
+                    {"password": f"wrong-{i}"},
+                    source=f"198.18.0.{i + 1}",
+                )[0]
+                assert code == 403
+            sql("update paste_budgets set count=20 where source like 'unlock-f:%'")
+            code, rh, _ = fetch(
+                "/" + cd["id"] + "/unlock",
+                "POST",
+                {"password": "cooldown-pw"},
+                source="198.18.0.200",
+            )
+            assert code == 429 and 0 < int(rh["Retry-After"]) <= 3600, (code, rh)
+            assert rh["Cache-Control"] == "no-store"
+            assert (
+                fetch(
+                    "/" + cd2["id"] + "/unlock",
+                    "POST",
+                    {"password": "cooldown-pw"},
+                    source="198.18.0.200",
+                )[0]
+                == 200
+            )
+            creator_cd = {"X-Paste-Delete-Token": cd["delete_token"]}
+            assert json.loads(fetch("/" + cd["id"], headers=creator_cd)[2])[
+                "content"
+            ] == ("cooling body")
+            sql("delete from paste_budgets where source like 'unlock-%'")
+            # Right passwords do not use up the failure budgets.
+            for i in range(30):
+                assert (
+                    fetch(
+                        "/" + cd2["id"] + "/unlock",
+                        "POST",
+                        {"password": "cooldown-pw"},
+                        source=f"198.19.0.{i + 1}",
+                    )[0]
+                    == 200
+                )
+            assert (
+                sql(
+                    "select coalesce(sum(count),0) from paste_budgets where source like 'unlock-f:%' or source='unlock-g'"
+                )[0][0]
+                == 0
+            )
+            # A tripped global fuse never refuses a right password: guesses at nothing get
+            # the usual 403, honest readers of a paste that is not itself cooling get in.
+            sql("delete from paste_budgets where source='unlock-g'")
             sql(
                 "insert into paste_budgets(day,source,count,bytes,minute,minute_count) values(?,?,?,?,?,?)",
                 (
                     int(time.time()) // 86400,
                     "unlock-g",
-                    120,
+                    600,
                     0,
                     int(time.time()) // 60,
-                    120,
+                    600,
                 ),
             )
-            code, rh, _ = fetch(
-                "/" + lk["id"] + "/unlock",
-                "POST",
-                {"password": "x-guess"},
-                source="203.0.113.99",
+            assert (
+                fetch(
+                    "/" + "e" * 32 + "/unlock",
+                    "POST",
+                    {"password": "x-guess"},
+                    source="203.0.113.99",
+                )[0]
+                == 403
             )
-            assert code == 429 and int(rh["Retry-After"]) > 0
+            assert (
+                fetch(
+                    "/" + lk["id"] + "/unlock",
+                    "POST",
+                    {"password": "hunter22 密码"},
+                    source="203.0.113.98",
+                )[0]
+                == 200
+            )
             sql("delete from paste_budgets where source like 'unlock-%'")
             # Admin deletes a protected paste without any password.
             request(

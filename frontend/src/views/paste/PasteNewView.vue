@@ -80,8 +80,8 @@ async function publish() {
     validateMarkdown(content.value, maxBytes.value)
     if (Array.from(title.value).length > 120) throw new Error('标题最多 120 字')
     const pwLength = Array.from(password.value).length
-    if (password.value && (pwLength < 4 || pwLength > 128))
-      throw new Error('访问密码需 4 至 128 字')
+    if (password.value && (pwLength < 6 || pwLength > 128))
+      throw new Error('访问密码需 6 至 128 字')
     busy.value = true
     const paste = await createPaste({
       title: title.value,
@@ -344,7 +344,7 @@ function drop(event) {
           show-password
           autocomplete="new-password"
           maxlength="128"
-          placeholder="访问密码（可选，4 至 128 字）"
+          placeholder="访问密码（可选，6 至 128 字）"
           aria-label="访问密码"
           :disabled="busy"
         />

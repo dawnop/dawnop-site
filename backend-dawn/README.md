@@ -534,8 +534,8 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
 - `util/paste_unlock.dawn` — 访问密码：先 SHA-256 成定长键再进 bcrypt cost 10（`util/bcrypt`，纯 Dawn，
   JVM 与 native 同一份；bcrypt 只读前 72 字节，预哈希使 128 字的密码全部生效），以及无状态解锁令牌
   `<exp>.<hmac>`（绑定帖 id、created_at 与哈希指纹，改密或删帖后失效）。
-  `POST /api/pastes/{id}/unlock` 在 bcrypt 之前按（帖, 来源）、来源、全局三档计数（`paste_budgets` 的 `unlock-*` 键，
-  拒绝不写库），未知 id、无密码帖、过期帖与错密码同回 403；令牌只认请求头 `X-Paste-Unlock`。
+  `POST /api/pastes/{id}/unlock` 在 bcrypt 之前按（帖, 来源）、来源、每帖跨来源错误、全局错误四档计数（`paste_budgets` 的 `unlock-*` 键，
+  后两档只计错误、密码正确时退回；拒绝不写库；阈值与理由见 `svc/paste.dawn`），未知 id、无密码帖、过期帖与错密码同回 403；令牌只认请求头 `X-Paste-Unlock`。
 - `main --cleanup-pastes` 与 `deploy/dawnop-paste-cleanup.{service,timer}` — 每小时物理清理到期正文和
   超期预算，和创建时/管理员清理共用 SQL，不退还当日额度。首次部署需安装并启用定时器。
 - `scripts/check-paste.py` — 隔离 JVM/SQLite 的公开与管理权限、输入边界、来源/全站/容量额度、
