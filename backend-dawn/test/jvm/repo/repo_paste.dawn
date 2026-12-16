@@ -22,7 +22,7 @@ fn put(c: DbConn, id: String, format: String, visibility: String, burn: Int, has
 
 fn total(r: Result[Json, String]) -> Int =
   match r { Ok(JObj(m)) -> match map.get(m, "total") { Some(JInt(n)) -> n
-      _ -> -1 }
+    _ -> -1 }
     _ -> -1 }
 
 test "an old database gains the new columns with defaults and keeps its rows" {
