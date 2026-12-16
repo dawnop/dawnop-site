@@ -30,13 +30,15 @@ func exeName(base string) string {
 	return base
 }
 
-// Embedded reports whether this build carries EasyTier binaries.
+// Embedded reports whether this build carries an EasyTier to run. Support
+// files alone (a lone wintun.dll) do not count: Windows builds are produced
+// before the self-built easytier-core is pinned, see scripts/fetch-easytier.sh.
 func Embedded() bool {
 	if binDir == "" {
 		return false
 	}
-	ents, err := binFS.ReadDir(binDir)
-	return err == nil && len(ents) > 0
+	_, err := fs.Stat(binFS, binDir+"/"+exeName("easytier-core")+".gz")
+	return err == nil
 }
 
 // Extract unpacks the bundled binaries into dir (created 0700 by the caller)
@@ -44,6 +46,9 @@ func Embedded() bool {
 // as wintun.dll land next to them, where the Windows loader looks first.
 func Extract(dir string) (core, cli string, err error) {
 	if !Embedded() {
+		if runtime.GOOS == "windows" {
+			return "", "", errors.New("this Windows build does not bundle EasyTier yet. Download easytier-core.exe and easytier-cli.exe (build without faketcp, or the official release with its Packet.dll) into one folder and pass --easytier-bin <folder>\\easytier-core.exe")
+		}
 		return "", "", errors.New("this build has no bundled EasyTier; pass --easytier-bin")
 	}
 	ents, err := binFS.ReadDir(binDir)

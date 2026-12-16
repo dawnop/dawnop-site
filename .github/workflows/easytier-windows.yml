@@ -1,0 +1,198 @@
+name: easytier-windows
+
+# Builds easytier-core.exe and easytier-cli.exe for Windows from the unmodified
+# upstream EasyTier source with the faketcp feature switched off, and publishes
+# them to a dedicated release of this repository.
+#
+# Why: the official Windows archive bundles Npcap's Packet.dll, which
+# easytier-core.exe imports statically (only because of faketcp). Npcap's license
+# forbids redistribution without the Nmap Project's written consent, so dawnnet
+# cannot ship that archive. We never use faketcp, and without it nothing links
+# against Packet.dll. Background and evidence:
+# client/THIRD_PARTY/README.md, client/easytier-win.pin.
+#
+# This is deliberately not part of the push workflow (ci.yml): it only runs by
+# hand or when the pin file changes on main, so it adds no job to the usual
+# runs and no wall clock to them.
+#
+# Wall clock (estimate, not yet measured on a runner): cold ~25 to 45 minutes
+# (about 1100 crates, release profile with fat LTO and one codegen unit), ~5 to
+# 10 with a warm cargo cache. timeout is 90 minutes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - client/easytier-win.pin
+
+# Nothing writes by default; the one job that publishes asks for it below.
+permissions:
+  contents: read
+
+concurrency:
+  group: easytier-windows
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    # contents: write is only for `gh release create` on this repository.
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: read the pin file
+        run: |
+          grep -E '^[A-Z0-9_]+=' client/easytier-win.pin >> "$GITHUB_ENV"
+
+      - name: features exclude faketcp
+        run: |
+          case ",$FEATURES," in
+            *,faketcp,*) echo "FEATURES must not contain faketcp: $FEATURES"; exit 1 ;;
+          esac
+          echo "features: $FEATURES"
+
+      # The commit is pinned, not just the tag: a tag can be moved. Check out the
+      # commit, then make sure the tag still resolves to it.
+      - name: checkout upstream EasyTier at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: EasyTier/EasyTier
+          ref: ${{ env.ET_COMMIT }}
+          path: upstream
+          fetch-depth: 1
+
+      - name: the upstream tag still points at the pinned commit
+        run: |
+          got="$(git ls-remote https://github.com/EasyTier/EasyTier "refs/tags/${ET_VERSION}^{}" "refs/tags/${ET_VERSION}" | tail -n1 | cut -f1)"
+          head="$(git -C upstream rev-parse HEAD)"
+          echo "tag $ET_VERSION -> $got, checked out $head, pinned $ET_COMMIT"
+          test "$head" = "$ET_COMMIT"
+          test "$got" = "$ET_COMMIT"
+
+      # rustup's own toolchain file in upstream says "1.95"; RUSTUP_TOOLCHAIN
+      # overrides it so the patch version is the one pinned here.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: ${{ env.PROTOC_VERSION }}
+          repo-token: ${{ github.token }}
+
+      - name: cache cargo registry and build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: upstream -> target
+          shared-key: easytier-win-${{ env.ET_VERSION }}
+          cache-on-failure: true
+
+      # From inside upstream/ so its .cargo/config.toml (static CRT) applies.
+      - name: build easytier-core and easytier-cli
+        working-directory: upstream
+        run: >-
+          cargo build --locked --release -p easytier
+          --no-default-features --features "$FEATURES"
+          --bin easytier-core --bin easytier-cli
+        env:
+          CARGO_INCREMENTAL: '0'
+
+      # The verdict of the whole exercise. dumpbin /dependents lists the DLLs an
+      # exe imports statically. The check must come out red on the official
+      # binary first (negative control), otherwise a blind check would pass ours.
+      - name: no import of packet.dll or wpcap.dll
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { throw "dumpbin not found under $vs" }
+          function Get-Dependents([string]$exe) {
+            $out = & $dumpbin.FullName /dependents $exe | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $exe" }
+            Write-Host "--- dependents of $exe"; Write-Host $out
+            return $out
+          }
+          function Has-Npcap([string]$exe) {
+            return (Get-Dependents $exe) -match '(?i)\b(packet|wpcap)\.dll\b'
+          }
+
+          # negative control: the official archive's core must be flagged
+          Invoke-WebRequest -Uri "https://github.com/EasyTier/EasyTier/releases/download/$env:ET_VERSION/easytier-windows-x86_64-$env:ET_VERSION.zip" -OutFile official.zip
+          $got = (Get-FileHash official.zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:OFFICIAL_WIN_X64_SHA256) { throw "official archive sha256 $got != pinned $env:OFFICIAL_WIN_X64_SHA256" }
+          Expand-Archive official.zip -DestinationPath official
+          if (-not (Has-Npcap "official/easytier-windows-x86_64/easytier-core.exe")) {
+            throw "negative control failed: the check did not flag the official easytier-core.exe"
+          }
+          Write-Host "negative control ok: the official easytier-core.exe imports Packet.dll"
+
+          foreach ($f in 'easytier-core.exe', 'easytier-cli.exe') {
+            if (Has-Npcap "upstream/target/release/$f") { throw "$f still imports packet.dll or wpcap.dll" }
+          }
+          Write-Host "ok: neither self-built binary imports packet.dll or wpcap.dll"
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item upstream/target/release/easytier-core.exe, upstream/target/release/easytier-cli.exe dist/
+          Copy-Item official/easytier-windows-x86_64/wintun.dll dist/wintun.dll
+
+      # Real Windows, real binary: a no-TUN node must start, answer the CLI and
+      # report the pinned version.
+      - name: smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/easytier-core.exe -PassThru -WindowStyle Hidden `
+            -ArgumentList '--no-tun','--no-listener','--network-name','smoke','--network-secret','smoke','-d','-r','27999'
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+              Start-Sleep -Seconds 1
+              $out = & dist/easytier-cli.exe -p 127.0.0.1:27999 -o json node 2>$null | Out-String
+              if ($LASTEXITCODE -eq 0 -and $out -match '"version"') { $ok = $true }
+            }
+            if (-not $ok) { throw "easytier-core.exe did not answer easytier-cli" }
+            Write-Host $out
+            & dist/easytier-core.exe --version
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: package and checksum
+        run: |
+          cd dist
+          ver="${ET_VERSION}"
+          zip="easytier-windows-x86_64-nofaketcp-${ver}.zip"
+          powershell -NoProfile -Command "Compress-Archive -Path easytier-core.exe,easytier-cli.exe,wintun.dll -DestinationPath $zip"
+          sha256sum "$zip" easytier-core.exe easytier-cli.exe wintun.dll > SHA256SUMS
+          cat SHA256SUMS
+          echo "ASSET=$zip" >> "$GITHUB_ENV"
+
+      # No overwriting: the asset's sha256 is pinned in the client, so replacing
+      # a published asset must be a deliberate act (delete the release first).
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG already exists; delete it deliberately before rebuilding"
+            exit 1
+          fi
+          cat > notes.md <<EOF
+          EasyTier ${ET_VERSION} for Windows x86_64, built from the unmodified upstream source with the faketcp feature disabled, so it does not import Npcap's Packet.dll.
+
+          - Source: https://github.com/EasyTier/EasyTier/tree/${ET_VERSION} (commit ${ET_COMMIT})
+          - License: LGPL-3.0, see client/THIRD_PARTY in this repository
+          - Rust ${RUST_VERSION}, features: ${FEATURES}
+          - Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} from ${GITHUB_SHA}
+          - wintun.dll is the one from the official archive, unmodified (WireGuard LLC)
+          EOF
+          gh release create "$RELEASE_TAG" "dist/$ASSET" dist/SHA256SUMS \
+            --target "$GITHUB_SHA" \
+            --title "EasyTier ${ET_VERSION} for Windows (no faketcp)" \
+            --notes-file notes.md
