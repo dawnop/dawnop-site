@@ -128,7 +128,42 @@ func Start(ctx context.Context, d DERP, allow []key.NodePublic, logf func(string
 		_ = s.Close()
 		return nil, fmt.Errorf("start tailcat server: %w", err)
 	}
+	t0 := time.Now()
+	if err := waitHomeRelay(ctx, s); err != nil {
+		_ = ln.Close()
+		BoundedClose(s)
+		return nil, err
+	}
+	quiet(logf)("home relay chosen after %v", time.Since(t0).Round(time.Millisecond))
 	return &Remote{Addr: s.TailcatAddr(), Listener: ln, srv: s}, nil
+}
+
+// homeRelayWait bounds how long Start waits for the server to pick its home
+// relay.
+const homeRelayWait = 30 * time.Second
+
+// waitHomeRelay blocks until the server has chosen its home DERP relay. The
+// relay drops packets sent to a key that is not connected yet, so an address
+// published before this point can be dialled while the relay side is not
+// reachable: the client's first handshake packets vanish and, on a loaded
+// machine where choosing the relay (a STUN round) takes seconds, its 10 s ping
+// can run out. Waiting here makes "address printed" mean "reachable".
+func waitHomeRelay(ctx context.Context, s *tailcat.Server) error {
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(homeRelayWait)
+	for {
+		if st := s.Status(); st != nil && st.Self != nil && st.Self.Relay != "" {
+			return nil
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline:
+			return errors.New("no home relay chosen after " + homeRelayWait.String() + ": is the relay reachable?")
+		}
+	}
 }
 
 // Close stops the server.

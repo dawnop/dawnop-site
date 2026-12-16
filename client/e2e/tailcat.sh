@@ -114,16 +114,18 @@ sshopts=(-p "$lport" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
 who="$(id -un)"
 
 step "ssh exec with the authorized key"
-# The first handshake over a fresh tunnel has stalled now and then on busy
-# machines (not understood, see the tailcat report); allow it one retry on a
-# short timeout so a stall is reported instead of eating a minute.
-out=""
-for attempt in 1 2; do
-  out="$(timeout 20 ssh "${sshopts[@]}" -i "$work/agent" -o "User=$who" 127.0.0.1 'echo tailcat-ok' || true)"
-  [ "$out" = tailcat-ok ] && break
-  echo "   attempt $attempt stalled" >&2
-done
-[ "$out" = tailcat-ok ] || fail "unexpected exec output: $out"
+# No retry: a stalled first handshake used to be papered over here. The cause
+# found so far (the address was handed out before the server had picked its
+# relay, so early packets were dropped) is fixed in tcnet.Start; if this ever
+# stalls again, the logs below are the evidence.
+out="$(timeout 30 ssh "${sshopts[@]}" -i "$work/agent" -o "User=$who" 127.0.0.1 'echo tailcat-ok' || true)"
+if [ "$out" != tailcat-ok ]; then
+  echo "--- connect.err" >&2
+  cat "$work/connect.err" >&2
+  echo "--- remote.err" >&2
+  cat "$work/remote.err" >&2
+  fail "unexpected exec output: $out"
+fi
 
 step "sftp 10 MiB up and down, sha256 compared"
 head -c $((10 * 1024 * 1024)) /dev/urandom >"$work/blob"
