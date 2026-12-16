@@ -31,8 +31,9 @@ func exeName(base string) string {
 }
 
 // Embedded reports whether this build carries an EasyTier to run. Support
-// files alone (a lone wintun.dll) do not count: Windows builds are produced
-// before the self-built easytier-core is pinned, see scripts/fetch-easytier.sh.
+// files alone (a lone wintun.dll) do not count: Windows builds bundle no
+// easytier-core/easytier-cli at all, see scripts/fetch-easytier.sh and
+// THIRD_PARTY/README.md for why.
 func Embedded() bool {
 	if binDir == "" {
 		return false
@@ -47,7 +48,7 @@ func Embedded() bool {
 func Extract(dir string) (core, cli string, err error) {
 	if !Embedded() {
 		if runtime.GOOS == "windows" {
-			return "", "", errors.New("this Windows build does not bundle EasyTier yet. Download easytier-core.exe and easytier-cli.exe (build without faketcp, or the official release with its Packet.dll) into one folder and pass --easytier-bin <folder>\\easytier-core.exe")
+			return "", "", errors.New("this Windows build does not bundle EasyTier (its official Packet.dll dependency may not be redistributed). Install Npcap, download the official easytier-core.exe and easytier-cli.exe into one folder, and pass --easytier-bin <folder>\\easytier-core.exe")
 		}
 		return "", "", errors.New("this build has no bundled EasyTier; pass --easytier-bin")
 	}
