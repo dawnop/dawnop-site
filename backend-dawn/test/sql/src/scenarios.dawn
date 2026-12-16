@@ -17,6 +17,8 @@ use site_core/repo/repo_paste
 use site_core/util/representation as representation
 use site_core/util/http.{HeadResp}
 use site_core/svc/export
+use site_core/svc/paste
+use std/bytes
 
 pub fn demand[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
   Err(m) -> panic(m) }
@@ -170,6 +172,28 @@ fn business_suite() -> Result[Unit, String] !Db !io = {
   check(repo_drop.revoke_drop(drop.id)?, "drop-revoke")
   repo_paste.ensure_schema()?
   emit("paste-empty", to_string(repo_paste.stats(1800000000)?))
+  # Password protection runs the same pure bcrypt and HMAC on both arms: the stored
+  # hash, the token and the throttle must come out byte for byte the same.
+  let salt = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, i + 7)))
+  let made = paste.create("s4-secret", "v4:00000001", "S4", "s4 body", 3600, "text", None, "public", false, "s4-th", Some("s4-password"), salt, 1800000000, "s4-paste")?
+  check(match made { Ok(_) -> true
+    Err(_) -> false }, "paste-password-create")
+  observed("paste-password-hash", "select password_hash from pastes where id='s4-paste'", [ColStr])
+  let granted = paste.unlock("s4-secret", "v4:00000002", "s4-paste", "s4-password", 1800000010)?
+  emit("paste-unlock", match granted { Ok(u) -> u.token ++ "@" ++ to_string(u.expires_at)
+    Err(e) -> "refused ${e.status}" })
+  let wrong = paste.unlock("s4-secret", "v4:00000002", "s4-paste", "wrong-guess", 1800000011)?
+  let ghost = paste.unlock("s4-secret", "v4:00000002", "s4-ghost", "wrong-guess", 1800000011)?
+  check(wrong == ghost, "paste-unlock-uniform")
+  emit("paste-unlock-wrong", match wrong { Ok(_) -> "granted"
+    Err(e) -> "refused ${e.status}" })
+  var throttled = ""
+  for i in range(0, 6) {
+    let r = paste.unlock("s4-secret", "v4:00000003", "s4-paste", "guess-${i}", 1800000012)?
+    throttled = throttled ++ (match r { Ok(_) -> "G"
+      Err(e) -> to_string(e.status) ++ "/" ++ to_string(e.retry) }) ++ " "
+  }
+  emit("paste-unlock-throttle", throttled)
   let viz = repo_viz.create_viz(NewViz { slug = "s4-viz", name = "s4", source = "source", compiled = "compiled", style = "style" })?
   let sig = repo_viz.viz_sig(viz)?
   let _ = repo_viz.set_viz_str(viz, "name", "s4")?

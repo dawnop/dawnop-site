@@ -7,6 +7,7 @@ use db/sql.{Db, PStr, PInt, PNull, bool_int, ColInt, query, exec, scalar_int, in
 use repo/repo_paste.{Paste, limits, cleanup}
 use repo/repo_paste
 use util/crypto.{hmac_sha256_hex}
+use util/paste_unlock
 use util/ipaddr.{parse_literal, hex_prefix}
 
 pub type Refusal = { status: Int, message: String, retry: Int }
@@ -55,6 +56,19 @@ pub fn validate(title: String, content: String, ttl: Int, format: String, langua
     None -> false }) { Err(no(422, "不支持的代码语言", 0)) }
   else { Ok(len(bytes.utf8(content))) }
 
+fn printable(s: String) -> Bool = fold(code_points(s), true, (ok, c) => ok && char.code(c) >= 32 && char.code(c) != 127)
+
+# An optional access password: 4 to 128 characters, no control characters.
+pub fn validate_password(password: Option[String]) -> Result[Unit, Refusal] =
+  match password {
+    None -> Ok(())
+    Some(pw) -> {
+      let n = len(code_points(pw))
+      if n < paste_unlock.MIN_LEN || n > paste_unlock.MAX_LEN || not printable(pw) { Err(no(422, "访问密码需 4 至 128 字，不能含控制字符", 0)) }
+      else { Ok(()) }
+    }
+  }
+
 fn budget(day: Int, source: String) -> Result[(Int, Int, Int, Int), String] !Db !io = {
   let rs = query("select count,bytes,minute,minute_count from paste_budgets where day=? and source=?", [PInt(day), PStr(source)], [ColInt, ColInt, ColInt, ColInt])?
   Ok(match first_row(rs) { Some(r) -> (int_at(r, 0), int_at(r, 1), int_at(r, 2), int_at(r, 3))
@@ -65,7 +79,9 @@ fn charge(day: Int, source: String, size: Int, minute: Int) -> Result[Unit, Stri
   Ok(())
 }
 
-pub fn create(secret: String, source: String, title: String, content: String, ttl: Int, format: String, language: Option[String], visibility: String, burn: Bool, token_hash: String, now: Int, id: String) -> Result[Result[Paste, Refusal], String] !Db !io = {
+pub fn create(secret: String, source: String, title: String, content: String, ttl: Int, format: String, language: Option[String], visibility: String, burn: Bool, token_hash: String, password: Option[String], salt: Bytes, now: Int, id: String) -> Result[Result[Paste, Refusal], String] !Db !io = {
+  match validate_password(password) { Err(e) -> return Ok(Err(e))
+    Ok(_) -> { } }
   match validate(title, content, ttl, format, language, visibility) {
     Err(e) -> Ok(Err(e))
     Ok(size) -> {
@@ -90,17 +106,114 @@ pub fn create(secret: String, source: String, title: String, content: String, tt
         else if count >= limit("stored_count") || stored + size > limit("stored_bytes") { Ok(Err(no(503, "存储已满，暂时无法发布", 300))) }
         else {
           let expires: Option[Int] = if ttl == 0 { None } else { Some(now + ttl) }
-          let p = Paste { id = id, title = title, content = content, created_at = now, expires_at = expires, size_bytes = size, format = format, language = language, visibility = visibility, burn_after_read = burn }
+          let p = Paste { id = id, title = title, content = content, created_at = now, expires_at = expires, size_bytes = size, format = format, language = language, visibility = visibility, burn_after_read = burn, has_password = password != None }
           let exp_p = match expires { Some(e) -> PInt(e)
             None -> PNull }
           let lang_p = match language { Some(l) -> PStr(l)
             None -> PNull }
-          let _i = exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash) values(?,?,?,?,?,?,?,?,?,?,?)", [PStr(p.id), PStr(title), PStr(content), PInt(now), exp_p, PInt(size), PStr(format), lang_p, PStr(visibility), PInt(bool_int(burn)), PStr(token_hash)])?
+          # Hashed here, after every quota passed: a refused request never pays for bcrypt.
+          let pw_p = match password { Some(pw) -> PStr(paste_unlock.hash_password(pw, salt))
+            None -> PNull }
+          let _i = exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash,password_hash) values(?,?,?,?,?,?,?,?,?,?,?,?)", [PStr(p.id), PStr(title), PStr(content), PInt(now), exp_p, PInt(size), PStr(format), lang_p, PStr(visibility), PInt(bool_int(burn)), PStr(token_hash), pw_p])?
           charge(day, digest, size, minute)?
           charge(day, "global", size, minute)?
           Ok(Ok(p))
         }
       })
     }
+  }
+}
+
+# ---- unlocking ----
+#
+# Every guess is admitted against three durable counters before bcrypt runs, in
+# one immediate transaction: per (paste, source), per source, and global. They
+# live in paste_budgets under prefixed keys, so the daily housekeeping already
+# sweeps them. A guess is counted whether or not the paste exists, so the
+# counters and the answer reveal nothing about which ids are real, and a refused
+# attempt writes nothing. bcrypt then runs outside the transaction (the write
+# lock is never held for it). A missing or unprotected paste is checked against
+# a fixed dummy hash so the answer takes as long as a wrong password does.
+const GUESS_PASTE_MINUTE: Int = 5
+const GUESS_PASTE_DAY: Int = 20
+const GUESS_SOURCE_MINUTE: Int = 20
+const GUESS_SOURCE_DAY: Int = 200
+const GUESS_GLOBAL_MINUTE: Int = 120
+const GUESS_GLOBAL_DAY: Int = 20000
+# bcrypt cost 10 of a throwaway password.
+const DUMMY_HASH: String = "\$2a\$10\$YoiAVY5smCbvWkV2u.m0uu4USCcwQHJjJC2bcnNg2qX2z9X4AJB9a"
+
+pub type Unlocked = { token: String, expires_at: Int }
+
+# The one answer for an unknown id, an unprotected or expired paste and a wrong password.
+fn denied() -> Refusal = no(403, "密码错误或 Paste 不存在", 0)
+
+# Is a counter row at its minute or day ceiling? Gives the retry delay when it is.
+fn full(row: (Int, Int, Int, Int), minute: Int, now: Int, per_minute: Int, per_day: Int) -> Option[Int] = {
+  let (c, _b, m, mc) = row
+  if m == minute && mc >= per_minute { Some(60 - now % 60) }
+  else if c >= per_day { Some(86400 - now % 86400) }
+  else { None }
+}
+
+fn admit(secret: String, source: String, id: String, now: Int) -> Result[Option[Int], String] !Db !io = {
+  let day = now / 86400
+  let minute = now / 60
+  let key = hmac_sha256_hex(secret, "paste-unlock-budget-v1")
+  let kp = "unlock-p:" ++ hmac_sha256_hex(key, "${day}:${id}:${source}")
+  let ks = "unlock-s:" ++ hmac_sha256_hex(key, "${day}:${source}")
+  let kg = "unlock-g"
+  let rp = budget(day, kp)?
+  let rs = budget(day, ks)?
+  let rg = budget(day, kg)?
+  let wait = match full(rp, minute, now, GUESS_PASTE_MINUTE, GUESS_PASTE_DAY) {
+    Some(w) -> Some(w)
+    None -> match full(rs, minute, now, GUESS_SOURCE_MINUTE, GUESS_SOURCE_DAY) {
+      Some(w) -> Some(w)
+      None -> full(rg, minute, now, GUESS_GLOBAL_MINUTE, GUESS_GLOBAL_DAY)
+    }
+  }
+  match wait {
+    Some(w) -> Ok(Some(w))
+    None -> {
+      charge(day, kp, 0, minute)?
+      charge(day, ks, 0, minute)?
+      charge(day, kg, 0, minute)?
+      Ok(None)
+    }
+  }
+}
+
+# Admission and the lookup of what to check against, in one write transaction.
+fn admitted(secret: String, source: String, id: String, now: Int) -> Result[Result[Option[(Int, Option[Int], String)], Refusal], String] !Db !io =
+  with_immediate_tx(() => {
+    let wait = admit(secret, source, id, now)?
+    match wait {
+      Some(w) -> Ok(Err(no(429, "尝试过于频繁，请稍后重试", w)))
+      None -> {
+        let material = repo_paste.password_material(id, now)?
+        Ok(Ok(material))
+      }
+    }
+  })
+
+# Check a password guess and, if right, mint an unlock token. Err(Refusal) is the
+# uniform denial, a 429 with Retry-After, or a 422 for an out-of-range guess.
+pub fn unlock(secret: String, source: String, id: String, password: String, now: Int) -> Result[Result[Unlocked, Refusal], String] !Db !io = {
+  if len(code_points(password)) > paste_unlock.MAX_LEN || password == "" { return Ok(Err(no(422, "密码长度无效", 0))) }
+  match admitted(secret, source, id, now)? {
+    Err(e) -> Ok(Err(e))
+    Ok(None) -> {
+      let _burn = paste_unlock.check_password(password, DUMMY_HASH)
+      Ok(Err(denied()))
+    }
+    Ok(Some((created, expires, h))) ->
+      if not paste_unlock.check_password(password, h) { Ok(Err(denied())) }
+      else {
+        let cap = now + paste_unlock.TTL
+        let exp = match expires { Some(e) -> if e < cap { e } else { cap }
+          None -> cap }
+        Ok(Ok(Unlocked { token = paste_unlock.mint(secret, id, created, h, exp), expires_at = exp }))
+      }
   }
 }

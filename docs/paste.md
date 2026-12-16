@@ -115,3 +115,17 @@ Nginx 分开限制公开提交和列表/搜索，每来源各 60 次/分钟作�
 后端和前端必须同批发版，并同步私有运维仓的 Nginx 路由/限流配置。首次部署还需安装 `backend-dawn/deploy/dawnop-paste-cleanup.service` 和 `.timer` 到 systemd 单元目录，执行 `systemctl daemon-reload`、`systemctl enable --now dawnop-paste-cleanup.timer`，并手工启动一次 cleanup service 验证。两个单元的数据库、环境与权限和 `dawnop-dawn.service` 对齐。定时器未安装时，到期内容仍即时 404，但正文只在新建或管理员清理时删除。
 
 清理不会删除未到期内容，也不会退还提交额度。SQLite 的正文总量不是物理文件大小，FTS 索引、空闲页和备份需另外监测；本版不自动 VACUUM。
+
+## 访问密码
+
+创建时可带 `password`（4 至 128 字）。库里只存 bcrypt 哈希（`pastes.password_hash`，可空，老库启动迁移时平滑加列）。
+
+- 未解锁时：列表与搜索只显示标题和元信息（公开搜索对加密帖只匹配标题，不匹配正文，摘要置空）；
+  详情返回 `locked_by_password: true` 且不含正文，`/raw` 回 403，均带 `Cache-Control: no-store`。
+- 解锁：`POST /api/pastes/{id}/unlock {password}` 回 `{unlock_token, expires_at}`，有效期 1 小时（不超过帖自身到期时间），
+  之后请求带头 `X-Paste-Unlock`。前端把令牌存 `sessionStorage`，不进 URL 和 localStorage。
+- 错误密码、不存在的帖、无密码帖、已过期帖同回 403，不泄露哪些 id 存在。每次尝试在 bcrypt 之前计数：
+  每（帖, 来源）5 次/分钟与 20 次/天，每来源 20 次/分钟与 200 次/天，全局 120 次/分钟；超限 429 带 `Retry-After`，
+  被拒的尝试不写库。
+- 与其他功能：创建者持删除令牌无需密码即可读，删除也不要密码；阅后即焚帖解锁不销毁，带 `confirm` 的读取才销毁；
+  仅链接帖仍不进列表。管理员走 `/api/pastes/admin/*`，可读全部。

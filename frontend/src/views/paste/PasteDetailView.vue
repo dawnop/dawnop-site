@@ -10,12 +10,13 @@ import {
   View,
   Delete,
   Lock,
+  Key,
 } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MarkdownDocument from '../../components/MarkdownDocument.vue'
 import PasteCode from '../../components/PasteCode.vue'
-import { getPaste, deletePaste, rawUrl, errorText } from '../../api/pasteApi'
+import { getPaste, deletePaste, unlockPaste, fetchRaw, errorText } from '../../api/pasteApi'
 import { fmtDateTime, fmtBytes } from '../../utils/format'
 import {
   formatTag,
@@ -26,12 +27,20 @@ import {
   lineHash,
   tokenFor,
   removeMine,
+  unlockFor,
+  saveUnlock,
+  clearUnlock,
 } from '../../utils/pasteMeta'
 import { setTitle } from '../../utils/title'
 const route = useRoute(),
   router = useRouter()
 const paste = ref(null),
   locked = ref(false),
+  pwLocked = ref(false),
+  unlocked = ref(false),
+  password = ref(''),
+  unlocking = ref(false),
+  unlockError = ref(''),
   burned = ref(false),
   token = ref(''),
   loading = ref(false),
@@ -42,24 +51,32 @@ const origin = window.location.origin
 let revision = 0
 const range = computed(() => parseLineHash(route.hash))
 const isMarkdown = computed(() => paste.value?.format === 'markdown')
-const canDelete = computed(() => !!token.value && !!paste.value && !locked.value)
+const canDelete = computed(() => !!token.value && !!paste.value && !locked.value && !pwLocked.value)
 async function load() {
   const ticket = ++revision
   loading.value = true
   paste.value = null
   locked.value = false
+  pwLocked.value = false
+  password.value = ''
+  unlockError.value = ''
   burned.value = false
   error.value = ''
   mode.value = '预览'
   token.value = tokenFor(route.params.id)
   try {
-    // 本机持有删除令牌即创建者：读取阅后即焚帖不会销毁它。
-    const data = await getPaste(route.params.id, { token: token.value })
+    // 本机持有删除令牌即创建者：读取阅后即焚帖不会销毁它，带密码的帖也无需密码。
+    const data = await getPaste(route.params.id, {
+      token: token.value,
+      unlock: unlockFor(route.params.id),
+    })
     if (ticket !== revision) return
     paste.value = data
+    pwLocked.value = !!data.locked_by_password
+    unlocked.value = !pwLocked.value && !!unlockFor(route.params.id)
     locked.value = !!data.locked
     setTitle(data.title || '剪贴板')
-    if (!locked.value) reveal()
+    if (!locked.value && !pwLocked.value) reveal()
   } catch (e) {
     if (ticket === revision)
       error.value = e.response?.status === 404 ? '404 · 剪贴板不存在或已销毁' : errorText(e)
@@ -72,7 +89,17 @@ async function open() {
   if (opening.value) return
   opening.value = true
   try {
-    const data = await getPaste(route.params.id, { confirm: true, token: token.value })
+    const data = await getPaste(route.params.id, {
+      confirm: true,
+      token: token.value,
+      unlock: unlockFor(route.params.id),
+    })
+    if (data.locked_by_password) {
+      // 解锁令牌在此期间过期：回到密码输入，不销毁。
+      paste.value = data
+      pwLocked.value = true
+      return
+    }
     paste.value = data
     locked.value = false
     burned.value = data.burn_after_read && !token.value
@@ -82,6 +109,44 @@ async function open() {
     error.value = e.response?.status === 404 ? '404 · 剪贴板不存在或已销毁' : errorText(e)
   } finally {
     opening.value = false
+  }
+}
+// 用密码换解锁令牌，存 sessionStorage 后重新读取；阅后即焚的帖随后仍停在「打开并销毁」确认页。
+async function unlock() {
+  if (unlocking.value || !password.value) return
+  unlocking.value = true
+  unlockError.value = ''
+  try {
+    const id = route.params.id
+    const r = await unlockPaste(id, password.value)
+    saveUnlock(id, r.unlock_token, r.expires_at)
+    password.value = ''
+    await load()
+  } catch (e) {
+    const status = e.response?.status
+    unlockError.value =
+      status === 403
+        ? '密码错误'
+        : status === 429
+          ? `尝试过于频繁，请 ${e.response.headers['retry-after'] || '稍后'} 秒后重试`
+          : errorText(e)
+  } finally {
+    unlocking.value = false
+  }
+}
+function lockAgain() {
+  clearUnlock(route.params.id)
+  load()
+}
+async function openRaw() {
+  const p = paste.value
+  try {
+    const text = await fetchRaw(p.id, { token: token.value, unlock: unlockFor(p.id) })
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+    window.open(url, '_blank', 'noopener')
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  } catch (e) {
+    ElMessage.error(e.response?.status === 403 ? '解锁已过期，请刷新后重新输入密码' : errorText(e))
   }
 }
 async function reveal() {
@@ -149,7 +214,7 @@ function action(command) {
   if (command === 'download') download()
   if (command === 'fork') fork()
   if (command === 'remove') remove()
-  if (command === 'raw') window.open(rawUrl(paste.value.id), '_blank', 'noopener')
+  if (command === 'raw') openRaw()
 }
 </script>
 <template>
@@ -162,6 +227,31 @@ function action(command) {
       <h2>{{ error }}</h2>
       <RouterLink v-if="error.startsWith('404')" to="/paste">查看列表</RouterLink>
       <el-button v-else @click="load">重试</el-button>
+    </div>
+    <div v-else-if="paste && pwLocked" class="paste-state tool-state tool-panel burn-gate">
+      <el-icon><Key /></el-icon>
+      <h2>{{ paste.title || '这条剪贴板需要密码' }}</h2>
+      <p>这条剪贴板设了访问密码，输入后才能查看正文。</p>
+      <p class="paste-meta">
+        {{ formatTag(paste) }} · {{ fmtBytes(paste.size_bytes) }} ·
+        {{ fmtRemaining(paste.expires_at) }}
+      </p>
+      <form class="unlock-form" @submit.prevent="unlock">
+        <el-input
+          v-model="password"
+          type="password"
+          show-password
+          autocomplete="off"
+          maxlength="128"
+          placeholder="访问密码"
+          aria-label="访问密码"
+          :disabled="unlocking"
+        />
+        <el-button type="primary" native-type="submit" :loading="unlocking" :disabled="!password"
+          >解锁</el-button
+        >
+      </form>
+      <p v-if="unlockError" class="unlock-error" role="alert">{{ unlockError }}</p>
     </div>
     <div v-else-if="paste && locked" class="paste-state tool-state tool-panel burn-gate">
       <el-icon><Lock /></el-icon>
@@ -184,6 +274,7 @@ function action(command) {
           <span class="paste-tag">{{ formatTag(paste) }}</span>
           <span v-if="paste.visibility === 'unlisted'" class="paste-tag is-muted">仅链接</span>
           <span v-if="paste.burn_after_read" class="paste-tag is-warn">阅后即焚</span>
+          <span v-if="paste.has_password" class="paste-tag is-muted">需密码</span>
           <time :datetime="new Date(paste.created_at * 1000).toISOString()">{{
             fmtDateTime(paste.created_at * 1000)
           }}</time>
@@ -226,6 +317,9 @@ function action(command) {
               >复制链接</el-button
             >
             <el-button text :icon="CopyDocument" @click="copy(paste.content)">复制全文</el-button>
+            <el-button v-if="paste.has_password && unlocked" text :icon="Lock" @click="lockAgain"
+              >重新上锁</el-button
+            >
             <el-button
               v-if="canDelete"
               text
@@ -325,6 +419,20 @@ function action(command) {
 }
 .burn-gate .el-button {
   margin-top: 8px;
+}
+.unlock-form {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  max-width: 360px;
+  margin: 12px auto 0;
+}
+.unlock-form .el-button {
+  margin-top: 0;
+}
+.unlock-error {
+  color: var(--el-color-danger);
+  font-size: 13px;
 }
 .detail-document {
   overflow: hidden;

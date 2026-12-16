@@ -97,6 +97,34 @@ export function parseLineHash(hash) {
 }
 export const lineHash = (a, b) => (a === b ? `#L${a}` : `#L${a}-L${b}`)
 
+// 解锁令牌只放 sessionStorage：同一标签页刷新仍可读，关掉标签页即失效；
+// 不进 URL（会被历史、Referer、日志记下），也不进 localStorage（会跨会话留存）。
+const UNLOCK_PREFIX = 'dawnop.paste.unlock.'
+export function unlockFor(id, nowMs = Date.now()) {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(UNLOCK_PREFIX + id) || 'null')
+    if (v && typeof v.token === 'string' && v.exp * 1000 > nowMs) return v.token
+    sessionStorage.removeItem(UNLOCK_PREFIX + id)
+  } catch {
+    /* 存储不可用或内容损坏：当作未解锁 */
+  }
+  return ''
+}
+export function saveUnlock(id, token, exp) {
+  try {
+    sessionStorage.setItem(UNLOCK_PREFIX + id, JSON.stringify({ token, exp }))
+  } catch {
+    /* 隐私模式等：本次页面内仍可读，刷新后需重新输入 */
+  }
+}
+export function clearUnlock(id) {
+  try {
+    sessionStorage.removeItem(UNLOCK_PREFIX + id)
+  } catch {
+    /* 同上 */
+  }
+}
+
 // 本机保存的创建凭据：{id, token, title, created_at}。删除令牌只在创建时返回一次。
 const KEY = 'dawnop.paste.mine'
 function readMine() {

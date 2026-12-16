@@ -1,0 +1,55 @@
+# Password protection for pastes: how a password becomes a stored hash, and the
+# stateless token a reader gets after proving it.
+#
+# The hash is bcrypt ($2a$, util/bcrypt, pure Dawn, so the JVM and native arms
+# run the same code). bcrypt reads only the first 72 bytes of a password, but the
+# API accepts up to 128 characters, so the password is first reduced to a fixed
+# 64-hex-character key with SHA-256 and that key is what bcrypt sees.
+#
+# An unlock token is `<exp>.<mac>`: nothing is stored. The mac covers the paste
+# id, its creation time and a fingerprint of the stored hash, so a token dies
+# with the paste (the id is gone), with a re-created paste of the same id (new
+# created_at) and with any change of password (new hash).
+use std/str
+use util/crypto.{hmac_sha256_hex, sha256_hex, eq_const}
+use util/bcrypt
+
+## Lifetime of an unlock token in seconds.
+pub const TTL: Int = 3600
+## bcrypt work factor: about 40 ms on the JVM. The throttle in svc/paste, not the
+## cost, is what stops guessing; the cost bounds what one admitted guess spends.
+pub const COST: Int = 10
+## Length bounds of a password in characters.
+pub const MIN_LEN: Int = 4
+pub const MAX_LEN: Int = 128
+
+fn password_key(plain: String) -> String !io = sha256_hex("paste-password-v1:" ++ plain)
+
+## The stored hash of `plain` under a 16-byte random `salt`.
+pub fn hash_password(plain: String, salt: Bytes) -> String !io = bcrypt.hash_with_salt(password_key(plain), salt, COST)
+
+## Does `plain` match the stored `hashed`? False for anything that is not a well-formed hash.
+pub fn check_password(plain: String, hashed: String) -> Bool !io = bcrypt.checkpw(password_key(plain), hashed)
+
+fn mac(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String !io = {
+  let key = hmac_sha256_hex(secret, "paste-unlock-key-v1")
+  let fingerprint = str.slice(sha256_hex(pw_hash), 0, 16)
+  hmac_sha256_hex(key, "${id}:${created_at}:${fingerprint}:${exp}")
+}
+
+## A token for `id` valid until `exp` (unix seconds).
+pub fn mint(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String !io =
+  "${exp}." ++ mac(secret, id, created_at, pw_hash, exp)
+
+## Is `token` an unexpired token minted for exactly this paste and password hash?
+pub fn valid(secret: String, id: String, created_at: Int, pw_hash: String, token: String, now: Int) -> Bool !io =
+  if token == "" || len(token) > 100 { false }
+  else {
+    match str.split(token, ".") {
+      [e, sig] -> match parse_int(e) {
+        Some(exp) -> exp > now && eq_const(sig, mac(secret, id, created_at, pw_hash, exp))
+        None -> false
+      }
+      _ -> false
+    }
+  }

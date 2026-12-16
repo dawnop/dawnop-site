@@ -531,6 +531,11 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   域分离 HMAC 与按 UTC 日/分钟的来源及全站持久额度；容量、扣额、插入在一个即时事务内。
 - `repo/repo_paste.dawn` — `pastes`、`paste_budgets`、`paste_settings` 与 FTS5 trigram/同步触发器；
   列表仅取摘要，到期内容立即从公开读取中排除。存在性探测不取正文、不记阅读数据。
+- `util/paste_unlock.dawn` — 访问密码：先 SHA-256 成定长键再进 bcrypt cost 10（`util/bcrypt`，纯 Dawn，
+  JVM 与 native 同一份；bcrypt 只读前 72 字节，预哈希使 128 字的密码全部生效），以及无状态解锁令牌
+  `<exp>.<hmac>`（绑定帖 id、created_at 与哈希指纹，改密或删帖后失效）。
+  `POST /api/pastes/{id}/unlock` 在 bcrypt 之前按（帖, 来源）、来源、全局三档计数（`paste_budgets` 的 `unlock-*` 键，
+  拒绝不写库），未知 id、无密码帖、过期帖与错密码同回 403；令牌只认请求头 `X-Paste-Unlock`。
 - `main --cleanup-pastes` 与 `deploy/dawnop-paste-cleanup.{service,timer}` — 每小时物理清理到期正文和
   超期预算，和创建时/管理员清理共用 SQL，不退还当日额度。首次部署需安装并启用定时器。
 - `scripts/check-paste.py` — 隔离 JVM/SQLite 的公开与管理权限、输入边界、来源/全站/容量额度、

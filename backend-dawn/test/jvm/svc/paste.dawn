@@ -1,3 +1,5 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use db/sql.{ColStr, str_at}
 test "validation counts UTF-8 bytes and preserves source" {
   assert validate("", "你好\n", 604800, "markdown", None, "public") == Ok(7)
   match validate("", " \n", 604800, "markdown", None, "public") { Err(e) -> { assert e.status == 422 }
@@ -28,4 +30,142 @@ test "source grouping accepts literals only and aggregates IPv6 /64" {
   assert source_group("dead.beef.1.2") == Err("来源地址无效")
   assert source_group("localhost") == Err("来源地址无效")
   assert source_group("127.1") == Err("来源地址无效")
+}
+
+fn mem_db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => repo_paste.ensure_schema())
+  c
+}
+fn salt16() -> Bytes = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, i + 7)))
+const NOW: Int = 1800000000
+
+fn make(c: DbConn, id: String, password: Option[String], burn: Bool) -> Unit !io = {
+  match with_jdbc(c, () => create("s", "v4:00000001", "T " ++ id, "body " ++ id, 3600, "text", None, "public", burn, "th-" ++ id, password, salt16(), NOW, id)) {
+    Ok(Ok(_)) -> { }
+    _ -> { panic("create failed") }
+  }
+}
+fn guess(c: DbConn, source: String, id: String, pw: String, now: Int) -> Result[Unlocked, Refusal] !io =
+  match with_jdbc(c, () => unlock("s", source, id, pw, now)) { Ok(r) -> r
+    Err(_) -> Err(no(0, "db", 0)) }
+fn refused(r: Result[Unlocked, Refusal], status: Int) -> Bool = match r { Err(e) -> e.status == status
+  Ok(_) -> false }
+
+test "access passwords are 4 to 128 characters without control characters" {
+  assert validate_password(None) == Ok(())
+  assert validate_password(Some("abcd")) == Ok(())
+  assert validate_password(Some("密码密码")) == Ok(())
+  assert validate_password(Some("a" ++ str.repeat("b", 127))) == Ok(())
+  for bad in ["", "abc", "a" ++ str.repeat("b", 128), "abcd\u{0}", "ab\ncd"] {
+    match validate_password(Some(bad)) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+}
+
+test "a created protected paste stores only a bcrypt hash and unlocks with the right password" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  let stored = with_jdbc(c, () => query("select password_hash from pastes where id='p1'", [], [ColStr]))
+  match stored { Ok([r]) -> {
+    let h = str_at(r, 0)
+    assert str.starts_with(h, "\$2a\$10\$")
+    assert not str.contains(h, "correct")
+  }
+    _ -> { assert false } }
+  match guess(c, "v4:00000002", "p1", "correct horse", NOW + 5) {
+    Ok(u) -> {
+      assert u.expires_at == NOW + 3600
+      match with_jdbc(c, () => repo_paste.read_public("p1", NOW + 6, "", false, "s", u.token)) {
+        Ok(Some(r)) -> { assert not r.pw_locked }
+        _ -> { assert false }
+      }
+    }
+    Err(_) -> { assert false }
+  }
+}
+
+test "wrong password, unknown id and unprotected paste are the same refusal" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  make(c, "open", None, false)
+  let a = guess(c, "v4:00000003", "p1", "wrong pass", NOW)
+  let b = guess(c, "v4:00000003", "nope", "wrong pass", NOW)
+  let d = guess(c, "v4:00000003", "open", "wrong pass", NOW)
+  assert refused(a, 403)
+  assert a == b
+  assert a == d
+  # even a plausible password cannot open an unprotected paste
+  assert refused(guess(c, "v4:00000003", "open", "x-anything", NOW), 403)
+}
+
+test "the token lifetime is capped at the paste's own expiry" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  let _e = with_jdbc(c, () => exec("update pastes set expires_at=? where id='p1'", [PInt(NOW + 120)]))
+  match guess(c, "v4:00000004", "p1", "correct horse", NOW) {
+    Ok(u) -> { assert u.expires_at == NOW + 120 }
+    Err(_) -> { assert false }
+  }
+  # an expired paste cannot be unlocked
+  assert refused(guess(c, "v4:00000004", "p1", "correct horse", NOW + 121), 403)
+}
+
+test "guesses per paste and source stop at the minute ceiling, even for the right password" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  make(c, "p2", Some("correct horse"), false)
+  for i in range(0, 5) { assert refused(guess(c, "v4:0000000a", "p1", "bad guess ${i}", NOW), 403) }
+  match guess(c, "v4:0000000a", "p1", "correct horse", NOW) {
+    Err(e) -> {
+      assert e.status == 429
+      assert e.retry > 0 && e.retry <= 60
+    }
+    Ok(_) -> { assert false }
+  }
+  # unknown ids count identically
+  for i in range(0, 5) { assert refused(guess(c, "v4:0000000b", "ghost", "bad guess ${i}", NOW), 403) }
+  assert refused(guess(c, "v4:0000000b", "ghost", "again guess", NOW), 429)
+  # another paste from the same source and the same paste from another source still work
+  assert not refused(guess(c, "v4:0000000a", "p2", "correct horse", NOW), 429)
+  assert not refused(guess(c, "v4:0000000c", "p1", "correct horse", NOW), 429)
+  # the window moves on
+  assert not refused(guess(c, "v4:0000000a", "p1", "correct horse", NOW + 120), 429)
+}
+
+test "one source is capped across many ids, and the global ceiling holds for everyone" {
+  let c = mem_db()
+  for i in range(0, 20) { assert refused(guess(c, "v4:000000aa", "ghost${i}", "bad guess", NOW), 403) }
+  assert refused(guess(c, "v4:000000aa", "ghost99", "bad guess", NOW), 429)
+  assert refused(guess(c, "v4:000000bb", "ghost99", "bad guess", NOW), 403)
+  let day = NOW / 86400
+  let minute = NOW / 60
+  let _g = with_jdbc(c, () => exec("update paste_budgets set minute=?,minute_count=120 where source='unlock-g' and day=?", [PInt(minute), PInt(day)]))
+  assert refused(guess(c, "v4:000000cc", "ghost1", "bad guess", NOW), 429)
+}
+
+test "a refused attempt writes nothing and unlock counters stay apart from creation budgets" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  for i in range(0, 5) { let _x = guess(c, "v4:0000000a", "p1", "bad ${i}", NOW) }
+  let before = with_jdbc(c, () => scalar_int("select coalesce(sum(count),0) from paste_budgets", []))
+  assert refused(guess(c, "v4:0000000a", "p1", "bad guess", NOW), 429)
+  assert with_jdbc(c, () => scalar_int("select coalesce(sum(count),0) from paste_budgets", [])) == before
+  assert with_jdbc(c, () => scalar_int("select count(*) from paste_budgets where source like 'unlock-%'", [])) == Ok(3)
+}
+
+test "an invalid password in an unlock request is rejected before any counting" {
+  let c = mem_db()
+  assert refused(guess(c, "v4:0000000a", "p1", "", NOW), 422)
+  assert refused(guess(c, "v4:0000000a", "p1", "a" ++ str.repeat("b", 128), NOW), 422)
+  assert with_jdbc(c, () => scalar_int("select count(*) from paste_budgets", [])) == Ok(0)
+}
+
+test "creating with a bad password is refused before anything is stored" {
+  let c = mem_db()
+  match with_jdbc(c, () => create("s", "v4:00000001", "", "body", 3600, "text", None, "public", false, "th", Some("abc"), salt16(), NOW, "x")) {
+    Ok(Err(e)) -> { assert e.status == 422 }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(0)
 }

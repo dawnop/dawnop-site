@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch, computed } from 'vue'
-import { Search, Document, ArrowRight, Warning, Delete } from '@element-plus/icons-vue'
+import { Search, Document, ArrowRight, Warning, Delete, Lock } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listPastes, getPaste, deletePaste, errorText } from '../../api/pasteApi'
@@ -201,6 +201,9 @@ watch(() => route.fullPath, load, { immediate: true })
                 fmtDateTime(item.created_at * 1000)
               }}</time>
               <span class="row-tag">{{ formatTag(item) }}</span>
+              <span v-if="item.has_password" class="row-tag is-lock"
+                ><el-icon><Lock /></el-icon> 需密码</span
+              >
               <span>{{ fmtBytes(item.size_bytes) }}</span>
               <span>{{ fmtRemaining(item.expires_at) }}</span>
             </div>
@@ -231,6 +234,11 @@ watch(() => route.fullPath, load, { immediate: true })
   border-radius: 10px;
   background: var(--accent-soft);
   color: var(--accent);
+}
+.row-tag.is-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 .mine-link {
   color: inherit;

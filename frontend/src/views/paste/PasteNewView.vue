@@ -30,6 +30,7 @@ const title = ref(seed?.title || ''),
   expires = ref(604800),
   unlisted = ref(false),
   burn = ref(false),
+  password = ref(''),
   mode = ref(wide.value && (seed?.format || 'markdown') === 'markdown' ? '分栏' : '编辑')
 const maxBytes = ref(262144),
   allowPermanent = ref(false),
@@ -54,6 +55,7 @@ const guard = useUnsavedGuard(() =>
     expires.value,
     unlisted.value,
     burn.value,
+    password.value,
   ]),
 )
 watch(format, (f) => {
@@ -77,6 +79,9 @@ async function publish() {
   try {
     validateMarkdown(content.value, maxBytes.value)
     if (Array.from(title.value).length > 120) throw new Error('标题最多 120 字')
+    const pwLength = Array.from(password.value).length
+    if (password.value && (pwLength < 4 || pwLength > 128))
+      throw new Error('访问密码需 4 至 128 字')
     busy.value = true
     const paste = await createPaste({
       title: title.value,
@@ -86,6 +91,7 @@ async function publish() {
       visibility: unlisted.value || burn.value ? 'unlisted' : 'public',
       burn_after_read: burn.value,
       expires_in: expires.value,
+      ...(password.value ? { password: password.value } : {}),
     })
     addMine({
       id: paste.id,
@@ -114,6 +120,7 @@ function again() {
   title.value = ''
   content.value = ''
   burn.value = false
+  password.value = ''
   guard.takeSnapshot()
 }
 // Tab 插入缩进而不是跳出输入框；用 execCommand 保留撤销栈，失败时退回 setRangeText。
@@ -185,6 +192,9 @@ function drop(event) {
         >复制链接</el-button
       >
     </div>
+    <p v-if="created.has_password" class="created-note">
+      已设访问密码：打开链接的人需要输入密码，密码不会保存，也无法找回。你在本机持有删除令牌，打开无需密码。
+    </p>
     <p v-if="created.burn_after_read" class="created-note">
       阅后即焚：他人第一次打开后内容即被销毁。你在本机打开不会触发销毁。
     </p>
@@ -327,6 +337,17 @@ function drop(event) {
       <div class="publish-options">
         <el-checkbox v-model="unlisted" :disabled="busy || burn">仅凭链接访问</el-checkbox>
         <el-checkbox v-model="burn" :disabled="busy">阅后即焚</el-checkbox>
+        <el-input
+          v-model="password"
+          class="publish-password"
+          type="password"
+          show-password
+          autocomplete="new-password"
+          maxlength="128"
+          placeholder="访问密码（可选，4 至 128 字）"
+          aria-label="访问密码"
+          :disabled="busy"
+        />
       </div>
       <div class="publish-actions">
         <label for="paste-expires" class="paste-meta">保留</label>
@@ -342,6 +363,9 @@ function drop(event) {
         ></el-button>
       </div>
     </div>
+    <p v-if="password" class="paste-meta publish-hint">
+      设了密码后，列表与搜索只显示标题；正文需输入密码才能查看。密码忘记无法找回。
+    </p>
     <p v-if="burn" class="paste-meta publish-hint">
       阅后即焚的内容不进公开列表；他人首次确认打开后立即销毁，之后无法恢复。
     </p>
@@ -500,7 +524,12 @@ function drop(event) {
 .publish-options {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px 20px;
+}
+.publish-password {
+  width: 260px;
+  max-width: 100%;
 }
 .publish-actions {
   display: flex;
@@ -617,6 +646,9 @@ function drop(event) {
   }
   .publish-options,
   .publish-actions {
+    width: 100%;
+  }
+  .publish-password {
     width: 100%;
   }
   .publish-actions .el-button {

@@ -228,6 +228,9 @@ onMounted(load)
             >
             <el-tag v-if="row.burn_after_read" size="small" type="warning" class="row-tag"
               >阅后即焚</el-tag
+            >
+            <el-tag v-if="row.has_password" size="small" type="danger" class="row-tag"
+              >密码</el-tag
             ></template
           ></el-table-column
         >
@@ -278,8 +281,9 @@ onMounted(load)
             </div>
             <p class="mobile-meta">
               {{ formatTag(row) }}{{ row.visibility === 'unlisted' ? ' · 仅链接' : ''
-              }}{{ row.burn_after_read ? ' · 阅后即焚' : '' }} ·
-              {{ fmtDateTime(row.created_at * 1000) }} · {{ fmtBytes(row.size_bytes) }}
+              }}{{ row.burn_after_read ? ' · 阅后即焚' : ''
+              }}{{ row.has_password ? ' · 密码' : '' }} · {{ fmtDateTime(row.created_at * 1000) }} ·
+              {{ fmtBytes(row.size_bytes) }}
             </p>
             <div class="mobile-bottom">
               <span>{{

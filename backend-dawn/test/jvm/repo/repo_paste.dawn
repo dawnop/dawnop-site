@@ -29,13 +29,14 @@ test "an old database gains the new columns with defaults and keeps its rows" {
   let c = legacy_db()
   assert with_jdbc(c, () => ensure_schema()) == Ok(())
   assert with_jdbc(c, () => ensure_schema()) == Ok(())
-  assert with_jdbc(c, () => scalar_int("select count(*) from pragma_table_info('pastes') where name in ('format','language','visibility','burn_after_read','delete_token_hash')", [])) == Ok(5)
+  assert with_jdbc(c, () => scalar_int("select count(*) from pragma_table_info('pastes') where name in ('format','language','visibility','burn_after_read','delete_token_hash','password_hash')", [])) == Ok(6)
   match with_jdbc(c, () => by_id("old", 200, false)) {
     Ok(Some(p)) -> {
       assert p.format == "markdown"
       assert p.language == None
       assert p.visibility == "public"
       assert not p.burn_after_read
+      assert not p.has_password
       assert p.content == "# hi"
     }
     _ -> { assert false }
@@ -63,11 +64,11 @@ test "delete needs the matching token and fails the same way otherwise" {
 test "burn after read is consumed once and only by a confirmed non-creator read" {
   let c = fresh_db()
   put(c, "b", "text", "unlisted", 1, "hash-b")
-  match with_jdbc(c, () => read_public("b", 200, "", false)) {
+  match with_jdbc(c, () => read_public("b", 200, "", false, "s", "")) {
     Ok(Some(r)) -> { assert r.locked }
     _ -> { assert false }
   }
-  match with_jdbc(c, () => read_public("b", 200, "hash-b", true)) {
+  match with_jdbc(c, () => read_public("b", 200, "hash-b", true, "s", "")) {
     Ok(Some(r)) -> {
       assert r.creator
       assert not r.locked
@@ -75,12 +76,12 @@ test "burn after read is consumed once and only by a confirmed non-creator read"
     _ -> { assert false }
   }
   assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(1)
-  match with_jdbc(c, () => read_public("b", 200, "wrong", true)) {
+  match with_jdbc(c, () => read_public("b", 200, "wrong", true, "s", "")) {
     Ok(Some(r)) -> { assert r.paste.content == "body b" }
     _ -> { assert false }
   }
   assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(0)
-  match with_jdbc(c, () => read_public("b", 200, "", true)) {
+  match with_jdbc(c, () => read_public("b", 200, "", true, "s", "")) {
     Ok(None) -> { assert true }
     _ -> { assert false }
   }
@@ -99,4 +100,124 @@ test "public listings hide unlisted and burn pastes; admin sees them and filters
   assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "unlisted", -1, 1, 20))) == 1
   assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "", 1, 1, 20))) == 1
   assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "", 0, 1, 20))) == 2
+}
+
+const PW: String = "\$2a\$10\$YoiAVY5smCbvWkV2u.m0uu4USCcwQHJjJC2bcnNg2qX2z9X4AJB9a"
+const ZEROS: String = "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn put_pw(c: DbConn, id: String, title: String, burn: Int, hash: String) -> Unit !io = {
+  let _i = with_jdbc(c, () => exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,visibility,burn_after_read,delete_token_hash,password_hash) values(?,?,?,?,?,?,'text','public',?,?,?)", [PStr(id), PStr(title), PStr("body " ++ id), PInt(100), PNull, PInt(7), PInt(burn), PStr(hash), PStr(PW)]))
+}
+
+fn token_for(id: String, exp: Int) -> String !io = paste_unlock.mint("s", id, 100, PW, exp)
+
+test "a protected paste hides its body until a valid unlock token or the creator token" {
+  let c = fresh_db()
+  put_pw(c, "p", "Secret title", 0, "hash-p")
+  match with_jdbc(c, () => read_public("p", 200, "", false, "s", "")) {
+    Ok(Some(r)) -> {
+      assert r.pw_locked
+      assert r.paste.has_password
+    }
+    _ -> { assert false }
+  }
+  # garbage, expired, wrong-secret and other-paste tokens all stay locked
+  for t in ["junk", token_for("p", 150), paste_unlock.mint("other", "p", 100, PW, 9999), token_for("q", 9999), "9999." ++ ZEROS] {
+    match with_jdbc(c, () => read_public("p", 200, "", false, "s", t)) {
+      Ok(Some(r)) -> { assert r.pw_locked }
+      _ -> { assert false }
+    }
+  }
+  match with_jdbc(c, () => read_public("p", 200, "", false, "s", token_for("p", 9999))) {
+    Ok(Some(r)) -> {
+      assert not r.pw_locked
+      assert r.paste.content == "body p"
+    }
+    _ -> { assert false }
+  }
+  match with_jdbc(c, () => read_public("p", 200, "hash-p", false, "s", "")) {
+    Ok(Some(r)) -> {
+      assert not r.pw_locked
+      assert r.creator
+    }
+    _ -> { assert false }
+  }
+}
+
+test "an unlock token stops working when the password changes or the paste is replaced" {
+  let c = fresh_db()
+  put_pw(c, "p", "t", 0, "hash-p")
+  let tok = token_for("p", 9999)
+  let _u = with_jdbc(c, () => exec("update pastes set password_hash=? where id='p'", [PStr("\$2a\$10\$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]))
+  match with_jdbc(c, () => read_public("p", 200, "", false, "s", tok)) {
+    Ok(Some(r)) -> { assert r.pw_locked }
+    _ -> { assert false }
+  }
+  let _d = with_jdbc(c, () => exec("update pastes set password_hash=? where id='p'", [PStr(PW)]))
+  match with_jdbc(c, () => read_public("p", 200, "", false, "s", tok)) {
+    Ok(Some(r)) -> { assert not r.pw_locked }
+    _ -> { assert false }
+  }
+  let _t = with_jdbc(c, () => exec("update pastes set created_at=101 where id='p'", []))
+  match with_jdbc(c, () => read_public("p", 200, "", false, "s", tok)) {
+    Ok(Some(r)) -> { assert r.pw_locked }
+    _ -> { assert false }
+  }
+  let _x = with_jdbc(c, () => exec("delete from pastes where id='p'", []))
+  match with_jdbc(c, () => read_public("p", 200, "", false, "s", tok)) {
+    Ok(None) -> { assert true }
+    _ -> { assert false }
+  }
+}
+
+test "password and burn after read combine: unlocking alone never consumes" {
+  let c = fresh_db()
+  put_pw(c, "b", "t", 1, "hash-b")
+  let tok = token_for("b", 9999)
+  # without the token even a confirmed read neither shows nor consumes
+  match with_jdbc(c, () => read_public("b", 200, "", true, "s", "")) {
+    Ok(Some(r)) -> { assert r.pw_locked }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(1)
+  # unlocked but not confirmed: still held back by the burn lock
+  match with_jdbc(c, () => read_public("b", 200, "", false, "s", tok)) {
+    Ok(Some(r)) -> {
+      assert r.locked
+      assert not r.pw_locked
+    }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(1)
+  # the creator reads without consuming
+  match with_jdbc(c, () => read_public("b", 200, "hash-b", true, "s", "")) {
+    Ok(Some(r)) -> { assert r.creator }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(1)
+  match with_jdbc(c, () => read_public("b", 200, "", true, "s", tok)) {
+    Ok(Some(r)) -> { assert r.paste.content == "body b" }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(0)
+}
+
+test "public listings search a protected paste by title only and never summarize it" {
+  let c = fresh_db()
+  put_pw(c, "p", "Findable", 0, "h")
+  put(c, "o", "text", "public", 0, "h2")
+  # body text of the protected paste ("body p") must not match; the open one's does
+  assert total(with_jdbc(c, () => listing(200, false, "body p", "", 0, 0, "", "", -1, 1, 20))) == 0
+  assert total(with_jdbc(c, () => listing(200, false, "body o", "", 0, 0, "", "", -1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, false, "findable", "", 0, 0, "", "", -1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, true, "body p", "", 0, 0, "", "", -1, 1, 20))) == 1
+  let listed = match with_jdbc(c, () => listing(200, false, "", "", 0, 0, "", "", -1, 1, 20)) { Ok(j) -> to_string(j)
+    Err(_) -> "" }
+  assert not str.contains(listed, "body p")
+  assert str.contains(listed, "body o")
+  # to_string renders constructors; the only true flag among these rows is has_password
+  assert str.contains(listed, "JBool(true)")
+  let adm = match with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "", -1, 1, 20)) { Ok(j) -> to_string(j)
+    Err(_) -> "" }
+  assert str.contains(adm, "body p")
 }
