@@ -3,12 +3,12 @@ use std/io
 use std/io.{Clock}
 use std/mem
 
-pub alias FakeClock = I64Buf
+pub alias FakeClock[@s] = I64Buf@s
 
 ## State: wall ns, monotonic ns, sleep count, total slept ns.
 ## No fake or buffer escapes the scope; sleeping never touches the host.
-pub fn with_fake[!e](wall_ms: Int, body: fn(FakeClock) -> Unit !Clock !mem.Mem !e) -> Unit !e =
-  mem.with_mem(() => {
+pub fn with_fake[^c, !e: fn](wall_ms: Int, body: fn[@s](FakeClock[s]) -> Unit !(Clock | mem.Mem[s] | e) ^{c}) -> Unit !e =
+  mem.with_mem([@s] () => {
     let state = mem.from_list([wall_ms * 1000000, 0, 0, 0])
     with handle Clock {
       clock_wall_ns() => mem.at(state, 0)
@@ -25,8 +25,8 @@ pub fn with_fake[!e](wall_ms: Int, body: fn(FakeClock) -> Unit !Clock !mem.Mem !
     body(state)
   })
 
-pub fn rewind_wall(state: FakeClock, ns: Int) -> Unit !mem.Mem =
+pub fn rewind_wall[@s](state: FakeClock[s], ns: Int) -> Unit !mem.Mem[s] =
   mem.set(state, 0, mem.at(state, 0) - ns)
 
-pub fn sleep_count(state: FakeClock) -> Int !mem.Mem = mem.at(state, 2)
-pub fn slept_ns(state: FakeClock) -> Int !mem.Mem = mem.at(state, 3)
+pub fn sleep_count[@s](state: FakeClock[s]) -> Int !mem.Mem[s] = mem.at(state, 2)
+pub fn slept_ns[@s](state: FakeClock[s]) -> Int !mem.Mem[s] = mem.at(state, 3)

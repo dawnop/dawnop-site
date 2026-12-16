@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parents[1]
 ROOT = BACKEND.parent
-HASH = "1c09386a8e89e03e03fdb14c613cd3224073470630be80e5514244e5c39c1178"
+HASH = "5762a3b9e8f636d70af949c7725c78222a069e106b73d11122a742bcc06ea739"
 ARCHIVE = Path(os.environ.get("DAWN_PKG_CACHE", Path.home() / ".dawn/pkg")) / (
     "d1-" + HASH
 )
