@@ -88,6 +88,11 @@ dawnop-site/
 │   │   ├── router/ store/      # 公开+受保护路由 / 登录态与共享后台配置
 │   │   └── hljs.js setupMdEditor.js  # 按需高亮语言 / 编辑器初始化
 │   ├── package.json vite.config.js
+├── client/                     # dawnnet 组网客户端（Go，MIT）：join/status/leave，内嵌 EasyTier 与 --remote SSH
+│   ├── main.go internal/       # token 归一化、join 接口、et 参数与进程、sshd、state；roots.pem 内置 ISRG 根
+│   ├── scripts/                # fetch-easytier.sh（钉 v2.6.4 + sha256，二进制不入库）/ build.sh / fetch-roots.sh
+│   ├── e2e/                    # 本机端到端：真 easytier 服务节点 + 假 join 服务
+│   └── THIRD_PARTY/            # EasyTier LGPL-3.0 全文与源码地址、Go 依赖许可
 ├── deploy/                     # nginx 配置不在本仓库，在 ~/workspace/dawnop-ops/（私有，不推送）
 │   ├── fail2ban/               # dav 鉴权爆破 jail（**已上线** 2026-07-18，enabled=true）
 │   ├── vaultwarden/            # vault.dawnop.com 相关件
@@ -323,6 +328,12 @@ uvicorn app.main:app --reload           # http://127.0.0.1:8000, 文档 /docs
 pytest                                  # 全量
 pytest tests/test_articles.py::test_x   # 单个测试
 
+# ---- 客户端 dawnnet（Go 1.26，不用 Python）----
+client/scripts/fetch-easytier.sh        # 先取钉死版本的 EasyTier（校验 sha256），产物在 .gitignore
+cd client && go vet ./... && go test ./...     # 无 EasyTier 时加 -tags noembed
+client/scripts/build.sh 0.1.0           # 五平台交叉编译到 client/dist/ + SHA256SUMS
+client/e2e/run.sh <dawnnet> <easytier目录>  # 端到端；WSL2 上加 E2E_SOCKS_LISTEN=0.0.0.0
+
 # ---- 前端 ----
 cd frontend && npm install
 npm run dev                             # Vite 开发服务器
@@ -387,6 +398,8 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**19 个并行分片**，
   跑九个变异体 harness 共 161 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
   `python-backend`（**钉 Python 3.10**，对齐生产 + ruff）、`frontend`（lint/format/build）。
+  `client`（Go 客户端 `dawnnet`：fetch 钉版 EasyTier → gofmt/vet/test → 五平台交叉编译，产物传 artifact；
+  预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
   任一红都别合。
   > **变异体矩阵是分片跑的，加变异体要顺手看一眼 job 数**。单个变异体约 52s（实测
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
