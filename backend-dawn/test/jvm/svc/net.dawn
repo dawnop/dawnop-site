@@ -149,10 +149,10 @@ fn with_node[T, !e](log: String, mode: String, body: fn() -> T !EasyTier !e) -> 
 # the short transaction that charges the use and writes the device.
 fn join_once(c: DbConn, log: String, mode: String, token_id: Int, device_id: String) -> Result[Joined, NetErr] !io =
   io.with_clock_real(() => with_node(log, mode, () =>
-    match et_generate(device_id, 7200) {
-      Err(m) -> Err(Failed(m))
-      Ok(cred) -> with_jdbc(c, () => complete_join(token_id, "laptop", device_id, 7200, cred))
-    }))
+      match et_generate(device_id, 7200) {
+        Err(m) -> Err(Failed(m))
+        Ok(cred) -> with_jdbc(c, () => complete_join(token_id, "laptop", device_id, 7200, cred))
+      }))
 
 const FAR: Int = 9999999999
 

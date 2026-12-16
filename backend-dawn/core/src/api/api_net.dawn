@@ -28,7 +28,7 @@ use svc/auth.{Auth, guarded}
 use repo/repo_net.{NetToken, NetDevice}
 use svc/net.{Refusal, NotFound, Gone, Invalid, Unprocessable, NetErr, Refused, Failed, NetStatus, NetSpec,
   join_device, create_token, list_all, revoke, devices, remove_device, status_text, status_of, display_token,
-  authorized_keys, default_expires_s, default_max_uses, credential_ttl_s, device_lapsed}
+  authorized_keys, default_expires_s, default_max_uses, credential_ttl_s, device_lapsed }
 
 # ---- error mapping ----
 
@@ -217,64 +217,64 @@ fn device_json(d: NetDevice, now: Int) -> Json =
 pub fn create_ep(a: Auth, et: EtConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-    serving(et, req, r => {
-      let m = body_map(r)?
-      let dflt_exp = lift(default_expires_s(a))?
-      let dflt_uses = lift(default_max_uses(a))?
-      let s = NetSpec {
-        note = opt_str_or(m, "note", "")?,
-        expires_in_s = opt_int_or(m, "expires_in_s", dflt_exp)?,
-        max_uses = opt_int_or(m, "max_uses", dflt_uses)?,
-      }
-      let t = lift(create_token(a, s))?
-      let now = system_s()
-      Ok(json_response(201, token_json(t, status_of(t, now))))
-    }))
+      serving(et, req, r => {
+        let m = body_map(r)?
+        let dflt_exp = lift(default_expires_s(a))?
+        let dflt_uses = lift(default_max_uses(a))?
+        let s = NetSpec {
+          note = opt_str_or(m, "note", "")?,
+          expires_in_s = opt_int_or(m, "expires_in_s", dflt_exp)?,
+          max_uses = opt_int_or(m, "max_uses", dflt_uses)?,
+        }
+        let t = lift(create_token(a, s))?
+        let now = system_s()
+        Ok(json_response(201, token_json(t, status_of(t, now))))
+      }))
 
 ## GET /api/net/tokens: every code with its state, newest first.
 pub fn list_ep(a: Auth, et: EtConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-    serving(et, req, _r => {
-      let rows = lift(list_all(a))?
-      Ok(json_ok(obj([("items", JArr(map(rows, pair => {
-        let (t, status) = pair
-        token_json(t, status)
-      })))])))
-    }))
+      serving(et, req, _r => {
+        let rows = lift(list_all(a))?
+        Ok(json_ok(obj([("items", JArr(map(rows, pair => {
+          let (t, status) = pair
+          token_json(t, status)
+        })))])))
+      }))
 
 ## POST /api/net/tokens/revoke {id}.
 pub fn revoke_ep(a: Auth, et: EtConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-    serving(et, req, r => {
-      let m = body_map(r)?
-      let id = req_int(m, "id")?
-      let _x = lift(revoke(a, id))?
-      Ok(json_ok(obj([("ok", jbool(true))])))
-    }))
+      serving(et, req, r => {
+        let m = body_map(r)?
+        let id = req_int(m, "id")?
+        let _x = lift(revoke(a, id))?
+        Ok(json_ok(obj([("ok", jbool(true))])))
+      }))
 
 ## GET /api/net/devices: every joined device, newest first.
 pub fn devices_ep(a: Auth, et: EtConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-    serving(et, req, _r => {
-      let rows = lift(devices(a))?
-      let now = system_s()
-      Ok(json_ok(obj([("items", JArr(map(rows, d => device_json(d, now))))])))
-    }))
+      serving(et, req, _r => {
+        let rows = lift(devices(a))?
+        let now = system_s()
+        Ok(json_ok(obj([("items", JArr(map(rows, d => device_json(d, now))))])))
+      }))
 
 ## POST /api/net/devices/delete {id, force?}: cut the device off, then forget it.
 pub fn delete_ep(a: Auth, et: EtConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-    serving(et, req, r => {
-      let m = body_map(r)?
-      let id = req_int(m, "id")?
-      let force = opt_bool_or(m, "force", false)?
-      let _x = lift(remove_device(a, id, force))?
-      Ok(json_ok(obj([("ok", jbool(true))])))
-    }))
+      serving(et, req, r => {
+        let m = body_map(r)?
+        let id = req_int(m, "id")?
+        let force = opt_bool_or(m, "force", false)?
+        let _x = lift(remove_device(a, id, force))?
+        Ok(json_ok(obj([("ok", jbool(true))])))
+      }))
 
 pub fn routes(a: Auth, et: EtConfig) -> List[Route] =
   [

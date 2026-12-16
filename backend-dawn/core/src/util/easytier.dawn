@@ -89,7 +89,7 @@ fn secret_shaped(s: String) -> Bool =
 
 fn is_b64(n: Int) -> Bool =
   (n >= 0x30 && n <= 0x39) || (n >= 0x41 && n <= 0x5A) || (n >= 0x61 && n <= 0x7A)
-    || n == 0x2B || n == 0x2F || n == 0x3D || n == 0x2D || n == 0x5F
+  || n == 0x2B || n == 0x2F || n == 0x3D || n == 0x2D || n == 0x5F
 
 ## Read `credential generate` output. The id has to be the one asked for (the
 ## CLI answers a repeated id with the existing credential, so a mismatch means
