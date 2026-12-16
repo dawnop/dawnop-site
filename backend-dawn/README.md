@@ -78,7 +78,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
   必须取得的 simple v0.7.1 FTS 夹具、真实源码负控、双进程 BUSY 和完整插桩引擎的
   ASan/UBSan/LSan。需要 clang；下载物逐次验摘要，缺失或损坏直接失败。`--benchmark 300`
   加测新进程每连接初始化成本；`--work <空目录>` 保留日志与样本。
-  CI 的 S4/S5/S6/S8/S9 位于独立 `native-acceptance` job；`scripts/sqlite_ci_cache.py`
+  CI 的 S4/S5/S6/S8/S9 位于独立 `native-acceptance` job（三条并行腿）；`scripts/sqlite_ci_cache.py`
   仅缓存固定摘要下载与完整插桩 SQLite 引擎，命中仍验摘要并重跑全部负控与 sanitizer。
   缓存身份含源码摘要、编译器、参数、平台和实现摘要；`mutants-complete` 显式核对该 job 成功。
   保留原有全部 JVM 测试（S2 后含依赖共 452 项）及 11 条 FFI 断言；无需 .env、外部库或真实服务。
@@ -105,7 +105,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
   手工构建：`DAWNC=$(scripts/fetch-dawn-native.sh)` 后 `$DAWNC build backend-dawn/app/native -o /tmp/dawnop-native`。
   先用已有业务 schema 的隔离库和同一 DAWNOP_ENV 执行 --migrate，再喂请求到 stdin；此处无部署授权。
   fd teardown 在 flush 后半关闭写端，最多排空 8 MiB / 300 ms，随后退出，不会循环服务第二个交换。
-  S10 在已有 backend CI job 执行，原 native-acceptance 仍跑 S2/S4/S5/S6/S8/S9，job 数与 timeout 不变。
+  S10 在独立的 `native-entry` CI job 执行；原 native-acceptance 仍跑 S2/S4/S5/S6/S8/S9（现分三条并行腿）。
   S8 的完整暂存 TTFB 限制继续适用；S11 的 420 双臂已接入 backend CI。
   S12 私有引擎 artifact、systemd 单元、0% 安装/撤回与离线验收命令见
   [`deploy/native-package.md`](deploy/native-package.md)；CI native-package 固定 Ubuntu 22.04。

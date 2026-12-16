@@ -563,12 +563,16 @@ jobs:
   # Shard counts are sized from that 52s, targeting ~10 minutes of mutants per
   # job on top of ~2-3 minutes of per-shard fixed cost (checkout, toolchain,
   # each harness's own base build and preflight, which every shard repeats
-  # because they are what makes its slice trustworthy). Total here is 19 jobs;
-  # with the nine others that is 28, eight past the concurrent-job ceiling of 20
-  # for this account. Adding a shard past that does not fail, it queues — but it also
-  # stops buying wall clock, so re-measure before growing this list.
+  # because they are what makes its slice trustworthy). Total here is 15 jobs;
+  # with the fifteen others that is 30 on a full run, ten past the concurrent-job
+  # ceiling of 20 for this account. Adding a shard past that does not fail, it
+  # queues — but it also stops buying wall clock, so re-measure before growing
+  # this list. (2026-12-16: fm-ancestor went 9 to 6 shards and webdav-destination
+  # 3 to 2, which cut 19 jobs to 15; the
+  # larger shards run 7 to 10 minutes and are no longer the end of the run.)
   #
-  # The nine are secrets, backend, native-acceptance, native-package, download-metadata,
+  # The fifteen are changes, secrets, backend, native-entry, download-transport (2
+  # legs), native-acceptance (3 legs), native-package, download-metadata,
   # python-backend, frontend, client, and mutants-complete.
   # This comment said "the four above" from 2026-08-14 until 2026-08-15 and left
   # mutants-complete out, so every total it stated was one low (the 2026-08-14 run
