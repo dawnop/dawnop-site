@@ -1,4 +1,4 @@
-# Configuration from a .env file (M6 knife 6). Same file the FastAPI backend
+# (ci timing probe) Configuration from a .env file (M6 knife 6). Same file the FastAPI backend
 # reads (KEY=VALUE per line, # comments, optional quotes). Loaded once at
 # startup; a missing required key panics before the server binds.
 use std/str
