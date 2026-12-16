@@ -2898,7 +2898,7 @@
     200,
     200
    ],
-   "every_write_under_a_second": true
+   "no_write_waited_for_the_mint": true
   },
   "net.join.node-fail": {
    "status": 502,
