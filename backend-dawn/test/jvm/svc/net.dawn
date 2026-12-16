@@ -290,3 +290,141 @@ test "a node that will not revoke stops the delete unless it is forced" {
   })
   assert test_support.log_read(log) == "rev:dev-a;rev:dev-a;"
 }
+
+# ---- remote sessions ----
+
+const ADDR: String = "tcGFwWCC2h0p9vUCOB7LHjofOTkJWCsLW3Pt52FCCAsv4oThOVGFrWCDaCNed1AHWIOjCoT0H6Y8IvChUgsHz6thTReLQa"
+
+test "an address is tc plus base64url text of a bounded length" {
+  assert address_refusal(ADDR) == None
+  assert address_refusal("${ADDR}==") == None
+  assert address_refusal("") != None
+  assert address_refusal("tcshort") != None
+  assert address_refusal("xx${str.slice(ADDR, 2, 60)}") != None
+  assert address_refusal("tc${str.slice(ADDR, 2, 40)} ${str.slice(ADDR, 2, 40)}") != None
+  assert address_refusal("tc${str.slice(ADDR, 2, 40)}/../") != None
+  assert address_refusal("tc${str.slice(ADDR, 2, 40)}\n") != None
+  assert address_refusal("tc${join(map(range(0, 1100), _i => "a"), "")}") != None
+}
+
+fn remote(last_seen: Int, expires_at: Int) -> NetRemote =
+  NetRemote { id = 1, remote_id = "r1", token_id = 1, name = "pe", address = ADDR, created_at = "2026-12-01 00:00:00",
+    expires_at = expires_at, last_seen = last_seen }
+
+test "a session is active while its heartbeat is recent, stale after, expired past its end" {
+  assert alive_window_s() == 60
+  assert remote_status(remote(1000, 5000), 1060) == "active"
+  assert remote_status(remote(1000, 5000), 1061) == "stale"
+  assert remote_status(remote(1000, 5000), 5000) == "expired"
+  assert remote_status(remote(4990, 5000), 5000) == "expired"
+}
+
+test "a session ends with its code or after twelve hours, whichever is first" {
+  assert remote_expiry(1000, 0) == 1000
+  assert remote_expiry(FAR, 100) == 100 + REMOTE_TTL_S
+}
+
+fn publish(c: DbConn, token_id: Int, remote_id: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !io =
+  with_jdbc(c, () => with_immediate_tx(() => register_tx(token_id, remote_id, "pe", ADDR, now)))
+
+fn is_ok_remote(r: Result[Result[NetRemote, Refusal], String]) -> Bool =
+  match r {
+    Ok(Ok(_x)) -> true
+    _ -> false
+  }
+
+test "publishing spends one use and writes a session that ends with the code" {
+  let c = net_db()
+  issue(c, 2, 5000)
+  match publish(c, 1, "r-a", 100) {
+    Ok(Ok(r)) -> {
+      assert r.remote_id == "r-a"
+      assert r.token_id == 1
+      assert r.last_seen == 100
+      assert r.expires_at == 5000
+    }
+    _ -> { assert false }
+  }
+  assert count(c, "select used from net_tokens where id = 1") == 1
+  assert count(c, "select count(*) from net_remotes") == 1
+}
+
+test "publishing under a spent, revoked or expired code writes nothing" {
+  let c = net_db()
+  issue(c, 1, 5000)
+  assert is_ok_remote(publish(c, 1, "r-a", 100))
+  assert publish(c, 1, "r-b", 100) == Ok(Err(Gone("加入码的次数已用尽")))
+  assert publish(c, 1, "r-c", 5000) == Ok(Err(Gone("加入码已过期")))
+  assert publish(c, 9, "r-d", 100) == Ok(Err(NotFound("加入码不存在")))
+  let _r = with_jdbc(c, () => exec("update net_tokens set used = 0, revoked = 1", []))
+  assert publish(c, 1, "r-e", 100) == Ok(Err(Gone("加入码已被吊销")))
+  assert count(c, "select count(*) from net_remotes") == 1
+  assert count(c, "select used from net_tokens where id = 1") == 0
+}
+
+fn live_ids(c: DbConn, now: Int) -> List[String] !io =
+  match with_jdbc(c, () => live_remotes(1, now, now - alive_window_s())) {
+    Ok(rows) -> map(rows, r => r.remote_id)
+    Err(m) -> panic(m)
+  }
+
+test "a heartbeat keeps a session in lookup and silence drops it" {
+  let c = net_db()
+  issue(c, 5, FAR)
+  assert is_ok_remote(publish(c, 1, "r-a", 1000))
+  assert live_ids(c, 1000) == ["r-a"]
+  assert live_ids(c, 1060) == ["r-a"]
+  assert live_ids(c, 1061) == []
+  assert with_jdbc(c, () => touch_remote("r-a", 1, 1100)) == Ok(true)
+  assert live_ids(c, 1160) == ["r-a"]
+  assert live_ids(c, 1161) == []
+}
+
+test "a heartbeat from the wrong code, an unknown session or an expired one is refused" {
+  let c = net_db()
+  issue(c, 5, 5000)
+  assert is_ok_remote(publish(c, 1, "r-a", 1000))
+  assert with_jdbc(c, () => touch_remote("r-a", 2, 1100)) == Ok(false)
+  assert with_jdbc(c, () => touch_remote("nope", 1, 1100)) == Ok(false)
+  assert with_jdbc(c, () => touch_remote("r-a", 1, 5000)) == Ok(false)
+  assert with_jdbc(c, () => touch_remote("r-a", 1, 4999)) == Ok(true)
+}
+
+test "closing is by session and code, and forcing is by row id" {
+  let c = net_db()
+  issue(c, 5, FAR)
+  assert is_ok_remote(publish(c, 1, "r-a", 1000))
+  assert is_ok_remote(publish(c, 1, "r-b", 1000))
+  assert with_jdbc(c, () => delete_remote_of("r-a", 2)) == Ok(false)
+  assert with_jdbc(c, () => delete_remote_of("r-a", 1)) == Ok(true)
+  assert with_jdbc(c, () => delete_remote_of("r-a", 1)) == Ok(false)
+  assert live_ids(c, 1000) == ["r-b"]
+  assert with_jdbc(c, () => delete_remote(1)) == Ok(false)
+  assert with_jdbc(c, () => delete_remote(2)) == Ok(true)
+  assert live_ids(c, 1000) == []
+}
+
+test "old sessions are purged when someone publishes" {
+  let c = net_db()
+  issue(c, 5, FAR)
+  assert is_ok_remote(publish(c, 1, "r-old", 100))
+  let _r = with_jdbc(c, () => exec("update net_remotes set expires_at = 200", []))
+  assert is_ok_remote(publish(c, 1, "r-new", 200 + PURGE_AFTER_S))
+  assert count(c, "select count(*) from net_remotes where remote_id = 'r-old'") == 1
+  assert is_ok_remote(publish(c, 1, "r-newer", 201 + PURGE_AFTER_S))
+  assert count(c, "select count(*) from net_remotes where remote_id = 'r-old'") == 0
+}
+
+test "the admin list names each session's code" {
+  let c = net_db()
+  issue(c, 5, FAR)
+  assert is_ok_remote(publish(c, 1, "r-a", 1000))
+  match with_jdbc(c, () => list_remotes()) {
+    Ok(rows) -> {
+      assert len(rows) == 1
+      assert rows[0].token == "ABCD2345"
+      assert rows[0].remote.remote_id == "r-a"
+    }
+    Err(_m) -> { assert false }
+  }
+}

@@ -448,6 +448,53 @@ def build_cases(token, content_page_id):
         {"name": "x"},
         "reject",
     )
+    # 远程会话（/api/net/remote*）：这套后端没配中继，管理端鉴权先于 503，公开端直接 503
+    add("net.remotes.noTok", "GET", "/api/net/remotes")
+    add("net.remotes.unconfigured", "GET", "/api/net/remotes", AUTH)
+    add(
+        "net.remotesClose.unconfigured",
+        "POST",
+        "/api/net/remotes/close",
+        AUTH,
+        {"id": 1},
+        "reject",
+    )
+    add(
+        "net.remoteRegister.unconfigured",
+        "POST",
+        "/api/net/remote/register",
+        {"X-Net-Token": "ABCD-2345"},
+        {"name": "x", "address": "tc" + "A" * 30},
+        "reject",
+    )
+    add(
+        "net.remoteHeartbeat.unconfigured",
+        "POST",
+        "/api/net/remote/heartbeat",
+        {"X-Net-Token": "ABCD-2345"},
+        {"remote_id": "x"},
+        "reject",
+    )
+    add(
+        "net.remoteClose.unconfigured",
+        "POST",
+        "/api/net/remote/close",
+        {"X-Net-Token": "ABCD-2345"},
+        {"remote_id": "x"},
+        "reject",
+    )
+    add(
+        "net.remoteConfig.unconfigured",
+        "GET",
+        "/api/net/remote/config",
+        {"X-Net-Token": "ABCD-2345"},
+    )
+    add(
+        "net.remoteLookup.unconfigured",
+        "GET",
+        "/api/net/remote/lookup",
+        {"X-Net-Token": "ABCD-2345"},
+    )
     add("monitor.noTok", "GET", "/api/monitor")
     add("articles.admin.noTok", "GET", "/api/articles/admin")
     add("pages.admin.noTok", "GET", "/api/pages/admin")

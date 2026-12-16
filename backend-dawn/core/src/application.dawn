@@ -16,12 +16,13 @@ use api/api_paste
 use api/api_drop
 use api/api_net
 use util/easytier.{EtConfig}
+use util/tailcat.{TcConfig}
 use api/api_monitor.{MonCfg, mon_routes}
 use svc/auth.{Auth, routes}
 use qiniu/creds.{Qiniu}
 use api/webdav.{dav_routes_with_download}
 
-pub type Application = { port: Int, origin: String, auth: Auth, monitor: MonCfg, easytier: EtConfig }
+pub type Application = { port: Int, origin: String, auth: Auth, monitor: MonCfg, easytier: EtConfig, tailcat: TcConfig }
 pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
   let port = parse_or(get_or(cfg, "DAWN_PORT", "8001"), 8001)
   let origin = get_or(cfg, "DAWN_CORS_ORIGIN", "https://dawnop.com")
@@ -62,9 +63,18 @@ pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
     network_name = get_or(cfg, "EASYTIER_NETWORK_NAME", ""),
     peers = peer_list(get_or(cfg, "EASYTIER_PEERS", "")),
   }
+  # Tailcat relay (remote control by code). Unset or without a usable port
+  # means the /api/net/remote routes answer 503. The pin is only for a
+  # self-signed relay certificate.
+  let tc = TcConfig {
+    derp_host = get_or(cfg, "TAILCAT_DERP_HOST", ""),
+    derp_port = parse_or(get_or(cfg, "TAILCAT_DERP_PORT", ""), 0),
+    cert_pin = get_or(cfg, "TAILCAT_DERP_CERT_PIN", ""),
+    stun_port = parse_or(get_or(cfg, "TAILCAT_DERP_STUN_PORT", "3478"), 3478),
+  }
   let a = Auth { db = db, secret = secret, expire_min = expire_min,
     storage_quota = storage_quota, qiniu = qiniu }
-  Application { port = port, origin = origin, auth = a, monitor = moncfg, easytier = et }
+  Application { port = port, origin = origin, auth = a, monitor = moncfg, easytier = et, tailcat = tc }
 }
 
 pub fn app_routes(app: Application, http: HttpCell) -> List[Route] = app_routes_with_download(app, http, None)
@@ -77,7 +87,7 @@ pub fn app_routes_with_download(app: Application, http: HttpCell, download_origi
   let respack_cell = new_cell(db, "respack.v1")
   let space_cell = new_cell(db, "space.v1")
   let cpu_cell = new_cell(db, "cpu.v1")
-  api_articles.routes(a) ++ api_settings.routes(a) ++ api_tags.routes(a) ++ api_pages.routes(a) ++ api_viz.routes(a) ++ api_fm.routes_with_download(a, http, space_cell, respack_cell, download_origin) ++ api_drop.routes(a, http) ++ api_net.routes(a, app.easytier) ++ api_paste.routes(a) ++ mon_routes(a, http, moncfg, mon_cell, respack_cell, cpu_cell) ++ api_public.routes(db, a) ++ routes(a) ++ dav_routes_with_download(a, http, download_origin)
+  api_articles.routes(a) ++ api_settings.routes(a) ++ api_tags.routes(a) ++ api_pages.routes(a) ++ api_viz.routes(a) ++ api_fm.routes_with_download(a, http, space_cell, respack_cell, download_origin) ++ api_drop.routes(a, http) ++ api_net.routes(a, app.easytier, app.tailcat) ++ api_paste.routes(a) ++ mon_routes(a, http, moncfg, mon_cell, respack_cell, cpu_cell) ++ api_public.routes(db, a) ++ routes(a) ++ dav_routes_with_download(a, http, download_origin)
 }
 
 fn parse_or(s: String, fallback: Int) -> Int = match parse_int(s) { Some(n) -> n

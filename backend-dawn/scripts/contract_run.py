@@ -196,6 +196,8 @@ def run_arm(args, arm, work):
                     target.write(
                         f"EASYTIER_CLI={fake_cli}\nEASYTIER_NETWORK_NAME=contract-net\n"
                         "EASYTIER_PEERS=tcp://203.0.113.9:11010,udp://203.0.113.9:11010\n"
+                        "TAILCAT_DERP_HOST=derp.contract.test\nTAILCAT_DERP_PORT=8443\n"
+                        "TAILCAT_DERP_CERT_PIN=sha256-raw:00ff\nTAILCAT_DERP_STUN_PORT=3478\n"
                     )
             child_env = dict(os.environ)
             child_env.update(

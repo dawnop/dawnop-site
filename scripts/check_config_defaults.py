@@ -81,6 +81,10 @@ DAWN_ONLY = {
     "EASYTIER_RPC": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
     "EASYTIER_NETWORK_NAME": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
     "EASYTIER_PEERS": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "TAILCAT_DERP_HOST": "远程控制（/api/net/remote）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "TAILCAT_DERP_PORT": "远程控制（/api/net/remote）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "TAILCAT_DERP_CERT_PIN": "远程控制（/api/net/remote）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "TAILCAT_DERP_STUN_PORT": "远程控制（/api/net/remote）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
 }
 
 # 只在 FastAPI 侧存在的字段。键名是字段名大写（pydantic-settings 的默认 env 名）。
@@ -114,6 +118,10 @@ TEMPLATE_OMIT = {
     "EASYTIER_RPC": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
     "EASYTIER_NETWORK_NAME": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
     "EASYTIER_PEERS": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
+    "TAILCAT_DERP_HOST": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
+    "TAILCAT_DERP_PORT": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
+    "TAILCAT_DERP_CERT_PIN": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
+    "TAILCAT_DERP_STUN_PORT": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
 }
 
 # 模板里的值**故意**不等于代码默认值的键。默认情况下两者必须逐字相等，否则

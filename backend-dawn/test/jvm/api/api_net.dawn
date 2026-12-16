@@ -53,3 +53,40 @@ test "an unconfigured node answers 503 before anything else runs" {
     Ok(_) -> { assert false }
   }
 }
+
+test "an unavailable service answers 503" {
+  assert refusal_error(Unavailable("x")).status == 503
+}
+
+test "the remote routes are gated by the relay settings, not by EasyTier" {
+  let et_off = EtConfig { cli = "", rpc = "127.0.0.1:15888", network_name = "", peers = [] }
+  let tc_off = TcConfig { derp_host = "", derp_port = 0, cert_pin = "", stun_port = 3478 }
+  let tc_on = TcConfig { derp_host = "derp.example", derp_port = 8443, cert_pin = "", stun_port = 3478 }
+  let none: Map[String, List[String]] = map.empty()
+  let req = Request {
+    method = "POST", path = "/api/net/remote/register", raw_path = "/api/net/remote/register", params = none, query = none, headers = none,
+    body = bytes.utf8(""), body_file = None, route = None,
+  }
+  match serving_remote(et_off, tc_off, req, _r => { panic("the body must not run") }) {
+    Err(e) -> { assert e.status == 503 }
+    Ok(_) -> { assert false }
+  }
+  match serving_remote(et_off, tc_on, req, _r => Ok(json_ok(JNull))) {
+    Ok(_r) -> { assert true }
+    Err(_e) -> { assert false }
+  }
+  # the codes themselves are served when either half is configured
+  match serving_codes(et_off, tc_on, req, _r => Ok(json_ok(JNull))) {
+    Ok(_r) -> { assert true }
+    Err(_e) -> { assert false }
+  }
+  match serving_codes(et_off, tc_off, req, _r => { panic("the body must not run") }) {
+    Err(e) -> { assert e.status == 503 }
+    Ok(_) -> { assert false }
+  }
+  # devices still need EasyTier
+  match serving(et_off, req, _r => { panic("the body must not run") }) {
+    Err(e) -> { assert e.status == 503 }
+    Ok(_) -> { assert false }
+  }
+}

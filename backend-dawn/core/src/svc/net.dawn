@@ -27,7 +27,8 @@ use std/char
 use db/sql.{Db, with_immediate_tx}
 use db/runtime.{with_db}
 use svc/auth.{Auth}
-use repo/repo_net.{NetToken, NetDevice, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use, insert_device, device_by_id, list_devices, delete_device}
+use repo/repo_net.{NetToken, NetDevice, NetRemote, NetRemoteRow, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use, insert_device, device_by_id, list_devices, delete_device,
+  insert_remote, purge_remotes, touch_remote, delete_remote_of, live_remotes, list_remotes, delete_remote }
 use repo/repo_settings.{setting_int, setting_text}
 use std/io
 use std/io.{Random, random_bytes, eprintln}
@@ -61,6 +62,7 @@ pub type Refusal =
   | Gone(detail: String)
   | Invalid(detail: String)
   | Unprocessable(detail: String)
+  | Unavailable(detail: String)
 
 ## Either a refusal, or something broke (a database error, the node refusing a
 ## credential; the message keeps its errkind tag so the edge can tell 502 from
@@ -375,3 +377,169 @@ fn cut_off(d: NetDevice, now: Int, force: Bool) -> Result[Unit, NetErr] !EasyTie
       Err(m) -> if force { Ok(()) } else { Err(Failed(m)) }
     }
   }
+
+# ---- remote sessions ----
+#
+# A second use of the same code: instead of a device credential, the holder is a
+# machine that wants to be remote-controlled. `dawnnet remote <code>` publishes
+# the Tailcat address it listens on; `dawnnet connect <code>` looks it up. The
+# address on its own is useless to a stranger (the remote's sshd only admits the
+# admin's keys), so the code only has to keep strangers from learning that a
+# machine is there, and the usual bounds apply: expiry, use count, revocation.
+#
+# Publishing spends one use. Heartbeats, closing and looking up spend nothing
+# and change nothing about the code. A session is alive while its heartbeat is
+# recent; an admin closing it deletes the row, so the next heartbeat is a 410
+# and the remote stops.
+
+## How often a remote must heartbeat, in seconds.
+pub const HEARTBEAT_S: Int = 20
+
+## A session counts as alive for this many heartbeat periods after the last one.
+pub const ALIVE_BEATS: Int = 3
+
+## The longest a published session lives, whatever its heartbeats say (capped by
+## the code's own expiry).
+pub const REMOTE_TTL_S: Int = 43200
+
+## Rows this long past their expiry are deleted when someone publishes.
+pub const PURGE_AFTER_S: Int = 86400
+
+pub const MIN_ADDRESS_CHARS: Int = 16
+pub const MAX_ADDRESS_CHARS: Int = 1024
+
+# A character of a Tailcat address: base64url, with '=' for padding.
+fn address_char(n: Int) -> Bool =
+  (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 95 || n == 61
+
+## Why a published address cannot be one, or None. Not a parse of the address
+## (that is the client library's business) but a bound on what is stored and
+## handed back: `tc` followed by base64url text.
+pub fn address_refusal(a: String) -> Option[String] =
+  if len(a) < MIN_ADDRESS_CHARS || len(a) > MAX_ADDRESS_CHARS {
+    Some("address 长度必须在 ${to_string(MIN_ADDRESS_CHARS)}~${to_string(MAX_ADDRESS_CHARS)} 之间")
+  } else if not str.starts_with(a, "tc") {
+    Some("address 不是 Tailcat 地址")
+  } else if not list.all(code_points(a), c => address_char(char.code(c))) {
+    Some("address 含有不允许的字符")
+  } else {
+    None
+  }
+
+## The seconds after the last heartbeat that a session still counts as alive.
+pub fn alive_window_s() -> Int = ALIVE_BEATS * HEARTBEAT_S
+
+## `expired` once past its expiry, `stale` when the heartbeat has gone quiet,
+## otherwise `active`.
+pub fn remote_status(r: NetRemote, now: Int) -> String =
+  if now >= r.expires_at {
+    "expired"
+  } else if r.last_seen < now - alive_window_s() {
+    "stale"
+  } else {
+    "active"
+  }
+
+fn remote_expiry(code_expires_at: Int, now: Int) -> Int =
+  if code_expires_at < now + REMOTE_TTL_S { code_expires_at } else { now + REMOTE_TTL_S }
+
+## GET /api/net/remote/config: what a remote needs before it can make an
+## address: the ssh keys to trust (the relay settings come from the edge). The
+## relay is part of the address, so this has to come first; it spends nothing.
+## Refuses a code that could not publish anyway, so a bad code fails here.
+pub fn remote_keys(a: Auth, raw_token: String) -> Result[List[String], NetErr] !io.Clock !io = {
+  let t = with_db(a.db, () => known_token(raw_token))?
+  match unusable(status_of(t, now_s())) {
+    Some(r) -> return Err(Refused(r))
+    None -> ()
+  }
+  let keys = authorized_keys(a)?
+  if len(keys) == 0 {
+    return Err(Refused(Unavailable("服务器还没有配置授权公钥")))
+  }
+  Ok(keys)
+}
+
+## POST /api/net/remote/register: publish an address under the code. Spends one
+## use. Answers the session and the ssh keys the remote must trust. Nothing
+## external runs here, so one short immediate transaction re-judges the code,
+## charges the use and writes the row.
+pub fn register_remote(a: Auth, raw_token: String, raw_name: String, raw_address: String) -> Result[(NetRemote, List[String]), NetErr] !Random !io.Clock !io = {
+  let t = with_db(a.db, () => known_token(raw_token))?
+  let name = match device_name(raw_name) {
+    Ok(n) -> n
+    Err(m) -> return Err(Refused(Invalid(m)))
+  }
+  match address_refusal(raw_address) {
+    Some(m) -> return Err(Refused(Invalid(m)))
+    None -> ()
+  }
+  let keys = remote_keys(a, raw_token)?
+  let remote_id = uuid_hex()
+  let now = now_s()
+  let r = settle(with_db(a.db, () => with_immediate_tx(() => register_tx(t.id, remote_id, name, raw_address, now))))?
+  Ok((r, keys))
+}
+
+fn register_tx(token_id: Int, remote_id: String, name: String, address: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !Db !io = {
+  match token_by_id(token_id)? {
+    None -> Ok(Err(NotFound("加入码不存在")))
+    Some(t) ->
+      match unusable(status_of(t, now)) {
+        Some(r) -> Ok(Err(r))
+        None -> {
+          if not charge_use(token_id, now)? {
+            Ok(Err(Gone("加入码的次数已用尽")))
+          } else {
+            let _p = purge_remotes(now - PURGE_AFTER_S)?
+            Ok(Ok(insert_remote(remote_id, token_id, name, address, now, remote_expiry(t.expires_at, now))?))
+          }
+        }
+      }
+  }
+}
+
+## POST /api/net/remote/heartbeat: the remote says it is still there. 410 once
+## the session is gone (closed by an admin, expired, or its code revoked), which
+## is the remote's cue to stop.
+pub fn heartbeat_remote(a: Auth, raw_token: String, remote_id: String) -> Result[Int, NetErr] !io.Clock !io = {
+  let t = with_db(a.db, () => known_token(raw_token))?
+  let now = now_s()
+  if t.revoked {
+    return Err(Refused(Gone("加入码已被吊销")))
+  }
+  let alive = db(with_db(a.db, () => touch_remote(remote_id, t.id, now)))?
+  if alive { Ok(now) } else { Err(Refused(Gone("远程会话已结束"))) }
+}
+
+## POST /api/net/remote/close: the remote leaves. Closing a session that is
+## already gone is fine.
+pub fn close_remote(a: Auth, raw_token: String, remote_id: String) -> Result[Unit, NetErr] !io = {
+  let t = with_db(a.db, () => known_token(raw_token))?
+  let _gone = db(with_db(a.db, () => delete_remote_of(remote_id, t.id)))?
+  Ok(())
+}
+
+## GET /api/net/remote/lookup: the live sessions under the code. Spends nothing.
+## A used-up code still answers (publishing is what uses it up); a revoked or
+## expired one does not.
+pub fn lookup_remotes(a: Auth, raw_token: String) -> Result[List[NetRemote], NetErr] !io.Clock !io = {
+  let t = with_db(a.db, () => known_token(raw_token))?
+  let now = now_s()
+  match status_of(t, now) {
+    Revoked -> return Err(Refused(Gone("加入码已被吊销")))
+    Expired -> return Err(Refused(Gone("加入码已过期")))
+    _ -> ()
+  }
+  db(with_db(a.db, () => live_remotes(t.id, now, now - alive_window_s())))
+}
+
+## GET /api/net/remotes: every session, newest first.
+pub fn remotes(a: Auth) -> Result[List[NetRemoteRow], NetErr] !io =
+  db(with_db(a.db, () => list_remotes()))
+
+## POST /api/net/remotes/close: force a session closed.
+pub fn force_close_remote(a: Auth, id: Int) -> Result[Unit, NetErr] !io = {
+  let found = db(with_db(a.db, () => delete_remote(id)))?
+  if found { Ok(()) } else { Err(Refused(NotFound("远程会话不存在"))) }
+}

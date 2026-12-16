@@ -16,6 +16,7 @@ use std/io
 # unaffected. The rules themselves are in svc/net; this file is parsing and wire
 # shapes.
 use std/map
+use std/str
 use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, with_header, body_text, headers_all}
 use web/router.{Route, route_get, route_post}
 use json/value.{Json, JNull, JInt, JStr, JArr, JBool}
@@ -25,10 +26,12 @@ use util/jsonread.{body_obj}
 use util/errkind.{KConflict, KUpstream, KTimeout, split_kind}
 use util/easytier.{EtConfig, EasyTier, configured, with_easytier_real}
 use svc/auth.{Auth, guarded}
-use repo/repo_net.{NetToken, NetDevice}
-use svc/net.{Refusal, NotFound, Gone, Invalid, Unprocessable, NetErr, Refused, Failed, NetStatus, NetSpec,
+use repo/repo_net.{NetToken, NetDevice, NetRemoteRow}
+use util/tailcat.{TcConfig, remote_configured}
+use svc/net.{Refusal, NotFound, Gone, Invalid, Unprocessable, Unavailable, NetErr, Refused, Failed, NetStatus, NetSpec,
   join_device, create_token, list_all, revoke, devices, remove_device, status_text, status_of, display_token,
-  authorized_keys, default_expires_s, default_max_uses, credential_ttl_s, device_lapsed }
+  authorized_keys, default_expires_s, default_max_uses, credential_ttl_s, device_lapsed,
+  register_remote, remote_keys, heartbeat_remote, close_remote, lookup_remotes, remotes, force_close_remote, remote_status, HEARTBEAT_S }
 
 # ---- error mapping ----
 
@@ -38,6 +41,7 @@ fn refusal_error(r: Refusal) -> HttpError =
     Gone(m) -> http_error(410, m)
     Invalid(m) -> http_error(400, m)
     Unprocessable(m) -> http_error(422, m)
+    Unavailable(m) -> http_error(503, m)
   }
 
 fn net_error(e: NetErr) -> HttpError =
@@ -97,8 +101,21 @@ fn lift_public[T](r: Result[T, NetErr]) -> Result[T, HttpError] !io =
 # production Clock, Random and EasyTier handlers are installed here. Answers 503
 # before anything else when the node is not configured.
 fn serving(et: EtConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
-  if not configured(et) {
-    Err(http_error(503, "组网功能未配置"))
+  serving_if(configured(et), "组网功能未配置", et, req, body)
+
+# The routes that only deal in codes (issuing, listing, revoking) are useful
+# when either half is configured: devices need EasyTier, remote sessions need
+# the relay, the codes are shared.
+fn serving_codes(et: EtConfig, tc: TcConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
+  serving_if(configured(et) || remote_configured(tc), "组网功能未配置", et, req, body)
+
+# The remote-session routes need only the relay's settings, not EasyTier.
+fn serving_remote(et: EtConfig, tc: TcConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
+  serving_if(remote_configured(tc), "远程控制功能未配置", et, req, body)
+
+fn serving_if(ok: Bool, off: String, et: EtConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
+  if not ok {
+    Err(http_error(503, off))
   } else {
     with_easytier_real(et, () => {
       io.with_clock_real(() => {
@@ -214,10 +231,10 @@ fn device_json(d: NetDevice, now: Int) -> Json =
 
 ## POST /api/net/tokens {note?, expires_in_s?, max_uses?}: issue a code. 201.
 ## Omitted fields take the global settings.
-pub fn create_ep(a: Auth, et: EtConfig) -> Handler =
+pub fn create_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-      serving(et, req, r => {
+      serving_codes(et, tc, req, r => {
         let m = body_map(r)?
         let dflt_exp = lift(default_expires_s(a))?
         let dflt_uses = lift(default_max_uses(a))?
@@ -232,10 +249,10 @@ pub fn create_ep(a: Auth, et: EtConfig) -> Handler =
       }))
 
 ## GET /api/net/tokens: every code with its state, newest first.
-pub fn list_ep(a: Auth, et: EtConfig) -> Handler =
+pub fn list_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-      serving(et, req, _r => {
+      serving_codes(et, tc, req, _r => {
         let rows = lift(list_all(a))?
         Ok(json_ok(obj([("items", JArr(map(rows, pair => {
           let (t, status) = pair
@@ -244,10 +261,10 @@ pub fn list_ep(a: Auth, et: EtConfig) -> Handler =
       }))
 
 ## POST /api/net/tokens/revoke {id}.
-pub fn revoke_ep(a: Auth, et: EtConfig) -> Handler =
+pub fn revoke_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
   req =>
   guarded(a, req, () =>
-      serving(et, req, r => {
+      serving_codes(et, tc, req, r => {
         let m = body_map(r)?
         let id = req_int(m, "id")?
         let _x = lift(revoke(a, id))?
@@ -276,11 +293,139 @@ pub fn delete_ep(a: Auth, et: EtConfig) -> Handler =
         Ok(json_ok(obj([("ok", jbool(true))])))
       }))
 
-pub fn routes(a: Auth, et: EtConfig) -> List[Route] =
+# ---- remote sessions: the publisher's and the looker's door ----
+#
+# Same door rules as join: the code is read from `X-Net-Token` only. What the
+# routes do is in svc/net ("remote sessions").
+
+fn derp_json(tc: TcConfig) -> Json =
+  obj([
+    ("host", jstr(tc.derp_host)),
+    ("port", jint(tc.derp_port)),
+    ("cert_pin", jstr(tc.cert_pin)),
+    ("stun_port", jint(tc.stun_port)),
+  ])
+
+## GET /api/net/remote/config: the ssh keys to trust and the relay to use, which
+## a remote needs before it can make the address it will publish. Spends nothing.
+pub fn remote_config_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  serving_remote(et, tc, req, r => {
+    let token = net_token(r)?
+    let keys = lift_public(remote_keys(a, token))?
+    Ok(with_header(json_ok(obj([
+      ("ssh_authorized_keys", JArr(map(keys, k => jstr(k)))),
+      ("derp", derp_json(tc)),
+      ("heartbeat_s", jint(HEARTBEAT_S)),
+    ])), "Cache-Control", "no-store"))
+  })
+
+## POST /api/net/remote/register {name, address}: publish the Tailcat address
+## this machine listens on. Answers the ssh keys it must trust and the relay it
+## must use. `no-store`.
+pub fn remote_register_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  serving_remote(et, tc, req, r => {
+    let token = net_token(r)?
+    let m = body_map(r)?
+    let name = req_str(m, "name")?
+    let address = req_str(m, "address")?
+    let (rem, keys) = lift_public(register_remote(a, token, name, address))?
+    Ok(with_header(json_response(201, obj([
+      ("remote_id", jstr(rem.remote_id)),
+      ("ssh_authorized_keys", JArr(map(keys, k => jstr(k)))),
+      ("derp", derp_json(tc)),
+      ("heartbeat_s", jint(HEARTBEAT_S)),
+      ("expires_at", jint(rem.expires_at)),
+    ])), "Cache-Control", "no-store"))
+  })
+
+## POST /api/net/remote/heartbeat {remote_id}: still here. 410 means stop.
+pub fn remote_heartbeat_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  serving_remote(et, tc, req, r => {
+    let token = net_token(r)?
+    let m = body_map(r)?
+    let remote_id = req_str(m, "remote_id")?
+    let _now = lift_public(heartbeat_remote(a, token, remote_id))?
+    Ok(json_ok(obj([("ok", jbool(true)), ("heartbeat_s", jint(HEARTBEAT_S))])))
+  })
+
+## POST /api/net/remote/close {remote_id}: the remote is leaving.
+pub fn remote_close_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  serving_remote(et, tc, req, r => {
+    let token = net_token(r)?
+    let m = body_map(r)?
+    let remote_id = req_str(m, "remote_id")?
+    let _x = lift_public(close_remote(a, token, remote_id))?
+    Ok(json_ok(obj([("ok", jbool(true))])))
+  })
+
+## GET /api/net/remote/lookup: the live sessions under the code. `no-store`.
+pub fn remote_lookup_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  serving_remote(et, tc, req, r => {
+    let token = net_token(r)?
+    let rows = lift_public(lookup_remotes(a, token))?
+    Ok(with_header(json_ok(obj([("items", JArr(map(rows, x => obj([
+      ("name", jstr(x.name)),
+      ("address", jstr(x.address)),
+      ("last_seen", jint(x.last_seen)),
+    ]))))])), "Cache-Control", "no-store"))
+  })
+
+# ---- remote sessions: the admin's door ----
+
+fn remote_json(row: NetRemoteRow, now: Int) -> Json = {
+  let x = row.remote
+  obj([
+    ("id", jint(x.id)),
+    ("name", jstr(x.name)),
+    ("token_id", jint(x.token_id)),
+    ("token_prefix", jstr(if len(row.token) >= 4 { str.slice(row.token, 0, 4) } else { row.token })),
+    ("created_at", jdatetime(x.created_at)),
+    ("last_seen", jint(x.last_seen)),
+    ("expires_at", jint(x.expires_at)),
+    ("status", jstr(remote_status(x, now))),
+  ])
+}
+
+## GET /api/net/remotes: every remote session, newest first. The address is not
+## part of the answer.
+pub fn remotes_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+      serving_remote(et, tc, req, _r => {
+        let rows = lift(remotes(a))?
+        let now = system_s()
+        Ok(json_ok(obj([("items", JArr(map(rows, x => remote_json(x, now))))])))
+      }))
+
+## POST /api/net/remotes/close {id}: force a session closed. Its next heartbeat
+## is a 410.
+pub fn remotes_close_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+      serving_remote(et, tc, req, r => {
+        let m = body_map(r)?
+        let id = req_int(m, "id")?
+        let _x = lift(force_close_remote(a, id))?
+        Ok(json_ok(obj([("ok", jbool(true))])))
+      }))
+
+pub fn routes(a: Auth, et: EtConfig, tc: TcConfig) -> List[Route] =
   [
-    route_get("/api/net/tokens", list_ep(a, et)),
-    route_post("/api/net/tokens", create_ep(a, et)),
-    route_post("/api/net/tokens/revoke", revoke_ep(a, et)),
+    route_get("/api/net/tokens", list_ep(a, et, tc)),
+    route_post("/api/net/tokens", create_ep(a, et, tc)),
+    route_post("/api/net/tokens/revoke", revoke_ep(a, et, tc)),
+    route_get("/api/net/remote/config", remote_config_ep(a, et, tc)),
+    route_post("/api/net/remote/register", remote_register_ep(a, et, tc)),
+    route_post("/api/net/remote/heartbeat", remote_heartbeat_ep(a, et, tc)),
+    route_post("/api/net/remote/close", remote_close_ep(a, et, tc)),
+    route_get("/api/net/remote/lookup", remote_lookup_ep(a, et, tc)),
+    route_get("/api/net/remotes", remotes_ep(a, et, tc)),
+    route_post("/api/net/remotes/close", remotes_close_ep(a, et, tc)),
     route_get("/api/net/devices", devices_ep(a, et)),
     route_post("/api/net/devices/delete", delete_ep(a, et)),
     route_post("/api/net/join", join_ep(a, et)),
