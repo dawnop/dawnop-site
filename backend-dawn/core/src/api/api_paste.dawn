@@ -97,11 +97,15 @@ fn detail_public(a: Auth, req: Request, source: Bool) -> Result[Response, HttpEr
   let consume = req.method == "GET" && (source || query(req, "confirm") == Some("1"))
   match db(a, () => repo_paste.read_public(id, now, th, consume))? {
     None -> Err(http_error(404, "Paste 不存在"))
-    Some(r) -> if source {
-      if r.locked { Err(http_error(404, "Paste 不存在")) }
-      else { Ok(with_header(raw(200, "text/plain; charset=utf-8", r.paste.content), "X-Content-Type-Options", "nosniff")) }
-    } else if r.locked { Ok(json_ok(repo_paste.locked_json(r.paste))) }
-    else { Ok(json_ok(repo_paste.as_json(r.paste))) }
+    Some(r) -> {
+      # One-shot content must never be replayed from a cache: locked, burn and raw views all say so.
+      let keep = (x: Response) => if r.paste.burn_after_read { with_header(x, "Cache-Control", "no-store") } else { x }
+      if source {
+        if r.locked { Err(http_error(404, "Paste 不存在")) }
+        else { Ok(keep(with_header(raw(200, "text/plain; charset=utf-8", r.paste.content), "X-Content-Type-Options", "nosniff"))) }
+      } else if r.locked { Ok(keep(json_ok(repo_paste.locked_json(r.paste)))) }
+      else { Ok(keep(json_ok(repo_paste.as_json(r.paste)))) }
+    }
   }
 }
 fn create(a: Auth) -> Handler = req => {
@@ -124,7 +128,7 @@ fn create(a: Auth) -> Handler = req => {
   let delete_token = with_random_real(() => uuid_hex())
   let th = sha256_hex(delete_token)
   match db(a, () => paste.create(a.secret, source, title, content, ttl, format, language, visibility, burn, th, now, id))? {
-    Ok(p) -> Ok(json_response(201, repo_paste.created_json(p, delete_token)))
+    Ok(p) -> Ok(with_header(json_response(201, repo_paste.created_json(p, delete_token)), "Cache-Control", "no-store"))
     Err(e) -> Err(if e.retry > 0 { HttpError { ..http_error(e.status, e.message), headers = [("Retry-After", to_string(e.retry))] } } else { http_error(e.status, e.message) })
   }
 }

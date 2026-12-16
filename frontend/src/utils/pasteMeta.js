@@ -1,5 +1,5 @@
 // 剪贴板的格式/语言/期限常量、行高亮、行锚点解析，以及本机保存的「我的」删除凭据。
-import hljs from '../hljs'
+import hljs from '../hljs.js'
 
 export const FORMATS = [
   { value: 'markdown', label: 'Markdown' },

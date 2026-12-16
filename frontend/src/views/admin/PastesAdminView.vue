@@ -8,6 +8,7 @@ import ListPager from '../../components/ListPager.vue'
 import MarkdownDocument from '../../components/MarkdownDocument.vue'
 import PasteCode from '../../components/PasteCode.vue'
 import { FORMATS, formatTag } from '../../utils/pasteMeta'
+import { pasteRowTitle } from '../../utils/pasteExcerpt'
 import { fmtBytes, fmtDateTime } from '../../utils/format'
 const items = ref([]),
   total = ref(0),
@@ -40,7 +41,7 @@ const allSelected = computed({
   },
 })
 function title(row) {
-  return row.title || row.summary.split('\n').find((line) => line.trim()) || row.id
+  return pasteRowTitle(row)
 }
 let revision = 0
 async function load() {
