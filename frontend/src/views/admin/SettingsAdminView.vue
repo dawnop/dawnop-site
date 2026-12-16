@@ -56,6 +56,29 @@ const sections = [
     ],
   },
   {
+    key: 'net',
+    title: '组网',
+    hint: '入网码与设备凭据的默认值，创建入网码时预填；已签发的保持原值。授权公钥会随入网响应发给新设备。',
+    fields: [
+      { key: 'net_token_expiry_hours', label: '入网码有效期', min: 1, max: 720, unit: '小时' },
+      { key: 'net_token_uses', label: '入网码可用次数', min: 1, max: 1000, unit: '次' },
+      {
+        key: 'net_device_ttl_days',
+        label: '设备凭据有效期',
+        min: 1,
+        max: 365,
+        unit: '天',
+        tip: '到期后设备需重新用入网码加入。',
+      },
+      {
+        key: 'net_authorized_keys',
+        label: '远程控制授权公钥',
+        text: true,
+        tip: '每行一把 ssh 公钥（ssh-ed25519 / ssh-rsa / ecdsa-sha2-*），可写 # 注释。仅用于客户端的远程控制模式。',
+      },
+    ],
+  },
+  {
     key: 'paste',
     title: '剪贴板',
     hint: '匿名公开提交的频率、正文大小与存量上限。按 UTC 日期计额。',
@@ -138,6 +161,7 @@ async function save(section) {
   if (saving.value || !ready[section.key] || !dirty(section)) return
   const values = payload(section)
   for (const f of section.fields) {
+    if (f.text) continue
     const n = values[f.key]
     if (!Number.isInteger(n) || n < (f.min ?? 0) || n > (f.max ?? 1)) {
       ElMessage.error(`请填写有效的${f.label}`)
@@ -206,6 +230,17 @@ onMounted(async () => {
               :inactive-value="0"
               :aria-label="field.label"
             />
+            <template v-else-if="field.text">
+              <el-input
+                v-model="form[field.key]"
+                type="textarea"
+                :rows="5"
+                :aria-label="field.label"
+                placeholder="ssh-ed25519 AAAA... name"
+                spellcheck="false"
+              />
+              <p v-if="field.tip" class="field-note">{{ field.tip }}</p>
+            </template>
             <template v-else>
               <div class="number-field">
                 <el-input-number
@@ -281,6 +316,10 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 32px;
+}
+.settings-fields :deep(.el-textarea__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
 }
 .settings-fields :deep(.el-form-item__content) {
   display: block;

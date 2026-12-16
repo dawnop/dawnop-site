@@ -14,6 +14,7 @@ import {
   Odometer,
   MoreFilled,
   Link,
+  Connection,
 } from '@element-plus/icons-vue'
 import { auth } from '../store/auth'
 import { useIsMobile } from '../composables/useIsMobile'
@@ -71,6 +72,7 @@ const groups = [
     items: [
       { to: '/admin/files', label: '文件管理', icon: FolderOpened },
       { to: '/admin/drops', label: '上传链接', icon: Link },
+      { to: '/admin/net', label: '组网', icon: Connection },
     ],
   },
   {
@@ -91,6 +93,7 @@ const navTos = [
   '/admin/viz',
   '/admin/files',
   '/admin/drops',
+  '/admin/net',
   '/admin/monitor',
   '/admin/settings',
 ]
@@ -121,6 +124,7 @@ const crumbs = computed(() => {
     'admin-viz-edit': [home, { label: '可视化', to: '/admin/viz' }, { label: '编辑可视化' }],
     'admin-files': [home, { label: '文件管理' }],
     'admin-drops': [home, { label: '文件管理', to: '/admin/files' }, { label: '上传链接' }],
+    'admin-net': [home, { label: '组网' }],
     'admin-monitor': [home, { label: '监控' }],
     'admin-settings': [home, { label: '全局设置' }],
   }

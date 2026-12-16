@@ -14,6 +14,10 @@ const defaults = {
   drop_max_files: 20,
   drop_file_max_mb: 100,
   drop_total_max_mb: 1024,
+  net_token_expiry_hours: 24,
+  net_token_uses: 1,
+  net_device_ttl_days: 30,
+  net_authorized_keys: '',
 }
 export const adminSettings = reactive({ values: { ...defaults }, ready: false })
 let pending = null
