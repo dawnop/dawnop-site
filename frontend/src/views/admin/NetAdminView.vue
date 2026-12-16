@@ -14,9 +14,13 @@ const isMobile = useIsMobile()
 
 const tokens = ref([])
 const devices = ref([])
+const remotes = ref([])
 const loading = ref(true)
-// 后端未配置 EasyTier 时整组接口回 503，页面只给提示
+// 入网码接口 503 = EasyTier 与中继都没配，页面只给提示；
+// 设备（EasyTier）与远程会话（中继）两半各自 503 时只隐藏对应卡片
 const unavailable = ref(false)
+const devicesOff = ref(false)
+const remotesOff = ref(false)
 
 const STATUS = {
   active: { text: '有效', type: 'primary' },
@@ -28,19 +32,55 @@ const statusOf = (s) => STATUS[s] || { text: s || '未知', type: 'info' }
 const deviceStatus = (s) =>
   s === 'active' ? { text: '凭据有效', type: 'primary' } : { text: '凭据已过期', type: 'info' }
 
+const REMOTE_STATUS = {
+  active: { text: '在线', type: 'success' },
+  stale: { text: '失联', type: 'warning' },
+  expired: { text: '已结束', type: 'info' },
+}
+const remoteStatus = (s) => REMOTE_STATUS[s] || { text: s || '未知', type: 'info' }
+
+// 最后心跳：几秒 / 几分钟前，久了退回日期
+function ago(sec) {
+  const d = Math.max(0, Math.floor(Date.now() / 1000 - sec))
+  if (d < 60) return `${d} 秒前`
+  if (d < 3600) return `${Math.floor(d / 60)} 分钟前`
+  return fmtDateTime(sec)
+}
+
 async function load() {
   loading.value = true
   unavailable.value = false
+  // 三组接口分开取：各自被 503 时只关掉自己那一块
+  const [t, d, r] = await Promise.allSettled([
+    netApi.listTokens(),
+    netApi.listDevices(),
+    netApi.listRemotes(),
+  ])
+  const off = (x) => x.status === 'rejected' && x.reason?.response?.status === 503
+  // 其余错误由拦截器提示
+  if (t.status === 'fulfilled') tokens.value = t.value
+  else if (off(t)) unavailable.value = true
+  devicesOff.value = off(d)
+  remotesOff.value = off(r)
+  if (d.status === 'fulfilled') devices.value = d.value
+  if (r.status === 'fulfilled') remotes.value = r.value
+  loading.value = false
+}
+
+async function closeRemoteRow(row) {
+  const ok = await confirmDanger(
+    `强制关闭远程会话「${row.name}」：它的下一次心跳会收到结束通知，客户端随即退出。`,
+    '强制关闭',
+    { confirmText: '关闭' },
+  )
+  if (!ok) return
   try {
-    const [t, d] = await Promise.all([netApi.listTokens(), netApi.listDevices()])
-    tokens.value = t
-    devices.value = d
-  } catch (e) {
-    if (e?.response?.status === 503) unavailable.value = true
-    // 其余错误由拦截器提示
-  } finally {
-    loading.value = false
+    await netApi.closeRemote(row.id)
+    ElMessage.success('已关闭')
+  } catch {
+    // 拦截器已提示
   }
+  load()
 }
 
 // token 以 XXXX-XXXX 显示，设备按所用入网码的备注标注来源
@@ -158,14 +198,16 @@ onMounted(load)
       type="warning"
       :closable="false"
       title="组网功能未配置"
-      description="服务器没有配置 EasyTier（EASYTIER_CLI、EASYTIER_NETWORK_NAME、EASYTIER_PEERS），入网码与设备管理暂不可用。"
+      description="服务器既没有配置 EasyTier（EASYTIER_CLI、EASYTIER_NETWORK_NAME、EASYTIER_PEERS），也没有配置远程控制的中继（TAILCAT_DERP_HOST、TAILCAT_DERP_PORT），入网码、设备与远程会话暂不可用。"
     />
     <template v-else>
       <el-card shadow="never">
         <template #header>
           <div class="toolbar">
             <span class="title">入网码</span>
-            <span class="muted tip">持有者用客户端 dawnnet join 换取设备凭据</span>
+            <span class="muted tip"
+              >持有者用客户端 dawnnet join 换取设备凭据，或 dawnnet remote 公布本机供远程连接</span
+            >
             <router-link to="/admin/settings?section=net" class="defaults-link"
               >默认值与授权公钥</router-link
             >
@@ -252,7 +294,74 @@ onMounted(load)
         </div>
       </el-card>
 
-      <el-card shadow="never" class="devices">
+      <el-card v-if="!remotesOff" shadow="never" class="devices">
+        <template #header>
+          <div class="toolbar">
+            <span class="title">远程会话</span>
+            <span class="muted tip"
+              >用 dawnnet remote 公布的机器；共 {{ remotes.length }} 个，地址不在此显示</span
+            >
+          </div>
+        </template>
+        <el-table
+          v-if="!isMobile"
+          v-loading="loading"
+          :data="remotes"
+          border
+          empty-text="没有远程会话"
+        >
+          <el-table-column label="名称" min-width="160" show-overflow-tooltip prop="name" />
+          <el-table-column label="入网码" width="110">
+            <template #default="{ row }"
+              ><code class="code">{{ row.token_prefix }}…</code></template
+            >
+          </el-table-column>
+          <el-table-column label="创建时间" width="150">
+            <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column label="最后心跳" width="130">
+            <template #default="{ row }">{{ ago(row.last_seen) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag :type="remoteStatus(row.status).type" size="small" disable-transitions>{{
+                remoteStatus(row.status).text
+              }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="danger" @click="closeRemoteRow(row)">强制关闭</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div v-else v-loading="loading" class="m-list">
+          <el-empty
+            v-if="!remotes.length && !loading"
+            description="没有远程会话"
+            :image-size="80"
+          />
+          <div v-for="row in remotes" :key="row.id" class="m-row">
+            <div class="m-info">
+              <div class="m-head">
+                <span class="m-label">{{ row.name }}</span>
+                <el-tag :type="remoteStatus(row.status).type" size="small" disable-transitions>{{
+                  remoteStatus(row.status).text
+                }}</el-tag>
+              </div>
+              <div class="muted m-line">
+                <code class="code">{{ row.token_prefix }}…</code> · {{ ago(row.last_seen) }}心跳
+              </div>
+            </div>
+            <el-button size="small" type="danger" plain @click="closeRemoteRow(row)"
+              >强制关闭</el-button
+            >
+          </div>
+        </div>
+      </el-card>
+
+      <el-card v-if="!devicesOff" shadow="never" class="devices">
         <template #header>
           <div class="toolbar">
             <span class="title">已入网设备</span>
