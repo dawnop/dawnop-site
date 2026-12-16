@@ -1,4 +1,4 @@
-// Command dawnnet joins a dawnop network with a short join code.
+// (ci timing probe) Command dawnnet joins a dawnop network with a short join code.
 //
 //	dawnnet join <code> [--name N] [--server URL] [--tun] [--socks5 PORT]
 //	                    [--remote] [--ssh-port N] [--easytier-bin PATH]
