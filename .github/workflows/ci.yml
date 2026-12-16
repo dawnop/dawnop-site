@@ -567,16 +567,16 @@ jobs:
   # job on top of ~2-3 minutes of per-shard fixed cost (checkout, toolchain,
   # each harness's own base build and preflight, which every shard repeats
   # because they are what makes its slice trustworthy). Total here is 15 jobs;
-  # with the fifteen others that is 30 on a full run, ten past the concurrent-job
+  # with the sixteen others that is 31 on a full run, eleven past the concurrent-job
   # ceiling of 20 for this account. Adding a shard past that does not fail, it
   # queues — but it also stops buying wall clock, so re-measure before growing
   # this list. (2026-12-16: fm-ancestor went 9 to 6 shards and webdav-destination
   # 3 to 2, which cut 19 jobs to 15; the
   # larger shards run 7 to 10 minutes and are no longer the end of the run.)
   #
-  # The fifteen are changes, secrets, backend, native-entry, download-transport (2
+  # The sixteen are changes, secrets, backend, native-entry, download-transport (2
   # legs), native-acceptance (3 legs), native-package, download-metadata,
-  # python-backend, frontend, client, and mutants-complete.
+  # python-backend, frontend, client, remote-e2e and mutants-complete.
   # This comment said "the four above" from 2026-08-14 until 2026-08-15 and left
   # mutants-complete out, so every total it stated was one low (the 2026-08-14 run
   # it called 21 jobs was 21 because there were 16 shards then, not 17 — two errors
@@ -978,3 +978,41 @@ jobs:
           name: dawnnet
           path: client/dist/*
           if-no-files-found: error
+
+  # Remote control by join code, end to end with the real backend: the jar the
+  # `backend` job just built, a local derper, `dawnnet remote CODE` and
+  # `dawnnet connect CODE`, ssh and a 10 MiB sftp, heartbeats, and a force close
+  # from the admin API ending the remote by itself. It is its own job (not a
+  # step of `backend` or `client`) because it needs both halves, the jar and the
+  # Go toolchain, and runs in parallel with the mutation shards while `backend`
+  # and `client` stay as short as they were. About 70 s of script, plus Go and
+  # derper setup. Selected with the dawn family only (it needs the jar, which a
+  # client-only pull request does not build); the client job still runs the
+  # transport e2e.
+  remote-e2e:
+    runs-on: ubuntu-latest
+    needs: [changes, backend]
+    if: needs.changes.outputs.dawn == 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '21'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: client/go.sum
+
+      - name: the backend jar from the backend job
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-dawn-${{ github.sha }}
+          path: backend-dawn
+
+      - name: remote control by code
+        run: client/e2e/remote-r1.sh
