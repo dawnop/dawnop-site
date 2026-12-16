@@ -15,7 +15,10 @@
 # usage: client/e2e/run.sh <dawnnet binary> <easytier dir (core+cli)>
 # Everything runs with timeouts and is cleaned up by pid. Uses WSL2-safe flags
 # (listen on 0.0.0.0, --bind-device false).
-# shellcheck disable=SC2317,SC2015
+# SC2329: every helper below is invoked indirectly, as a bare name passed to
+# check()/not(), which calls "$@" — shellcheck's reachability analysis does
+# not follow that, and flags each one as dead code.
+# shellcheck disable=SC2317,SC2015,SC2329
 set -uo pipefail
 
 DAWNNET="$(readlink -f "${1:?dawnnet binary}")"
