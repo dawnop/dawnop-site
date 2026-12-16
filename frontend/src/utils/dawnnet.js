@@ -4,10 +4,10 @@
 export const DAWNNET_VERSION = '0.1.0'
 export const DAWNNET_CDN = 'https://cdn.dawnop.com/dawnnet'
 
-// Windows 版是否已内嵌 EasyTier。官方 Windows 包里的 Packet.dll 属于 Npcap，不能再分发，
-// 所以 Windows 版内嵌的是本仓库 workflow 自编译（关闭 faketcp）的 easytier。
-// 那份产物的 sha256 钉进 client/scripts/fetch-easytier.sh 的 WIN_NOFAKETCP_SHA256、
-// Windows 版 dawnnet 也据此构建并上传 CDN 之后，才把这里改成 true；在此之前页面隐藏该项下载。
+// Windows 版是否已内嵌 EasyTier。官方 Windows 包里的 Packet.dll 属于 Npcap，许可禁止未授权
+// 再分发；关闭 faketcp 特性也去不掉这个依赖（v2.6.4 在 Windows 上无条件调用 pnet，不止
+// faketcp 用到它），故没有可行的自编译方案，Windows 版暂不内嵌 easytier，详见
+// client/THIRD_PARTY/README.md。在此之前页面隐藏该项下载。
 export const DAWNNET_WINDOWS_BUNDLED = false
 
 // 与 client/scripts/build.sh 产出的文件名一一对应：dawnnet-<os>-<arch>[.exe]

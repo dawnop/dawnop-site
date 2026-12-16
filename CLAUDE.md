@@ -401,8 +401,10 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `client`（Go 客户端 `dawnnet`：fetch 钉版 EasyTier → gofmt/vet/test → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
   任一红都别合。
-  另有独立 workflow `easytier-windows.yml`，不属于 push CI、不占 job 数：只在手动触发或 `client/easytier-win.pin`
-  变化时运行，在 windows-latest 上构建 Windows 版 EasyTier（关闭 faketcp，不含 Npcap）并发布到专用 Release。
+  Windows 版 dawnnet 暂不内嵌 EasyTier：官方 Windows 包的 `easytier-core.exe` 依赖 Npcap 的 `Packet.dll`
+  （许可禁止未授权再分发），且 v2.6.4 在 Windows 上无条件调用 pnet（不止 faketcp 特性），关闭 faketcp
+  去不掉这个依赖，故未设自编译 workflow；用户需自备官方 easytier 配合 `--easytier-bin`，详见
+  `client/THIRD_PARTY/README.md`。
   > **变异体矩阵是分片跑的，加变异体要顺手看一眼 job 数**。单个变异体约 52s（实测
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的

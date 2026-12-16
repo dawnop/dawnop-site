@@ -19,30 +19,31 @@ pinned SHA-256 values):
 
 - Linux and macOS: the official release archives
   https://github.com/EasyTier/EasyTier/releases/tag/v2.6.4.
-- Windows: **built by this repository's workflow from the upstream v2.6.4 source
-  with the faketcp feature disabled, and not containing Npcap.** The official
-  Windows archive cannot be used: its `easytier-core.exe` imports `Packet.dll`
-  from Npcap (Nmap Software LLC) statically, and the Npcap license does not allow
-  redistribution without the Nmap Project's written consent. The faketcp feature
-  is the only reason for that import, and dawnnet never uses faketcp.
-  - Workflow: `.github/workflows/easytier-windows.yml`; inputs (upstream commit,
-    Rust version, exact feature list): `client/easytier-win.pin`.
-  - The source is unmodified; only cargo features differ from upstream's default
-    build. The workflow fails if either built executable still imports
-    `packet.dll` or `wpcap.dll`, after first checking that the same check flags
-    the official executable.
-  - The result is published as a release of this repository and its SHA-256 is
-    pinned in `scripts/fetch-easytier.sh`.
-  - `wintun.dll` (WireGuard LLC, https://www.wintun.net/) is taken unmodified
-    from the official archive; it is loaded only for `--tun` and its license
-    permits redistribution with an application.
-  - Until the Windows build is pinned, Windows builds of dawnnet bundle no
-    EasyTier and need `--easytier-bin`.
+- Windows: **not bundled.** The official Windows archive's `easytier-core.exe`
+  statically imports `Packet.dll` from Npcap (Nmap Software LLC), and the Npcap
+  license does not allow redistribution without the Nmap Project's written
+  consent (see https://github.com/nmap/npcap/blob/master/LICENSE). Removing
+  the `faketcp` cargo feature does not help: v2.6.4 calls
+  `pnet::datalink::interfaces()` unconditionally on Windows
+  (`easytier/src/common/network.rs`), not only under that feature, so there is
+  no build-time flag that drops the import. Until a real fix exists (an
+  upstream patch, or a later EasyTier version that isolates this call),
+  Windows builds of dawnnet bundle no EasyTier at all. Bring your own official
+  `easytier-core.exe` (requires installing Npcap yourself) and pass
+  `--easytier-bin`.
+  - `wintun.dll` (WireGuard LLC) **is** bundled on Windows, taken unmodified
+    from the official EasyTier archive; it is loaded only for `--tun`.
+    License: full text in [`wintun-LICENSE.txt`](wintun-LICENSE.txt), whose
+    § 3(d) permits redistribution bundled with software that only calls its
+    API, which dawnnet does. Its sha256
+    (`e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce`)
+    matches both the official EasyTier Windows archive's copy and the
+    standalone `wintun-0.14.1.zip` published at https://www.wintun.net/
+    (`bin/amd64/wintun.dll`, verified by hand when this file was written).
 
 Replacing the bundled EasyTier: pass `--easytier-bin PATH` to `dawnnet join`
 to use any compatible `easytier-core` (with `easytier-cli` next to it) instead
-of the embedded copy. The wintun driver (`wintun.dll`) is distributed by
-WireGuard LLC under its own terms, see https://www.wintun.net/.
+of the embedded copy.
 
 ## Go modules
 
