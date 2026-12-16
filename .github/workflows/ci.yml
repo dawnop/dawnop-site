@@ -90,7 +90,7 @@ jobs:
           shellcheck -x backend-dawn/deploy/*.sh backend-dawn/build.sh
           backend-dawn/scripts/mutant-shard.sh
           backend-dawn/scripts/*/run.sh scripts/fetch-dawn*.sh
-          deploy/*.sh
+          deploy/*.sh client/scripts/*.sh client/e2e/run.sh
 
   backend:
     runs-on: ubuntu-latest
@@ -807,3 +807,61 @@ jobs:
       - name: build
         run: npm run build
         working-directory: frontend
+
+  # dawnnet, the Go client behind the public /net page (client/). It bundles the
+  # official EasyTier binaries, which are not in git: fetch-easytier.sh downloads
+  # the pinned release and refuses anything whose sha256 differs from the one
+  # written in the script, so this job builds exactly the bytes that were
+  # reviewed. The download is cached by the script's own hash, which changes when
+  # the pin does.
+  #
+  # Go is pinned to a patch version for the same reason every other tool here is.
+  # Pure Go and CGO off, so one runner cross-compiles all five targets. The local
+  # end-to-end run (client/e2e/run.sh) needs a real EasyTier network and is not
+  # part of CI.
+  #
+  # Wall clock, measured on a laptop and projected for a runner: ~2 min warm,
+  # ~3 min cold, well under the ~12 min mutants shards, so it adds a queue slot
+  # but not to the critical path.
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: client/go.sum
+
+      - name: cache the pinned EasyTier archives
+        uses: actions/cache@v4
+        with:
+          path: client/.cache
+          key: easytier-${{ hashFiles('client/scripts/fetch-easytier.sh') }}
+
+      - name: fetch the pinned EasyTier
+        run: client/scripts/fetch-easytier.sh
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+        working-directory: client
+
+      - name: vet
+        run: go vet ./...
+        working-directory: client
+
+      # With the real bundle present, so the extraction test runs the unpacked
+      # easytier-core and -cli instead of skipping.
+      - name: test
+        run: go test ./...
+        working-directory: client
+
+      - name: cross-compile
+        run: client/scripts/build.sh "dev-${GITHUB_SHA::7}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dawnnet
+          path: client/dist/*
+          if-no-files-found: error
