@@ -167,6 +167,11 @@ const routes = [
         name: 'admin-drops',
         component: () => import('../views/admin/DropsAdminView.vue'),
       },
+      {
+        path: 'net',
+        name: 'admin-net',
+        component: () => import('../views/admin/NetAdminView.vue'),
+      },
       // 自建文件管理器试用期的旧地址，保留跳转
       { path: 'files-lab', redirect: { name: 'admin-files' } },
       {

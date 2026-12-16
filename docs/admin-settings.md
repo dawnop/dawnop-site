@@ -29,6 +29,10 @@
 | `drop_max_files` | 20 | 1–1000 个 |
 | `drop_file_max_mb` | 100 | 1–5120 MiB |
 | `drop_total_max_mb` | 1024 | 1–51200 MiB，且不小于单文件上限 |
+| `net_token_expiry_hours` | 24 | 1–720 小时，入网码默认有效期 |
+| `net_token_uses` | 1 | 1–1000 次，入网码默认可用次数 |
+| `net_device_ttl_days` | 30 | 1–365 天，设备凭据有效期 |
+| `net_authorized_keys` | 空 | 文本，每行空行 / # 注释 / ssh 公钥，随入网响应发给设备 |
 
 已有四个文件设置键不变。新增设置无需迁移，未存值按默认值读取。
 前端按登录会话缓存配置，保存成功后更新共享状态；登录变化清空缓存。
