@@ -51,6 +51,14 @@ const routes = [
     component: () => import('../views/DropView.vue'),
   },
 
+  // dawnnet 客户端公开下载页：纯静态，不需要登录
+  {
+    path: '/net',
+    name: 'net',
+    meta: { title: '组网客户端' },
+    component: () => import('../views/NetView.vue'),
+  },
+
   {
     path: '/paste',
     component: () => import('../views/paste/PasteLayout.vue'),
