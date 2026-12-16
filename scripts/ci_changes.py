@@ -49,6 +49,7 @@ RULES = [
     (r"\.py$", {"py"}),
     (r"^backend-dawn/(core|app|deploy)/", {"py"}),
     (r"^backend-dawn/test/core/backup\.dawn$", {"py"}),
+    (r"^backend-dawn/scripts/backup-engine/", {"py"}),
     # Frontend. dawnnet.js is also the page half of the client version check.
     (r"^frontend/", {"fe"}),
     (r"^scripts/check-fm-path\.mjs$", {"fe"}),
@@ -93,6 +94,7 @@ CASES = [
     ("backend-dawn/scripts/contract_fixture.py", {"dawn", "py"}),
     ("backend-dawn/test/core/backup.dawn", {"dawn", "py"}),
     ("backend-dawn/test/core/paste.dawn", {"dawn"}),
+    ("backend-dawn/scripts/backup-engine/fixtures.lock.json", {"dawn", "py"}),
     ("backend-dawn/deploy/deploy.sh", {"dawn", "py"}),
     ("docs/dual-arm-diagnostics.json", {"dawn"}),
     (".dawn-version", {"dawn", "py"}),
