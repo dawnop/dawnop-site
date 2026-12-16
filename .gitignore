@@ -57,3 +57,9 @@ backend-dawn/lib/
 .idea/
 .vscode/
 *.swp
+
+# dawnnet: bundled EasyTier binaries and download cache (see client/scripts/fetch-easytier.sh)
+client/internal/et/bin/
+client/.cache/
+client/dawnnet*
+client/dist/
