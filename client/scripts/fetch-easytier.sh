@@ -9,7 +9,7 @@
 # env:   DAWNNET_CACHE  download cache directory (default: client/.cache)
 #
 # Bumping the version: change VERSION, download each archive once, recompute the
-# sha256 values below, and update THIRD_PARTY/EasyTier.md.
+# sha256 values below, and update THIRD_PARTY/README.md.
 set -euo pipefail
 
 VERSION="v2.6.4"
