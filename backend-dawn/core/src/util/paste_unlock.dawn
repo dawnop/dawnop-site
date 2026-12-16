@@ -20,7 +20,7 @@ pub const TTL: Int = 3600
 ## cost, is what stops guessing; the cost bounds what one admitted guess spends.
 pub const COST: Int = 10
 ## Length bounds of a password in characters.
-pub const MIN_LEN: Int = 4
+pub const MIN_LEN: Int = 6
 pub const MAX_LEN: Int = 128
 
 fn password_key(plain: String) -> String !io = sha256_hex("paste-password-v1:" ++ plain)
@@ -47,7 +47,8 @@ pub fn valid(secret: String, id: String, created_at: Int, pw_hash: String, token
   else {
     match str.split(token, ".") {
       [e, sig] -> match parse_int(e) {
-        Some(exp) -> exp > now && eq_const(sig, mac(secret, id, created_at, pw_hash, exp))
+        # Only the canonical spelling of the expiry: no "+", no leading zeros.
+        Some(exp) -> "${exp}" == e && exp > now && eq_const(sig, mac(secret, id, created_at, pw_hash, exp))
         None -> false
       }
       _ -> false

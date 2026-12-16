@@ -162,7 +162,8 @@ fn create(a: Auth) -> Handler = req => {
 # paste, expired paste and wrong password all answer the same 403, so the endpoint
 # does not say which ids exist; 429 (with Retry-After) is the same for every id.
 fn unlock(a: Auth) -> Handler = req => {
-  let m = body(req)?
+  let m = match body(req) { Ok(v) -> v
+    Err(e) -> return Err(no_store(e)) }
   let password = match map.get(m, "password") { Some(JStr(s)) -> s
     _ -> return Err(no_store(http_error(422, "请提供密码"))) }
   let id = param(req, "id")?

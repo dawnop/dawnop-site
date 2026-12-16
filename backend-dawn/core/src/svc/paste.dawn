@@ -64,7 +64,7 @@ pub fn validate_password(password: Option[String]) -> Result[Unit, Refusal] =
     None -> Ok(())
     Some(pw) -> {
       let n = len(code_points(pw))
-      if n < paste_unlock.MIN_LEN || n > paste_unlock.MAX_LEN || not printable(pw) { Err(no(422, "访问密码需 4 至 128 字，不能含控制字符", 0)) }
+      if n < paste_unlock.MIN_LEN || n > paste_unlock.MAX_LEN || not printable(pw) { Err(no(422, "访问密码需 6 至 128 字，不能含控制字符", 0)) }
       else { Ok(()) }
     }
   }
@@ -126,20 +126,38 @@ pub fn create(secret: String, source: String, title: String, content: String, tt
 
 # ---- unlocking ----
 #
-# Every guess is admitted against three durable counters before bcrypt runs, in
-# one immediate transaction: per (paste, source), per source, and global. They
-# live in paste_budgets under prefixed keys, so the daily housekeeping already
-# sweeps them. A guess is counted whether or not the paste exists, so the
-# counters and the answer reveal nothing about which ids are real, and a refused
-# attempt writes nothing. bcrypt then runs outside the transaction (the write
-# lock is never held for it). A missing or unprotected paste is checked against
-# a fixed dummy hash so the answer takes as long as a wrong password does.
+# A guess is admitted in one immediate transaction before bcrypt runs; bcrypt then
+# runs outside it (the write lock is never held for ~50 ms of hashing). Counters
+# live in paste_budgets under prefixed keys, so the daily housekeeping sweeps them:
+#
+#   unlock-p:  per (paste, source), every attempt        -- one client hammering one paste
+#   unlock-s:  per source, every attempt                 -- one client spraying many ids
+#   unlock-f:  per paste, across all sources, per hour   -- a distributed attacker on one paste
+#   unlock-g:  global, per minute                        -- the CPU fuse
+#
+# unlock-f and unlock-g count failures only. They are charged optimistically at
+# admission (so concurrent guesses cannot all slip under the ceiling) and
+# refunded when the password turns out right, so legitimate unlocks never use up
+# a paste's or the site's failure budget. A refused attempt writes nothing.
+#
+# The fuse cannot refuse by itself without also refusing a correct password (we do
+# not know it is correct before bcrypt). So when it is tripped the site stops
+# paying for guesses at ids that do not exist (they get the usual 403 at once,
+# without the dummy hash), while a guess at a real protected paste still runs: the
+# per-paste ceiling bounds that, so an attack cannot lock honest readers out of
+# a paste that is not itself under attack.
+#
+# All thresholds are here. bcrypt cost 10 measures about 55 ms.
 const GUESS_PASTE_MINUTE: Int = 5
 const GUESS_PASTE_DAY: Int = 20
 const GUESS_SOURCE_MINUTE: Int = 20
 const GUESS_SOURCE_DAY: Int = 200
-const GUESS_GLOBAL_MINUTE: Int = 120
-const GUESS_GLOBAL_DAY: Int = 20000
+# 20 wrong guesses per hour on one paste from the whole world: a 6-character
+# password drawn from even 26 letters is 3e8 combinations, so one paste yields
+# at most 480 guesses a day however many sources the attacker owns.
+const GUESS_FAILS_PASTE_HOUR: Int = 20
+# 600 wrong guesses per minute is 10 per second, about 0.55 of a core at 55 ms.
+const GUESS_FAILS_GLOBAL_MINUTE: Int = 600
 # bcrypt cost 10 of a throwaway password.
 const DUMMY_HASH: String = "\$2a\$10\$YoiAVY5smCbvWkV2u.m0uu4USCcwQHJjJC2bcnNg2qX2z9X4AJB9a"
 
@@ -156,45 +174,60 @@ fn full(row: (Int, Int, Int, Int), minute: Int, now: Int, per_minute: Int, per_d
   else { None }
 }
 
-fn admit(secret: String, source: String, id: String, now: Int) -> Result[Option[Int], String] !Db !io = {
+# What an admitted guess is checked against, and whether the global fuse is tripped.
+type Admission = { material: Option[(Int, Option[Int], String)], fused: Bool }
+
+fn unlock_keys(secret: String, source: String, id: String, now: Int) -> (String, String, String) = {
   let day = now / 86400
-  let minute = now / 60
+  let hour = now / 3600
   let key = hmac_sha256_hex(secret, "paste-unlock-budget-v1")
-  let kp = "unlock-p:" ++ hmac_sha256_hex(key, "${day}:${id}:${source}")
-  let ks = "unlock-s:" ++ hmac_sha256_hex(key, "${day}:${source}")
-  let kg = "unlock-g"
-  let rp = budget(day, kp)?
-  let rs = budget(day, ks)?
-  let rg = budget(day, kg)?
-  let wait = match full(rp, minute, now, GUESS_PASTE_MINUTE, GUESS_PASTE_DAY) {
-    Some(w) -> Some(w)
-    None -> match full(rs, minute, now, GUESS_SOURCE_MINUTE, GUESS_SOURCE_DAY) {
-      Some(w) -> Some(w)
-      None -> full(rg, minute, now, GUESS_GLOBAL_MINUTE, GUESS_GLOBAL_DAY)
-    }
-  }
-  match wait {
-    Some(w) -> Ok(Some(w))
-    None -> {
-      charge(day, kp, 0, minute)?
-      charge(day, ks, 0, minute)?
-      charge(day, kg, 0, minute)?
-      Ok(None)
-    }
-  }
+  ("unlock-p:" ++ hmac_sha256_hex(key, "${day}:${id}:${source}"), "unlock-s:" ++ hmac_sha256_hex(key, "${day}:${source}"), "unlock-f:" ++ hmac_sha256_hex(key, "${hour}:${id}"))
+}
+
+# Undo the optimistic failure charge of a guess that was right.
+fn refund(day: Int, source: String, minute: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("update paste_budgets set count=max(count-1,0),minute_count=case when minute=? then max(minute_count-1,0) else minute_count end where day=? and source=?", [PInt(minute), PInt(day), PStr(source)])?
+  Ok(())
 }
 
 # Admission and the lookup of what to check against, in one write transaction.
-fn admitted(secret: String, source: String, id: String, now: Int) -> Result[Result[Option[(Int, Option[Int], String)], Refusal], String] !Db !io =
+fn admitted(secret: String, source: String, id: String, now: Int) -> Result[Result[Admission, Refusal], String] !Db !io =
   with_immediate_tx(() => {
-    let wait = admit(secret, source, id, now)?
+    let day = now / 86400
+    let minute = now / 60
+    let (kp, ks, kf) = unlock_keys(secret, source, id, now)
+    let rp = budget(day, kp)?
+    let rs = budget(day, ks)?
+    let rf = budget(day, kf)?
+    let rg = budget(day, "unlock-g")?
+    let (_gc, _gb, gm, gmc) = rg
+    let material = repo_paste.password_material(id, now)?
+    let (fc, _fb, _fm, _fmc) = rf
+    let cooling: Option[Int] = if material != None && fc >= GUESS_FAILS_PASTE_HOUR { Some(3600 - now % 3600) } else { None }
+    let wait = match full(rp, minute, now, GUESS_PASTE_MINUTE, GUESS_PASTE_DAY) {
+      Some(w) -> Some(w)
+      None -> match full(rs, minute, now, GUESS_SOURCE_MINUTE, GUESS_SOURCE_DAY) {
+        Some(w) -> Some(w)
+        None -> cooling
+      }
+    }
     match wait {
       Some(w) -> Ok(Err(no(429, "尝试过于频繁，请稍后重试", w)))
       None -> {
-        let material = repo_paste.password_material(id, now)?
-        Ok(Ok(material))
+        charge(day, kp, 0, minute)?
+        charge(day, ks, 0, minute)?
+        charge(day, "unlock-g", 0, minute)?
+        if material != None { charge(day, kf, 0, minute)? }
+        Ok(Ok(Admission { material = material, fused = gm == minute && gmc >= GUESS_FAILS_GLOBAL_MINUTE }))
       }
     }
+  })
+
+fn refunded(secret: String, source: String, id: String, now: Int) -> Result[Unit, String] !Db !io =
+  with_immediate_tx(() => {
+    let (_kp, _ks, kf) = unlock_keys(secret, source, id, now)
+    refund(now / 86400, "unlock-g", now / 60)?
+    refund(now / 86400, kf, now / 60)
   })
 
 # Check a password guess and, if right, mint an unlock token. Err(Refusal) is the
@@ -203,17 +236,21 @@ pub fn unlock(secret: String, source: String, id: String, password: String, now:
   if len(code_points(password)) > paste_unlock.MAX_LEN || password == "" { return Ok(Err(no(422, "密码长度无效", 0))) }
   match admitted(secret, source, id, now)? {
     Err(e) -> Ok(Err(e))
-    Ok(None) -> {
-      let _burn = paste_unlock.check_password(password, DUMMY_HASH)
-      Ok(Err(denied()))
-    }
-    Ok(Some((created, expires, h))) ->
-      if not paste_unlock.check_password(password, h) { Ok(Err(denied())) }
-      else {
-        let cap = now + paste_unlock.TTL
-        let exp = match expires { Some(e) -> if e < cap { e } else { cap }
-          None -> cap }
-        Ok(Ok(Unlocked { token = paste_unlock.mint(secret, id, created, h, exp), expires_at = exp }))
+    Ok(adm) -> match adm.material {
+      None -> {
+        # Under the fuse a guess at nothing costs nothing; otherwise take as long as a wrong password does.
+        if not adm.fused { let _burn = paste_unlock.check_password(password, DUMMY_HASH) }
+        Ok(Err(denied()))
       }
+      Some((created, expires, h)) ->
+        if not paste_unlock.check_password(password, h) { Ok(Err(denied())) }
+        else {
+          refunded(secret, source, id, now)?
+          let cap = now + paste_unlock.TTL
+          let exp = match expires { Some(e) -> if e < cap { e } else { cap }
+            None -> cap }
+          Ok(Ok(Unlocked { token = paste_unlock.mint(secret, id, created, h, exp), expires_at = exp }))
+        }
+    }
   }
 }

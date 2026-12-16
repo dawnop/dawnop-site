@@ -46,7 +46,7 @@ test "forged, truncated and malformed tokens are rejected" {
   let sig = str.slice(t, 5, len(t))
   assert not valid("s", "id1", 100, H, "9999999999." ++ sig, 10)
   assert not valid("s", "id1", 100, H, str.slice(t, 0, len(t) - 1), 10)
-  for bad in ["", ".", "5000", "5000.", ".abc", "x.y", "5000.a.b", "-1.abc", "5000" ++ sig] {
+  for bad in ["", ".", "5000", "5000.", ".abc", "x.y", "5000.a.b", "-1.abc", "5000" ++ sig, "+5000." ++ sig, "05000." ++ sig] {
     assert not valid("s", "id1", 100, H, bad, 10)
   }
   assert not valid("s", "id1", 100, H, "5000." ++ str.slice(sig, 0, 63) ++ "0", 10) || str.slice(sig, 63, 64) == "0"

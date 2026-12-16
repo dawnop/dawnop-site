@@ -52,12 +52,12 @@ fn guess(c: DbConn, source: String, id: String, pw: String, now: Int) -> Result[
 fn refused(r: Result[Unlocked, Refusal], status: Int) -> Bool = match r { Err(e) -> e.status == status
   Ok(_) -> false }
 
-test "access passwords are 4 to 128 characters without control characters" {
+test "access passwords are 6 to 128 characters without control characters" {
   assert validate_password(None) == Ok(())
-  assert validate_password(Some("abcd")) == Ok(())
-  assert validate_password(Some("密码密码")) == Ok(())
+  assert validate_password(Some("abcdef")) == Ok(())
+  assert validate_password(Some("密码密码密码")) == Ok(())
   assert validate_password(Some("a" ++ str.repeat("b", 127))) == Ok(())
-  for bad in ["", "abc", "a" ++ str.repeat("b", 128), "abcd\u{0}", "ab\ncd"] {
+  for bad in ["", "abc", "abcde", "a" ++ str.repeat("b", 128), "abcd\u{0}", "ab\ncd"] {
     match validate_password(Some(bad)) { Err(e) -> { assert e.status == 422 }
       Ok(_) -> { assert false } }
   }
@@ -133,15 +133,58 @@ test "guesses per paste and source stop at the minute ceiling, even for the righ
   assert not refused(guess(c, "v4:0000000a", "p1", "correct horse", NOW + 120), 429)
 }
 
-test "one source is capped across many ids, and the global ceiling holds for everyone" {
+test "one source is capped across many ids" {
   let c = mem_db()
   for i in range(0, 20) { assert refused(guess(c, "v4:000000aa", "ghost${i}", "bad guess", NOW), 403) }
   assert refused(guess(c, "v4:000000aa", "ghost99", "bad guess", NOW), 429)
   assert refused(guess(c, "v4:000000bb", "ghost99", "bad guess", NOW), 403)
+}
+
+test "a paste under distributed guessing cools down for the hour, even for the right password" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  make(c, "p2", Some("correct horse"), false)
+  for i in range(0, 20) { assert refused(guess(c, "v4:0000a${i}", "p1", "bad guess", NOW), 403) }
+  match guess(c, "v4:0000ffff", "p1", "correct horse", NOW + 5) {
+    Err(e) -> {
+      assert e.status == 429
+      assert e.retry == 3600 - 5
+    }
+    Ok(_) -> { assert false }
+  }
+  # another paste is untouched, and the next hour starts clean
+  assert not refused(guess(c, "v4:0000ffff", "p2", "correct horse", NOW + 5), 429)
+  assert not refused(guess(c, "v4:0000fffe", "p1", "correct horse", NOW + 3600), 429)
+}
+
+test "right passwords never use up the failure budgets" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
+  for i in range(0, 30) {
+    match guess(c, "v4:0001a${i}", "p1", "correct horse", NOW) {
+      Ok(_) -> { }
+      Err(_) -> { assert false }
+    }
+  }
+  assert with_jdbc(c, () => scalar_int("select coalesce(sum(count),0) from paste_budgets where source like 'unlock-f:%' or source='unlock-g'", [])) == Ok(0)
+}
+
+test "a tripped global fuse stops paying for guesses at nothing but never refuses a right password" {
+  let c = mem_db()
+  make(c, "p1", Some("correct horse"), false)
   let day = NOW / 86400
   let minute = NOW / 60
-  let _g = with_jdbc(c, () => exec("update paste_budgets set minute=?,minute_count=120 where source='unlock-g' and day=?", [PInt(minute), PInt(day)]))
-  assert refused(guess(c, "v4:000000cc", "ghost1", "bad guess", NOW), 429)
+  let _g = with_jdbc(c, () => exec("insert into paste_budgets(day,source,count,bytes,minute,minute_count) values(?,'unlock-g',600,0,?,600)", [PInt(day), PInt(minute)]))
+  # a wrong guess at a real paste and at nothing answer alike
+  assert refused(guess(c, "v4:000000cc", "ghost1", "bad guess", NOW), 403)
+  assert refused(guess(c, "v4:000000cc", "p1", "bad guess", NOW), 403)
+  # the honest reader still gets in, and does not add to the failure count
+  let before = with_jdbc(c, () => scalar_int("select minute_count from paste_budgets where source='unlock-g'", []))
+  match guess(c, "v4:000000dd", "p1", "correct horse", NOW) {
+    Ok(_) -> { assert true }
+    Err(_) -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select minute_count from paste_budgets where source='unlock-g'", [])) == before
 }
 
 test "a refused attempt writes nothing and unlock counters stay apart from creation budgets" {
@@ -151,7 +194,7 @@ test "a refused attempt writes nothing and unlock counters stay apart from creat
   let before = with_jdbc(c, () => scalar_int("select coalesce(sum(count),0) from paste_budgets", []))
   assert refused(guess(c, "v4:0000000a", "p1", "bad guess", NOW), 429)
   assert with_jdbc(c, () => scalar_int("select coalesce(sum(count),0) from paste_budgets", [])) == before
-  assert with_jdbc(c, () => scalar_int("select count(*) from paste_budgets where source like 'unlock-%'", [])) == Ok(3)
+  assert with_jdbc(c, () => scalar_int("select count(*) from paste_budgets where source like 'unlock-%'", [])) == Ok(4)
 }
 
 test "an invalid password in an unlock request is rejected before any counting" {
