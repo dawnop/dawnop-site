@@ -1,4 +1,4 @@
-use std/io.{eprintln, with_random_real}
+use std/io.{eprintln, with_random_real, random_bytes}
 # Public read/create endpoints and JWT-guarded management only.
 use std/map
 use util/crypto.{uuid_hex, sha256_hex}
@@ -6,12 +6,13 @@ use web/types.{Request, Response, HttpError, Handler, http_error, body_text, hea
 use web/router.{Route, route_get, route_post, route_put, body_limit}
 use json/value.{Json, JStr, JInt, JArr, JBool, JNull}
 use util/jsonread.{body_obj}
-use util/jsonx.{obj, jint, jbool, fastapi_errors}
+use util/jsonx.{obj, jint, jstr, jbool, fastapi_errors}
 use util/clock.{system_s}
 use db/runtime.{with_db}
 use db/sql.{Db, PInt, PStr, exec, with_immediate_tx}
 use svc/auth.{Auth, guarded}
 use svc/paste
+use svc/paste.{Refusal}
 use repo/repo_paste
 
 fn db[T](a: Auth, body: fn() -> Result[T, String] !Db !io) -> Result[T, HttpError] !io = {
@@ -62,6 +63,26 @@ fn token_hash(req: Request) -> Result[String, HttpError] !io =
     _ -> Err(http_error(400, "X-Paste-Delete-Token 只能出现一次"))
   }
 
+# The unlock token from its one header; "" when absent.
+fn unlock_token(req: Request) -> Result[String, HttpError] !io =
+  match headers_all(req, "x-paste-unlock") {
+    [] -> Ok("")
+    [t] -> Ok(t)
+    _ -> Err(http_error(400, "X-Paste-Unlock 只能出现一次"))
+  }
+# The requester's source group from the one X-Real-IP header.
+fn source_of(req: Request) -> Result[String, HttpError] !io = {
+  let ip = match headers_all(req, "x-real-ip") { [] -> ""
+    [v] -> v
+    _ -> return Err(http_error(400, "来源地址只能出现一次")) }
+  match paste.source_group(ip) { Ok(s) -> Ok(s)
+    Err(e) -> Err(http_error(400, e)) }
+}
+# Password material and everything derived from it must never be cached.
+fn no_store(e: HttpError) -> HttpError = HttpError { ..e, headers = e.headers ++ [("Cache-Control", "no-store")] }
+fn refusal(e: Refusal) -> HttpError =
+  no_store(if e.retry > 0 { HttpError { ..http_error(e.status, e.message), headers = [("Retry-After", to_string(e.retry))] } } else { http_error(e.status, e.message) })
+
 fn list(a: Auth, req: Request, admin: Bool) -> Result[Response, HttpError] !io = {
   let q = unwrap_or(query(req, "q"), "")
   if len(code_points(q)) > 120 { return Err(http_error(422, "搜索最多 120 字")) }
@@ -93,17 +114,21 @@ fn detail_admin(a: Auth, req: Request) -> Result[Response, HttpError] !io = {
 fn detail_public(a: Auth, req: Request, source: Bool) -> Result[Response, HttpError] !io = {
   let id = param(req, "id")?
   let th = token_hash(req)?
+  let ut = unlock_token(req)?
   let now = system_s()
   let consume = req.method == "GET" && (source || query(req, "confirm") == Some("1"))
-  match db(a, () => repo_paste.read_public(id, now, th, consume))? {
+  match db(a, () => repo_paste.read_public(id, now, th, consume, a.secret, ut))? {
     None -> Err(http_error(404, "Paste 不存在"))
     Some(r) -> {
-      # One-shot content must never be replayed from a cache: locked, burn and raw views all say so.
-      let keep = (x: Response) => if r.paste.burn_after_read { with_header(x, "Cache-Control", "no-store") } else { x }
+      # One-shot and password-protected content must never be replayed from a cache:
+      # locked, burn, protected and raw views all say so.
+      let keep = (x: Response) => if r.paste.burn_after_read || r.paste.has_password { with_header(x, "Cache-Control", "no-store") } else { x }
       if source {
-        if r.locked { Err(http_error(404, "Paste 不存在")) }
+        if r.pw_locked { Err(no_store(http_error(403, "需要访问密码"))) }
+        else if r.locked { Err(http_error(404, "Paste 不存在")) }
         else { Ok(keep(with_header(raw(200, "text/plain; charset=utf-8", r.paste.content), "X-Content-Type-Options", "nosniff"))) }
-      } else if r.locked { Ok(keep(json_ok(repo_paste.locked_json(r.paste)))) }
+      } else if r.pw_locked { Ok(keep(json_ok(repo_paste.password_locked_json(r.paste)))) }
+      else if r.locked { Ok(keep(json_ok(repo_paste.locked_json(r.paste)))) }
       else { Ok(keep(json_ok(repo_paste.as_json(r.paste)))) }
     }
   }
@@ -117,19 +142,35 @@ fn create(a: Auth) -> Handler = req => {
   let language = opt_string(m, "language")?
   let visibility = string(m, "visibility", "public")?
   let burn = flag(m, "burn_after_read")?
-  let ip = match headers_all(req, "x-real-ip") { [] -> ""
-    [v] -> v
-    _ -> return Err(http_error(400, "来源地址只能出现一次")) }
-  let source = match paste.source_group(ip) { Ok(s) -> s
-    Err(e) -> return Err(http_error(400, e)) }
+  let password = match map.get(m, "password") { None -> None
+    Some(JNull) -> None
+    Some(JStr(s)) -> Some(s)
+    _ -> return Err(http_error(422, "password 必须是字符串或 null")) }
+  let source = source_of(req)?
   let now = system_s()
   # minted here, before the transaction: db() runs its closure at plain !io
   let id = with_random_real(() => uuid_hex())
   let delete_token = with_random_real(() => uuid_hex())
+  let salt = with_random_real(() => random_bytes(16))
   let th = sha256_hex(delete_token)
-  match db(a, () => paste.create(a.secret, source, title, content, ttl, format, language, visibility, burn, th, now, id))? {
+  match db(a, () => paste.create(a.secret, source, title, content, ttl, format, language, visibility, burn, th, password, salt, now, id))? {
     Ok(p) -> Ok(with_header(json_response(201, repo_paste.created_json(p, delete_token)), "Cache-Control", "no-store"))
-    Err(e) -> Err(if e.retry > 0 { HttpError { ..http_error(e.status, e.message), headers = [("Retry-After", to_string(e.retry))] } } else { http_error(e.status, e.message) })
+    Err(e) -> Err(refusal(e))
+  }
+}
+# Exchange the password for a short-lived unlock token. Unknown id, unprotected
+# paste, expired paste and wrong password all answer the same 403, so the endpoint
+# does not say which ids exist; 429 (with Retry-After) is the same for every id.
+fn unlock(a: Auth) -> Handler = req => {
+  let m = body(req)?
+  let password = match map.get(m, "password") { Some(JStr(s)) -> s
+    _ -> return Err(no_store(http_error(422, "请提供密码"))) }
+  let id = param(req, "id")?
+  let source = source_of(req)?
+  let now = system_s()
+  match db(a, () => paste.unlock(a.secret, source, id, password, now))? {
+    Ok(u) -> Ok(with_header(json_ok(obj([("unlock_token", jstr(u.token)), ("expires_at", jint(u.expires_at))])), "Cache-Control", "no-store"))
+    Err(e) -> Err(refusal(e))
   }
 }
 # Same 404 for an unknown id, a wrong token and a missing token.
@@ -205,6 +246,7 @@ pub fn routes(a: Auth) -> List[Route] = [
   route_get("/api/pastes", req => list(a, req, false)),
   body_limit(route_post("/api/pastes", create(a)), 1700000),
   route_post("/api/pastes/{id}/delete", delete_own(a)),
+  body_limit(route_post("/api/pastes/{id}/unlock", unlock(a)), 2048),
   route_get("/api/pastes/{id}/raw", req => detail_public(a, req, true)),
   route_get("/api/pastes/{id}", req => detail_public(a, req, false)),
 ]

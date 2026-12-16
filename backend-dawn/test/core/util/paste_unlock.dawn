@@ -1,0 +1,58 @@
+use std/bytes
+fn salt(seed: Int) -> Bytes = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, (seed + i) & 255)))
+
+test "a password hashes to a $2a$ cost-10 string that only that password opens" {
+  let h = hash_password("hunter22", salt(1))
+  assert len(h) == 60
+  assert str.starts_with(h, "\$2a\$10\$")
+  assert check_password("hunter22", h)
+  assert not check_password("hunter23", h)
+  assert not check_password("", h)
+  assert hash_password("hunter22", salt(2)) != h
+  assert hash_password("hunter22", salt(1)) == h
+}
+
+test "characters past bcrypt's 72-byte limit still count" {
+  let base = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+  let h = hash_password(base ++ "a", salt(3))
+  assert check_password(base ++ "a", h)
+  assert not check_password(base ++ "b", h)
+}
+
+test "non-ASCII passwords round trip and malformed hashes never match" {
+  let h = hash_password("密码🔑1234", salt(4))
+  assert check_password("密码🔑1234", h)
+  assert not check_password("密码🔑1235", h)
+  assert not check_password("x", "")
+  assert not check_password("x", "not a hash")
+}
+
+const H: String = "\$2a\$10\$YoiAVY5smCbvWkV2u.m0uu4USCcwQHJjJC2bcnNg2qX2z9X4AJB9a"
+
+test "an unlock token verifies only for its paste, hash, secret and time window" {
+  let t = mint("s", "id1", 100, H, 5000)
+  assert valid("s", "id1", 100, H, t, 4999)
+  assert not valid("s", "id1", 100, H, t, 5000)
+  assert not valid("s", "id1", 100, H, t, 6000)
+  assert not valid("s", "id2", 100, H, t, 10)
+  assert not valid("s", "id1", 101, H, t, 10)
+  assert not valid("t", "id1", 100, H, t, 10)
+  assert not valid("s", "id1", 100, "\$2a\$10\$other", t, 10)
+}
+
+test "forged, truncated and malformed tokens are rejected" {
+  let t = mint("s", "id1", 100, H, 5000)
+  # a later expiry with the old signature
+  let sig = str.slice(t, 5, len(t))
+  assert not valid("s", "id1", 100, H, "9999999999." ++ sig, 10)
+  assert not valid("s", "id1", 100, H, str.slice(t, 0, len(t) - 1), 10)
+  for bad in ["", ".", "5000", "5000.", ".abc", "x.y", "5000.a.b", "-1.abc", "5000" ++ sig] {
+    assert not valid("s", "id1", 100, H, bad, 10)
+  }
+  assert not valid("s", "id1", 100, H, "5000." ++ str.slice(sig, 0, 63) ++ "0", 10) || str.slice(sig, 63, 64) == "0"
+}
+
+test "mint is deterministic so the same inputs give the same token" {
+  assert mint("s", "id1", 100, H, 5000) == mint("s", "id1", 100, H, 5000)
+  assert mint("s", "id1", 100, H, 5000) != mint("s", "id1", 100, H, 5001)
+}

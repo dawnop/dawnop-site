@@ -149,6 +149,7 @@ def main():
                 "language",
                 "visibility",
                 "burn_after_read",
+                "has_password",
                 "delete_token",
             }
             assert (p["format"], p["language"], p["visibility"]) == (
@@ -426,6 +427,358 @@ def main():
             )
             assert request("/" + r["id"] + "/raw") == "rawburn"
             request("/" + r["id"] + "/raw", 404)
+            # ---- Password protection ----
+            import hashlib
+            import hmac as hmac_mod
+
+            def fetch(path, method="GET", body=None, headers=None, source=s):
+                hs = dict(headers or {}, **{"X-Real-IP": source})
+                data = None
+                if body is not None:
+                    data = json.dumps(body).encode()
+                    hs["Content-Type"] = "application/json"
+                req = urllib.request.Request(
+                    base + "/api/pastes" + path, data=data, headers=hs, method=method
+                )
+                try:
+                    with OPENER.open(req, timeout=20) as resp:
+                        code, raw, rh = resp.status, resp.read(), resp.headers
+                except urllib.error.HTTPError as err:
+                    code, raw, rh = err.code, err.read(), err.headers
+                return code, rh, raw.decode()
+
+            def forged(paste_id, exp, secret=contract_run.CONTRACT_JWT_PHRASE):
+                """Re-derive an unlock token independently of the Dawn code."""
+                created, h = sql(
+                    "select created_at,password_hash from pastes where id=?",
+                    (paste_id,),
+                )[0]
+                key = hmac_mod.new(
+                    secret.encode(), b"paste-unlock-key-v1", hashlib.sha256
+                ).hexdigest()
+                fp = hashlib.sha256(h.encode()).hexdigest()[:16]
+                mac = hmac_mod.new(
+                    key.encode(),
+                    f"{paste_id}:{created}:{fp}:{exp}".encode(),
+                    hashlib.sha256,
+                ).hexdigest()
+                return f"{exp}.{mac}"
+
+            pw_text = "# 加密正文\n\nneedle-in-body\n"
+            lk = post(pw_text, title="Locked title", password="hunter22 密码", source=s)
+            assert lk["has_password"] is True and "password" not in lk
+            assert request("/" + t["id"])["has_password"] is False
+            stored = sql("select password_hash from pastes where id=?", (lk["id"],))[0][
+                0
+            ]
+            assert stored.startswith("$2a$10$") and len(stored) == 60
+            assert "hunter22" not in stored
+            # Locked view: metadata only, never the body, never cacheable.
+            code, rh, raw = fetch("/" + lk["id"])
+            view = json.loads(raw)
+            assert code == 200 and rh["Cache-Control"] == "no-store"
+            assert view["locked_by_password"] is True and "content" not in view
+            assert view["title"] == "Locked title" and view["has_password"] is True
+            assert "needle" not in raw
+            code, rh, raw = fetch("/" + lk["id"] + "/raw")
+            assert code == 403 and rh["Cache-Control"] == "no-store"
+            assert "needle" not in raw
+            # Listing and search show the title and metadata, never the body or summary.
+            found = request("?q=Locked%20title")
+            assert found["total"] == 1 and found["items"][0]["has_password"] is True
+            assert found["items"][0]["summary"] == ""
+            assert request("?q=needle-in-body")["total"] == 0
+            assert request("?q=needle")["total"] == 0
+            listing_text = json.dumps(request(""))
+            assert "needle" not in listing_text
+            admin_view = request("/admin/" + lk["id"], admin=True)
+            assert (
+                admin_view["content"] == pw_text and admin_view["has_password"] is True
+            )
+            assert request("/admin?q=needle", admin=True)["total"] == 1
+            # Wrong password, unknown id and unprotected paste: one identical refusal.
+            src = "198.51.100.7"
+            refusals = {
+                fetch(
+                    "/" + i + "/unlock", "POST", {"password": "wrong-guess"}, source=src
+                )[::2]
+                for i in (lk["id"], "0" * 32, t["id"])
+            }
+            assert len(refusals) == 1, refusals
+            assert next(iter(refusals))[0] == 403
+            for body in (
+                {},
+                {"password": 5},
+                {"password": ""},
+                {"password": "x" * 129},
+            ):
+                assert (
+                    fetch("/" + lk["id"] + "/unlock", "POST", body, source=src)[0]
+                    == 422
+                )
+            # The right password: a short-lived token that opens exactly this paste.
+            code, rh, raw = fetch(
+                "/" + lk["id"] + "/unlock",
+                "POST",
+                {"password": "hunter22 密码"},
+                source="198.51.100.8",
+            )
+            grant = json.loads(raw)
+            assert code == 200 and rh["Cache-Control"] == "no-store"
+            assert set(grant) == {"unlock_token", "expires_at"}
+            assert 3590 <= grant["expires_at"] - int(time.time()) <= 3601
+            ut = {"X-Paste-Unlock": grant["unlock_token"]}
+            code, rh, raw = fetch("/" + lk["id"], headers=ut)
+            assert code == 200 and rh["Cache-Control"] == "no-store"
+            assert json.loads(raw)["content"] == pw_text
+            code, rh, raw = fetch("/" + lk["id"] + "/raw", headers=ut)
+            assert code == 200 and raw == pw_text and rh["Cache-Control"] == "no-store"
+            # The token travels in a header only: a query parameter does nothing.
+            q = urllib.parse.quote(grant["unlock_token"])
+            assert json.loads(fetch("/" + lk["id"] + "?unlock=" + q)[2])[
+                "locked_by_password"
+            ]
+            # Not valid for another protected paste, and tampering or expiry is refused.
+            other = post("other body", password="another-pass", source=s)
+            assert json.loads(fetch("/" + other["id"], headers=ut)[2])[
+                "locked_by_password"
+            ]
+            exp = int(grant["unlock_token"].split(".")[0])
+            assert grant["unlock_token"] == forged(lk["id"], exp), "token format"
+            for bad in (
+                forged(lk["id"], int(time.time()) - 5),
+                forged(lk["id"], exp, secret="not the secret"),
+                grant["unlock_token"][:-1]
+                + ("0" if grant["unlock_token"][-1] != "0" else "1"),
+                f"{exp + 1}." + grant["unlock_token"].split(".")[1],
+                "junk",
+                "",
+            ):
+                code, _, raw = fetch("/" + lk["id"], headers={"X-Paste-Unlock": bad})
+                assert code == 200 and json.loads(raw)["locked_by_password"] is True, (
+                    bad
+                )
+            assert (
+                fetch(
+                    "/" + lk["id"],
+                    headers={
+                        "X-Paste-Unlock": ut["X-Paste-Unlock"],
+                        "X-Paste-Delete-Token": "x",
+                    },
+                )[0]
+                == 200
+            )
+            # Changing the stored hash (a password change) kills outstanding tokens.
+            good = forged(lk["id"], int(time.time()) + 600)
+            assert (
+                json.loads(fetch("/" + lk["id"], headers={"X-Paste-Unlock": good})[2])[
+                    "content"
+                ]
+                == pw_text
+            )
+            sql(
+                "update pastes set password_hash=? where id=?",
+                (stored[:-1] + ("a" if stored[-1] != "a" else "b"), lk["id"]),
+            )
+            assert json.loads(
+                fetch("/" + lk["id"], headers={"X-Paste-Unlock": good})[2]
+            )["locked_by_password"]
+            sql("update pastes set password_hash=? where id=?", (stored, lk["id"]))
+            assert (
+                json.loads(fetch("/" + lk["id"], headers={"X-Paste-Unlock": good})[2])[
+                    "content"
+                ]
+                == pw_text
+            )
+            # The creator reads without a password, and deletes without one.
+            creator = {"X-Paste-Delete-Token": lk["delete_token"]}
+            assert (
+                json.loads(fetch("/" + lk["id"], headers=creator)[2])["content"]
+                == pw_text
+            )
+            assert fetch("/" + lk["id"] + "/raw", headers=creator)[2] == pw_text
+            code, _, _ = fetch(
+                "/" + other["id"] + "/delete",
+                "POST",
+                {},
+                headers={"X-Paste-Delete-Token": other["delete_token"]},
+            )
+            assert code == 200
+            request("/" + other["id"], 404)
+            # Password + unlisted: out of the list, still protected, still unlockable.
+            uu = post(
+                "unl needle2",
+                title="Hidden",
+                password="pass-unl",
+                visibility="unlisted",
+                source=s,
+            )
+            assert request("?q=Hidden")["total"] == 0
+            assert json.loads(fetch("/" + uu["id"])[2])["locked_by_password"]
+            assert request("/admin/" + uu["id"], admin=True)["visibility"] == "unlisted"
+            # Password + burn after read: unlocking does not consume; the confirmed read does, once.
+            pb = post(
+                "burn needle3",
+                title="PB",
+                password="pass-burn",
+                burn_after_read=True,
+                source=s,
+            )
+            assert json.loads(fetch("/" + pb["id"] + "?confirm=1")[2])[
+                "locked_by_password"
+            ]
+            assert sql("select count(*) from pastes where id=?", (pb["id"],))[0][0] == 1
+            grant = json.loads(
+                fetch(
+                    "/" + pb["id"] + "/unlock",
+                    "POST",
+                    {"password": "pass-burn"},
+                    source="198.51.100.9",
+                )[2]
+            )
+            ub = {"X-Paste-Unlock": grant["unlock_token"]}
+            assert sql("select count(*) from pastes where id=?", (pb["id"],))[0][0] == 1
+            held = json.loads(fetch("/" + pb["id"], headers=ub)[2])
+            assert held["locked"] is True and "content" not in held
+            assert (
+                json.loads(
+                    fetch(
+                        "/" + pb["id"],
+                        headers={"X-Paste-Delete-Token": pb["delete_token"]},
+                    )[2]
+                )["content"]
+                == "burn needle3"
+            )
+            assert sql("select count(*) from pastes where id=?", (pb["id"],))[0][0] == 1
+            assert (
+                json.loads(fetch("/" + pb["id"] + "?confirm=1", headers=ub)[2])[
+                    "content"
+                ]
+                == "burn needle3"
+            )
+            assert sql("select count(*) from pastes where id=?", (pb["id"],))[0][0] == 0
+            assert fetch("/" + pb["id"] + "?confirm=1", headers=ub)[0] == 404
+            assert (
+                fetch(
+                    "/" + pb["id"] + "/unlock",
+                    "POST",
+                    {"password": "pass-burn"},
+                    source="198.51.100.9",
+                )[0]
+                == 403
+            )
+            # Bad passwords at creation.
+            for bad in ("abc", "x" * 129, "ab\ncd", 5):
+                post("x", status=422, password=bad, source=s)
+            assert post("x", password=None, source=s)["has_password"] is False
+            # Guessing is throttled per (paste, source), before bcrypt, and survives a restart.
+            guess_src = "203.0.113.5"
+            codes = [
+                fetch(
+                    "/" + lk["id"] + "/unlock",
+                    "POST",
+                    {"password": f"guess-{i}"},
+                    source=guess_src,
+                )[0]
+                for i in range(7)
+            ]
+            assert codes == [403] * 5 + [429] * 2, codes
+            code, rh, raw = fetch(
+                "/" + lk["id"] + "/unlock",
+                "POST",
+                {"password": "hunter22 密码"},
+                source=guess_src,
+            )
+            assert (
+                code == 429
+                and 0 < int(rh["Retry-After"]) <= 60
+                and rh["Cache-Control"] == "no-store"
+            )
+            assert (
+                fetch(
+                    "/" + lk["id"] + "/unlock",
+                    "POST",
+                    {"password": "hunter22 密码"},
+                    source="203.0.113.6",
+                )[0]
+                == 200
+            )
+            ghosts = [
+                fetch(
+                    "/" + "f" * 32 + "/unlock",
+                    "POST",
+                    {"password": "guess-x"},
+                    source="203.0.113.7",
+                )[0]
+                for _ in range(6)
+            ]
+            assert ghosts == [403] * 5 + [429], "unknown ids are throttled the same way"
+            # Pin the minute window so a UTC minute rollover cannot make this flaky.
+            sql(
+                "update paste_budgets set minute=? where source like 'unlock-p:%' and minute_count>=5",
+                (int(time.time()) // 60,),
+            )
+            proc.terminate()
+            proc.wait(timeout=10)
+            proc = start()
+            assert (
+                fetch(
+                    "/" + lk["id"] + "/unlock",
+                    "POST",
+                    {"password": "hunter22 密码"},
+                    source=guess_src,
+                )[0]
+                == 429
+            )
+            # The daily ceiling is a separate counter from the minute one.
+            sql(
+                "update paste_budgets set minute=0,minute_count=0,count=20 where source like 'unlock-p:%'"
+            )
+            code, rh, _ = fetch(
+                "/" + lk["id"] + "/unlock",
+                "POST",
+                {"password": "hunter22 密码"},
+                source=guess_src,
+            )
+            assert code == 429 and int(rh["Retry-After"]) > 60
+            sql("delete from paste_budgets where source like 'unlock-%'")
+            # The global ceiling stops everyone and clears with the minute.
+            sql(
+                "insert into paste_budgets(day,source,count,bytes,minute,minute_count) values(?,?,?,?,?,?)",
+                (
+                    int(time.time()) // 86400,
+                    "unlock-g",
+                    120,
+                    0,
+                    int(time.time()) // 60,
+                    120,
+                ),
+            )
+            code, rh, _ = fetch(
+                "/" + lk["id"] + "/unlock",
+                "POST",
+                {"password": "x-guess"},
+                source="203.0.113.99",
+            )
+            assert code == 429 and int(rh["Retry-After"]) > 0
+            sql("delete from paste_budgets where source like 'unlock-%'")
+            # Admin deletes a protected paste without any password.
+            request(
+                "/admin/delete",
+                method="POST",
+                body={"ids": [lk["id"], uu["id"]]},
+                admin=True,
+            )
+            request("/" + lk["id"], 404)
+            assert (
+                fetch(
+                    "/" + lk["id"] + "/unlock",
+                    "POST",
+                    {"password": "hunter22 密码"},
+                    source="203.0.113.10",
+                )[0]
+                == 403
+            )
             # An old database gains the columns through --migrate and keeps its rows.
             old = work / "old.db"
             shutil.copy(db, old)
@@ -446,9 +799,9 @@ def main():
             assert result.returncode == 0, result.stderr.decode()
             with sqlite3.connect(old) as oc:
                 row = oc.execute(
-                    "select format,language,visibility,burn_after_read,delete_token_hash from pastes where id='legacy'"
+                    "select format,language,visibility,burn_after_read,delete_token_hash,password_hash from pastes where id='legacy'"
                 ).fetchone()
-            assert row == ("markdown", None, "public", 0, None), row
+            assert row == ("markdown", None, "public", 0, None, None), row
             print(
                 "PASS: public Markdown, auth, UTF-8, byte/title/expiry limits, source/global/capacity quotas, IPv6, concurrency, restart, deletion and timer"
             )

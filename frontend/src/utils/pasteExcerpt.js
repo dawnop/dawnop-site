@@ -17,7 +17,11 @@ export function htmlToText(html) {
 export const isPlain = (item) => item.format === 'code' || item.format === 'text'
 
 // 返回至多 `lines` 行的摘要文本。
+export const LOCKED_EXCERPT = '设了访问密码，输入密码后才能查看正文'
+
 export function pasteExcerpt(item, lines = 3) {
+  // 公开列表拿不到带密码帖的摘要（服务端置空）；管理端拿得到，照常显示。
+  if (item.has_password && !item.summary) return LOCKED_EXCERPT
   const text = isPlain(item)
     ? item.summary.replace(/^\s*\n/, '').replace(/\s+$/, '')
     : htmlToText(renderMarkdown(item.summary))
@@ -27,6 +31,7 @@ export function pasteExcerpt(item, lines = 3) {
 // 无标题时的行标题：第一行非空文字。
 export function pasteRowTitle(item) {
   if (item.title) return item.title
+  if (item.has_password && !item.summary) return '加密的剪贴板'
   const first = pasteExcerpt(item, 6)
     .split('\n')
     .find((line) => line.trim())

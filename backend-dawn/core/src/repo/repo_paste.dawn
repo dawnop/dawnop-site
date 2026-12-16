@@ -5,8 +5,9 @@ use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Cell, exec, execute, quer
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str, paginated}
 use util/crypto.{eq_const}
+use util/paste_unlock
 
-pub type Paste = { id: String, title: String, content: String, created_at: Int, expires_at: Option[Int], size_bytes: Int, format: String, language: Option[String], visibility: String, burn_after_read: Bool }
+pub type Paste = { id: String, title: String, content: String, created_at: Int, expires_at: Option[Int], size_bytes: Int, format: String, language: Option[String], visibility: String, burn_after_read: Bool, has_password: Bool }
 
 # Rendering formats and the code languages the frontend highlighter registers
 # (frontend/src/hljs.js). Anything else is refused at the API.
@@ -15,8 +16,8 @@ pub const LANGUAGES: List[String] = ["bash", "c", "cpp", "csharp", "css", "go", 
 pub const VISIBILITIES: List[String] = ["public", "unlisted"]
 # Columns every read selects, in the order `row` decodes them (the listing swaps
 # the body for a 160-character summary).
-const META: String = "created_at,expires_at,size_bytes,format,language,visibility,burn_after_read"
-fn col_types() -> List[Col] = [ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColInt]
+const META: String = "created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,password_hash is not null"
+fn col_types() -> List[Col] = [ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColInt, ColInt]
 
 # key, default, maximum. Config changes never lift the hard body/wire ceiling.
 pub const LIMITS: List[(String, Int, Int)] = [
@@ -42,6 +43,7 @@ pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   add_column("visibility", "visibility text not null default 'public'")?
   add_column("burn_after_read", "burn_after_read integer not null default 0")?
   add_column("delete_token_hash", "delete_token_hash text")?
+  add_column("password_hash", "password_hash text")?
   let _b = execute("create index if not exists pastes_created on pastes(created_at desc, id desc)", [])?
   let _e = execute("create index if not exists pastes_expiry on pastes(expires_at)", [])?
   let _fts = execute("create virtual table if not exists paste_fts using fts5(title,content,content='pastes',content_rowid='rowid',tokenize='trigram')", [])?
@@ -66,12 +68,12 @@ pub fn limits_json(m: Map[String, Int]) -> Json = obj(map(LIMITS, spec => {
   (key, jint(unwrap_or(map.get(m, key), fallback)))
 }))
 
-fn row(r: List[Cell]) -> Paste = Paste { id = str_at(r, 0), title = str_at(r, 1), content = str_at(r, 2), created_at = int_at(r, 3), expires_at = opt_int_at(r, 4), size_bytes = int_at(r, 5), format = str_at(r, 6), language = opt_str_at(r, 7), visibility = str_at(r, 8), burn_after_read = bool_at(r, 9) }
+fn row(r: List[Cell]) -> Paste = Paste { id = str_at(r, 0), title = str_at(r, 1), content = str_at(r, 2), created_at = int_at(r, 3), expires_at = opt_int_at(r, 4), size_bytes = int_at(r, 5), format = str_at(r, 6), language = opt_str_at(r, 7), visibility = str_at(r, 8), burn_after_read = bool_at(r, 9), has_password = bool_at(r, 10) }
 
 fn meta_pairs(p: Paste) -> List[(String, Json)] = [
   ("id", jstr(p.id)), ("title", jstr(p.title)),
   ("created_at", jint(p.created_at)), ("expires_at", jopt_int(p.expires_at)), ("size_bytes", jint(p.size_bytes)),
-  ("format", jstr(p.format)), ("language", jopt_str(p.language)), ("visibility", jstr(p.visibility)), ("burn_after_read", jbool(p.burn_after_read)),
+  ("format", jstr(p.format)), ("language", jopt_str(p.language)), ("visibility", jstr(p.visibility)), ("burn_after_read", jbool(p.burn_after_read)), ("has_password", jbool(p.has_password)),
 ]
 
 pub fn as_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("content", jstr(p.content))])
@@ -81,6 +83,9 @@ pub fn created_json(p: Paste, delete_token: String) -> Json = obj(meta_pairs(p) 
 
 # A burn-after-read paste before the reader confirmed: metadata only, no body.
 pub fn locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked", jbool(true))])
+
+# A password-protected paste before its reader unlocked it: metadata only, no body.
+pub fn password_locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked_by_password", jbool(true))])
 
 pub fn by_id(id: String, now: Int, admin: Bool) -> Result[Option[Paste], String] !Db !io = {
   let rs = query("select id,title,content," ++ META ++ " from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), PInt(if admin { 1 } else { 0 }), PInt(now)], col_types())?
@@ -95,25 +100,49 @@ pub fn token_matches(id: String, token_hash: String) -> Result[Bool, String] !Db
     _ -> false })
 }
 
-pub type Read = { paste: Paste, creator: Bool, locked: Bool }
+# The stored hash of a live paste that has a password: what a guess is checked
+# against and what an unlock token is bound to. None for unknown, expired or
+# unprotected pastes.
+pub fn password_material(id: String, now: Int) -> Result[Option[(Int, Option[Int], String)], String] !Db !io = {
+  let rs = query("select created_at,expires_at,password_hash from pastes where id=? and password_hash is not null and (expires_at is null or expires_at>?)", [PStr(id), PInt(now)], [ColInt, ColInt, ColStr])?
+  Ok(first_map(rs, r => (int_at(r, 0), opt_int_at(r, 1), str_at(r, 2))))
+}
 
-# Public read. A burn-after-read paste is removed by the first read that is not
-# the creator's (valid delete token) and that asked to consume it. The select
-# and the delete share one immediate transaction, so two concurrent readers
-# cannot both receive the body. Without `consume` it comes back locked.
-pub fn read_public(id: String, now: Int, token_hash: String, consume: Bool) -> Result[Option[Read], String] !Db !io =
+# Does `unlock` (the X-Paste-Unlock value) open this password-protected paste?
+fn unlocked(secret: String, p: Paste, unlock: String, now: Int) -> Result[Bool, String] !Db !io =
+  if unlock == "" { Ok(false) }
+  else {
+    match password_material(p.id, now)? {
+      Some((created, _exp, h)) -> Ok(paste_unlock.valid(secret, p.id, created, h, unlock, now))
+      None -> Ok(false)
+    }
+  }
+
+# `locked` is the burn-after-read hold, `pw_locked` the password hold; either way
+# `paste.content` must not be sent.
+pub type Read = { paste: Paste, creator: Bool, locked: Bool, pw_locked: Bool }
+
+# Public read. A password-protected paste needs the creator's delete token or a
+# valid unlock token; otherwise it comes back pw_locked. A burn-after-read paste
+# is then removed by the first read that is not the creator's and that asked to
+# consume it. The select and the delete share one immediate transaction, so two
+# concurrent readers cannot both receive the body. Without `consume` it comes
+# back locked. Unlocking never consumes: only this read does.
+pub fn read_public(id: String, now: Int, token_hash: String, consume: Bool, secret: String, unlock: String) -> Result[Option[Read], String] !Db !io =
   match by_id(id, now, false)? {
     None -> Ok(None)
     Some(p) -> {
       let creator = token_hash != "" && token_matches(id, token_hash)?
-      if not p.burn_after_read || creator { Ok(Some(Read { paste = p, creator = creator, locked = false })) }
-      else if not consume { Ok(Some(Read { paste = p, creator = false, locked = true })) }
+      let open = creator || not p.has_password || unlocked(secret, p, unlock, now)?
+      if not open { Ok(Some(Read { paste = p, creator = false, locked = false, pw_locked = true })) }
+      else if not p.burn_after_read || creator { Ok(Some(Read { paste = p, creator = creator, locked = false, pw_locked = false })) }
+      else if not consume { Ok(Some(Read { paste = p, creator = false, locked = true, pw_locked = false })) }
       else {
         with_immediate_tx(() => match by_id(id, now, false)? {
           None -> Ok(None)
           Some(q) -> {
             let n = exec("delete from pastes where id=?", [PStr(id)])?
-            Ok(if n == 1 { Some(Read { paste = q, creator = false, locked = false }) } else { None })
+            Ok(if n == 1 { Some(Read { paste = q, creator = false, locked = false, pw_locked = false }) } else { None })
           }
         })
       }
@@ -131,15 +160,16 @@ pub fn delete_with_token(id: String, token_hash: String) -> Result[Bool, String]
 # burn: -1 any, 0 only normal, 1 only burn-after-read. Public callers always see
 # only listed (visibility public), non-burn pastes.
 pub fn listing(now: Int, admin: Bool, q: String, status: String, after: Int, before: Int, format: String, visibility: String, burn: Int, page: Int, size: Int) -> Result[Json, String] !Db !io = {
-  let where = " where (?=1 or expires_at is null or expires_at>?) and (?='' or instr(lower(title),lower(?))>0 or instr(lower(content),lower(?))>0) and (?='' or (?='active' and (expires_at is null or expires_at>?)) or (?='expired' and expires_at<=?) or (?='permanent' and expires_at is null)) and (?=0 or created_at>=?) and (?=0 or created_at<=?) and (?='' or format=?) and (?='' or visibility=?) and (?<0 or burn_after_read=?) and (?=1 or (visibility='public' and burn_after_read=0))"
-  let ps: List[SqlV] = [PInt(if admin { 1 } else { 0 }), PInt(now), PStr(q), PStr(q), PStr(q), PStr(status), PStr(status), PInt(now), PStr(status), PInt(now), PStr(status), PInt(after), PInt(after), PInt(before), PInt(before), PStr(format), PStr(format), PStr(visibility), PStr(visibility), PInt(burn), PInt(burn), PInt(if admin { 1 } else { 0 })]
+  let where = " where (?=1 or expires_at is null or expires_at>?) and (?='' or instr(lower(title),lower(?))>0 or instr(lower(content),lower(?))>0) and (?='' or (?='active' and (expires_at is null or expires_at>?)) or (?='expired' and expires_at<=?) or (?='permanent' and expires_at is null)) and (?=0 or created_at>=?) and (?=0 or created_at<=?) and (?='' or format=?) and (?='' or visibility=?) and (?<0 or burn_after_read=?) and (?=1 or (visibility='public' and burn_after_read=0)) and (?=1 or password_hash is null or instr(lower(title),lower(?))>0)"
+  let ps: List[SqlV] = [PInt(if admin { 1 } else { 0 }), PInt(now), PStr(q), PStr(q), PStr(q), PStr(status), PStr(status), PInt(now), PStr(status), PInt(now), PStr(status), PInt(after), PInt(after), PInt(before), PInt(before), PStr(format), PStr(format), PStr(visibility), PStr(visibility), PInt(burn), PInt(burn), PInt(if admin { 1 } else { 0 }), PInt(if admin { 1 } else { 0 }), PStr(q)]
   let indexed = len(code_points(q)) >= 3
   let filter = where ++ (if indexed { " and rowid in (select rowid from paste_fts where paste_fts match ?)" } else { "" })
   let empty: List[SqlV] = []
   let params: List[SqlV] = ps ++ (if indexed { [PStr("\"" ++ join(str.split(q, "\""), "\"\"") ++ "\"")] } else { empty })
   let total = scalar_int("select count(*) from pastes" ++ filter, params)?
   # Never fetch full bodies for a listing. Search inputs and result pages are bounded.
-  let rs = query("select id,title,substr(content,1,160)," ++ META ++ " from pastes" ++ filter ++ " order by created_at desc,id desc limit ? offset ?", params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
+  # A protected paste's body is searched by title only and never summarized for the public.
+  let rs = query("select id,title,case when ?=1 or password_hash is null then substr(content,1,160) else '' end," ++ META ++ " from pastes" ++ filter ++ " order by created_at desc,id desc limit ? offset ?", [PInt(if admin { 1 } else { 0 })] ++ params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
   Ok(paginated(total, page, size, map(rs, r => {
     let p = row(r)
     obj(meta_pairs(p) ++ [("summary", jstr(p.content))])
