@@ -1,0 +1,28 @@
+# Inputs of the self-built Windows EasyTier (see .github/workflows/easytier-windows.yml).
+# Plain KEY=VALUE, no quotes or spaces: it is read by the workflow, by
+# client/scripts/fetch-easytier.sh (sourced) and by hand. Changing this file on
+# main triggers a rebuild, so only build inputs live here. The sha256 of the
+# resulting release asset is pinned in fetch-easytier.sh instead (pinning it
+# here would retrigger the build that produced it).
+
+# Upstream release, and the commit its tag points at. The workflow checks out
+# the commit and refuses to build if the tag no longer points at it.
+ET_VERSION=v2.6.4
+ET_COMMIT=8428a89d2dabc94c97d370ec607c6ca142473626
+
+# Upstream's own toolchain file says channel 1.95; we pin a patch version.
+RUST_VERSION=1.95.0
+# Upstream's CI installs exactly this protoc.
+PROTOC_VERSION=35.1
+
+# The v2.6.4 default feature set minus faketcp (the only thing that pulls in
+# pnet_datalink and therefore a static import of Npcap's Packet.dll), plus
+# mimalloc as upstream's own Windows build does. Order follows easytier/Cargo.toml.
+FEATURES=cli,wireguard,websocket,smoltcp,tun,socks5,kcp,quic,magic-dns,zstd,lzo,upnp,icmp-proxy,management,endpoint-discovery,extended-services,linux-netlink,tcp-hole-punch,mimalloc
+
+# The official Windows archive: used for wintun.dll (WireGuard) and as the
+# negative control of the import check (its easytier-core.exe must be flagged).
+OFFICIAL_WIN_X64_SHA256=27af91e270e554709b048bd32327fefd2dfce5062ae1e8701af7550c6f525f84
+
+# Name of the dedicated release the build is published to.
+RELEASE_TAG=easytier-win-v2.6.4-nofaketcp

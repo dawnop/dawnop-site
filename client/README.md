@@ -67,6 +67,11 @@ cd client && go vet ./... && go test ./...
 client/e2e/run.sh <dawnnet binary> <dir with easytier-core and easytier-cli>
 ```
 
+Windows: the official EasyTier Windows archive depends on a DLL we may not redistribute, so the Windows
+`easytier-core.exe` is built from upstream source without faketcp by `.github/workflows/easytier-windows.yml`
+(inputs in `easytier-win.pin`) and published as a release. Until its sha256 is pinned in
+`scripts/fetch-easytier.sh` (`WIN_NOFAKETCP_SHA256`), Windows builds bundle no EasyTier and need `--easytier-bin`.
+
 `go build -tags noembed` produces a build without bundled binaries (then
 `--easytier-bin` is required); `go test -tags noembed ./...` needs no download.
 

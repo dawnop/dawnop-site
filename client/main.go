@@ -204,18 +204,9 @@ func cmdJoin(args []string, stdout, stderr io.Writer) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	resp, err := joinapi.Join(ctx, joinapi.NewHTTPClient(), o.server, code, o.name)
-	if err != nil {
-		var ae *joinapi.APIError
-		if errors.As(err, &ae) {
-			if h := ae.Hint(); h != "" {
-				return fmt.Errorf("%s (%d): %s", h, ae.Status, ae.Detail)
-			}
-		}
-		return err
-	}
-	fmt.Fprintf(stdout, "joined as %q (device %s), network %q\n", o.name, resp.DeviceID, resp.NetworkName)
-
+	// Binaries first: a join code is a limited resource, so do not spend one on a
+	// machine that cannot run EasyTier anyway (for example a Windows build
+	// without a bundled EasyTier and no --easytier-bin).
 	work, workName, err := state.NewWorkDir()
 	if err != nil {
 		return err
@@ -231,6 +222,18 @@ func cmdJoin(args []string, stdout, stderr io.Writer) (err error) {
 			return errors.New("--tun on Windows needs wintun.dll next to easytier-core; this build has none bundled, use the default SOCKS5 mode or place wintun.dll next to --easytier-bin")
 		}
 	}
+
+	resp, err := joinapi.Join(ctx, joinapi.NewHTTPClient(), o.server, code, o.name)
+	if err != nil {
+		var ae *joinapi.APIError
+		if errors.As(err, &ae) {
+			if h := ae.Hint(); h != "" {
+				return fmt.Errorf("%s (%d): %s", h, ae.Status, ae.Detail)
+			}
+		}
+		return err
+	}
+	fmt.Fprintf(stdout, "joined as %q (device %s), network %q\n", o.name, resp.DeviceID, resp.NetworkName)
 
 	cfg := et.Config{
 		NetworkName:  resp.NetworkName,
