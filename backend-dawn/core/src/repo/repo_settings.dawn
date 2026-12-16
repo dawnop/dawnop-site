@@ -1,8 +1,10 @@
 # Global integer settings: stored rows override defaults. New Drop defaults only
 # prefill administrator forms; issued links keep their own limits.
+use std/str
+use std/list
 use db/sql.{Db, PStr, ColStr, query, exec, first_str_or}
 use json/value.{Json}
-use util/jsonx.{obj, jint}
+use util/jsonx.{obj, jint, jstr}
 
 # key, lo, hi — the validated integer settings; default supplied separately for storage
 pub fn defaults(storage_quota_gb: Int) -> List[(String, Int)] =
@@ -17,7 +19,40 @@ pub fn defaults(storage_quota_gb: Int) -> List[(String, Int)] =
     ("drop_max_files", 20),
     ("drop_file_max_mb", 100),
     ("drop_total_max_mb", 1024),
+    ("net_token_expiry_hours", 24),
+    ("net_token_uses", 1),
+    ("net_device_ttl_days", 30),
   ]
+
+## Text settings: stored like the integers, in the same table. Key and default.
+pub fn text_defaults() -> List[(String, String)] = [("net_authorized_keys", "")]
+
+pub fn is_text_key(key: String) -> Bool = list.any(text_defaults(), p => { let (k, _d) = p
+  k == key })
+
+pub const MAX_TEXT_CHARS: Int = 8192
+
+# The public-key types an authorized_keys line may start with. Options such as
+# `command="..."` are refused: the device only reads the key itself.
+const KEY_TYPES: List[String] = ["ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-nistp256 ", "ecdsa-sha2-nistp384 ", "ecdsa-sha2-nistp521 ", "sk-ssh-ed25519@", "sk-ecdsa-sha2-nistp256@"]
+
+## Why `value` cannot be the text setting `key`, or None. For
+## `net_authorized_keys`: at most 8192 characters, and every line blank, a
+## comment, or a public key of a known type.
+pub fn text_refusal(key: String, value: String) -> Option[String] =
+  if len(value) > MAX_TEXT_CHARS {
+    Some("${key} 不能超过 ${MAX_TEXT_CHARS} 个字符")
+  } else if key == "net_authorized_keys" {
+    match list.find(str.split(value, "\n"), (l: String) => not key_line_ok(str.trim(l))) {
+      Some(_l) -> Some("${key} 每行必须是空行、# 注释或 ssh 公钥（ssh-ed25519 / ssh-rsa / ecdsa-sha2-* / sk-*）")
+      None -> None
+    }
+  } else {
+    None
+  }
+
+fn key_line_ok(l: String) -> Bool =
+  l == "" || str.starts_with(l, "#") || list.any(KEY_TYPES, t => str.starts_with(l, t))
 
 pub fn range_of(key: String) -> Option[(Int, Int)] =
   match key {
@@ -31,6 +66,9 @@ pub fn range_of(key: String) -> Option[(Int, Int)] =
     "drop_max_files" -> Some((1, 1000))
     "drop_file_max_mb" -> Some((1, 5120))
     "drop_total_max_mb" -> Some((1, 51200))
+    "net_token_expiry_hours" -> Some((1, 720))
+    "net_token_uses" -> Some((1, 1000))
+    "net_device_ttl_days" -> Some((1, 365))
     _ -> None
   }
 
@@ -48,8 +86,40 @@ pub fn check_setting(key: String, value: Int) -> Result[Bool, String] =
 pub fn read_all(storage_quota_gb: Int) -> Result[Json, String] !Db !io = {
   let ds = defaults(storage_quota_gb)
   let pairs = read_loop(ds, 0, [])?
-  Ok(obj(pairs))
+  let texts = read_texts(text_defaults(), 0, [])?
+  Ok(obj(pairs ++ texts))
 }
+
+fn read_texts(ds: List[(String, String)], i: Int, acc: List[(String, Json)]) -> Result[List[(String, Json)], String] !Db !io =
+  if i == len(ds) {
+    Ok(acc)
+  } else {
+    let (key, dflt) = ds[i]
+    let v = setting_text_or(key, dflt)?
+    read_texts(ds, i + 1, acc ++ [(key, jstr(v))])
+  }
+
+fn setting_text_or(key: String, dflt: String) -> Result[String, String] !Db !io = {
+  let rows = query("select value from settings where key = ?", [PStr(key)], [ColStr])?
+  Ok(first_str_or(rows, dflt))
+}
+
+## One text setting: the stored row over an empty default.
+pub fn setting_text(key: String) -> Result[String, String] !Db !io = setting_text_or(key, "")
+
+## Apply one text-setting write. Unknown key or a refused value is an Err.
+pub fn put_text(key: String, value: String) -> Result[Bool, String] !Db !io =
+  if not is_text_key(key) {
+    Err("未知配置项：${key}")
+  } else {
+    match text_refusal(key, value) {
+      Some(m) -> Err(m)
+      None -> {
+        let _u = exec("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [PStr(key), PStr(value)])?
+        Ok(true)
+      }
+    }
+  }
 
 fn read_loop(ds: List[(String, Int)], i: Int, acc: List[(String, Json)]) -> Result[List[(String, Json)], String] !Db !io =
   if i == len(ds) {

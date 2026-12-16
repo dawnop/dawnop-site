@@ -1,4 +1,5 @@
 # Shared configuration, route order and application composition.
+use std/str
 use config.{Config, get_or, require_int_in_range}
 use db/runtime.{DbConfig}
 use util/http_runtime.{HttpCell}
@@ -13,12 +14,14 @@ use api/api_viz
 use api/api_fm
 use api/api_paste
 use api/api_drop
+use api/api_net
+use util/easytier.{EtConfig}
 use api/api_monitor.{MonCfg, mon_routes}
 use svc/auth.{Auth, routes}
 use qiniu/creds.{Qiniu}
 use api/webdav.{dav_routes_with_download}
 
-pub type Application = { port: Int, origin: String, auth: Auth, monitor: MonCfg }
+pub type Application = { port: Int, origin: String, auth: Auth, monitor: MonCfg, easytier: EtConfig }
 pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
   let port = parse_or(get_or(cfg, "DAWN_PORT", "8001"), 8001)
   let origin = get_or(cfg, "DAWN_CORS_ORIGIN", "https://dawnop.com")
@@ -50,9 +53,18 @@ pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
     vault_alive = get_or(cfg, "VAULT_ALIVE_URL", "http://127.0.0.1:8222/alive"),
     vault_public = get_or(cfg, "VAULT_PUBLIC_URL", "https://vault.dawnop.com"),
   }
+  # EasyTier (private network join tokens). Unset means the /api/net routes
+  # answer 503; nothing else changes. Peers are the node URLs a joining device
+  # is told to dial, comma separated.
+  let et = EtConfig {
+    cli = get_or(cfg, "EASYTIER_CLI", ""),
+    rpc = get_or(cfg, "EASYTIER_RPC", "127.0.0.1:15888"),
+    network_name = get_or(cfg, "EASYTIER_NETWORK_NAME", ""),
+    peers = peer_list(get_or(cfg, "EASYTIER_PEERS", "")),
+  }
   let a = Auth { db = db, secret = secret, expire_min = expire_min,
     storage_quota = storage_quota, qiniu = qiniu }
-  Application { port = port, origin = origin, auth = a, monitor = moncfg }
+  Application { port = port, origin = origin, auth = a, monitor = moncfg, easytier = et }
 }
 
 pub fn app_routes(app: Application, http: HttpCell) -> List[Route] = app_routes_with_download(app, http, None)
@@ -65,8 +77,11 @@ pub fn app_routes_with_download(app: Application, http: HttpCell, download_origi
   let respack_cell = new_cell(db, "respack.v1")
   let space_cell = new_cell(db, "space.v1")
   let cpu_cell = new_cell(db, "cpu.v1")
-  api_articles.routes(a) ++ api_settings.routes(a) ++ api_tags.routes(a) ++ api_pages.routes(a) ++ api_viz.routes(a) ++ api_fm.routes_with_download(a, http, space_cell, respack_cell, download_origin) ++ api_drop.routes(a, http) ++ api_paste.routes(a) ++ mon_routes(a, http, moncfg, mon_cell, respack_cell, cpu_cell) ++ api_public.routes(db, a) ++ routes(a) ++ dav_routes_with_download(a, http, download_origin)
+  api_articles.routes(a) ++ api_settings.routes(a) ++ api_tags.routes(a) ++ api_pages.routes(a) ++ api_viz.routes(a) ++ api_fm.routes_with_download(a, http, space_cell, respack_cell, download_origin) ++ api_drop.routes(a, http) ++ api_net.routes(a, app.easytier) ++ api_paste.routes(a) ++ mon_routes(a, http, moncfg, mon_cell, respack_cell, cpu_cell) ++ api_public.routes(db, a) ++ routes(a) ++ dav_routes_with_download(a, http, download_origin)
 }
 
 fn parse_or(s: String, fallback: Int) -> Int = match parse_int(s) { Some(n) -> n
   None -> fallback }
+
+fn peer_list(raw: String) -> List[String] =
+  filter(map(str.split(raw, ","), p => str.trim(p)), p => p != "")

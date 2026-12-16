@@ -1,0 +1,146 @@
+# Network join tokens and the devices that joined with them: the two tables and
+# the SQL that reads and writes them. Business rules (who may join, quota, the
+# credential call) live in svc/net; this module only knows rows.
+#
+# Like the upload links, these tables are created by the Dawn backend itself
+# (`create table if not exists`, run by the explicit migration) because backend/
+# is frozen. A rollback to FastAPI ignores them.
+use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Cell, query, exec, execute, require_tx, scalar_int, int_at, str_at, bool_at, first_map}
+
+## One join token as stored. `token` is the normalized 8-character code; lookups
+## match `token_hash`, the plaintext is kept so the admin can copy it again.
+pub type NetToken = {
+  id: Int,
+  token: String,
+  note: String,
+  created_at: String,
+  expires_at: Int,
+  max_uses: Int,
+  used: Int,
+  revoked: Bool,
+}
+
+## One joined device. `device_id` doubles as the EasyTier credential id.
+pub type NetDevice = {
+  id: Int,
+  device_id: String,
+  token_id: Int,
+  name: String,
+  created_at: String,
+  expires_at: Int,
+}
+
+const DDL_TOKENS: String = "create table if not exists net_tokens (id integer primary key, token text not null, token_hash text not null unique, note text not null default '', created_at text not null, expires_at integer not null, max_uses integer not null, used integer not null default 0, revoked integer not null default 0)"
+
+const DDL_DEVICES: String = "create table if not exists net_devices (id integer primary key, device_id text not null unique, token_id integer not null, name text not null, created_at text not null, expires_at integer not null)"
+
+## Create the two tables when they are missing. Explicit prepare migration;
+## requests require this schema to exist already.
+pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
+  let _t = execute(DDL_TOKENS, [])?
+  let _d = execute(DDL_DEVICES, [])?
+  Ok(())
+}
+
+const TOKEN_COLS: String = "id, token, note, created_at, expires_at, max_uses, used, revoked"
+
+fn token_cols() -> List[Col] = [ColInt, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColInt]
+
+fn token_of(r: List[Cell]) -> NetToken =
+  NetToken {
+    id = int_at(r, 0),
+    token = str_at(r, 1),
+    note = str_at(r, 2),
+    created_at = str_at(r, 3),
+    expires_at = int_at(r, 4),
+    max_uses = int_at(r, 5),
+    used = int_at(r, 6),
+    revoked = bool_at(r, 7),
+  }
+
+const DEVICE_COLS: String = "id, device_id, token_id, name, created_at, expires_at"
+
+fn device_cols() -> List[Col] = [ColInt, ColStr, ColInt, ColStr, ColStr, ColInt]
+
+fn device_of(r: List[Cell]) -> NetDevice =
+  NetDevice {
+    id = int_at(r, 0),
+    device_id = str_at(r, 1),
+    token_id = int_at(r, 2),
+    name = str_at(r, 3),
+    created_at = str_at(r, 4),
+    expires_at = int_at(r, 5),
+  }
+
+## Insert a token and read it back. The caller holds the immediate transaction,
+## so the id read through last_insert_rowid is this insert's.
+pub fn insert_token(token_hash: String, token: String, note: String, expires_at: Int, max_uses: Int) -> Result[NetToken, String] !Db !io = {
+  let _t = require_tx("net token insert")?
+  let _i = exec("insert into net_tokens (token_hash, token, note, created_at, expires_at, max_uses) values (?, ?, ?, datetime('now'), ?, ?)",
+    [PStr(token_hash), PStr(token), PStr(note), PInt(expires_at), PInt(max_uses)])?
+  let id = scalar_int("select last_insert_rowid()", [])?
+  match token_by_id(id)? {
+    Some(t) -> Ok(t)
+    None -> Err("inserted net token vanished: ${to_string(id)}")
+  }
+}
+
+pub fn token_by_hash(token_hash: String) -> Result[Option[NetToken], String] !Db !io = {
+  let rows = query("select ${TOKEN_COLS} from net_tokens where token_hash = ?", [PStr(token_hash)], token_cols())?
+  Ok(first_map(rows, r => token_of(r)))
+}
+
+pub fn token_by_id(id: Int) -> Result[Option[NetToken], String] !Db !io = {
+  let rows = query("select ${TOKEN_COLS} from net_tokens where id = ?", [PInt(id)], token_cols())?
+  Ok(first_map(rows, r => token_of(r)))
+}
+
+## Every token, newest first.
+pub fn list_tokens() -> Result[List[NetToken], String] !Db !io = {
+  let rows = query("select ${TOKEN_COLS} from net_tokens order by id desc", [], token_cols())?
+  Ok(map(rows, r => token_of(r)))
+}
+
+## Mark a token revoked. False when no such token exists; revoking twice is fine.
+pub fn revoke_token(id: Int) -> Result[Bool, String] !Db !io = {
+  let n = exec("update net_tokens set revoked = 1 where id = ?", [PInt(id)])?
+  Ok(n > 0)
+}
+
+## Count one join against the token, but only while it is still usable. The
+## conditions are in the statement itself, so two joins racing for the last use
+## cannot both win even if the caller's own check was stale. True when charged.
+pub fn charge_use(id: Int, now: Int) -> Result[Bool, String] !Db !io = {
+  let _t = require_tx("net token charge")?
+  let n = exec("update net_tokens set used = used + 1 where id = ? and revoked = 0 and expires_at > ? and used < max_uses",
+    [PInt(id), PInt(now)])?
+  Ok(n == 1)
+}
+
+pub fn insert_device(device_id: String, token_id: Int, name: String, expires_at: Int) -> Result[NetDevice, String] !Db !io = {
+  let _t = require_tx("net device insert")?
+  let _i = exec("insert into net_devices (device_id, token_id, name, created_at, expires_at) values (?, ?, ?, datetime('now'), ?)",
+    [PStr(device_id), PInt(token_id), PStr(name), PInt(expires_at)])?
+  let rows = query("select ${DEVICE_COLS} from net_devices where device_id = ?", [PStr(device_id)], device_cols())?
+  match first_map(rows, r => device_of(r)) {
+    Some(d) -> Ok(d)
+    None -> Err("inserted net device vanished: ${device_id}")
+  }
+}
+
+pub fn device_by_id(id: Int) -> Result[Option[NetDevice], String] !Db !io = {
+  let rows = query("select ${DEVICE_COLS} from net_devices where id = ?", [PInt(id)], device_cols())?
+  Ok(first_map(rows, r => device_of(r)))
+}
+
+## Every device, newest first.
+pub fn list_devices() -> Result[List[NetDevice], String] !Db !io = {
+  let rows = query("select ${DEVICE_COLS} from net_devices order by id desc", [], device_cols())?
+  Ok(map(rows, r => device_of(r)))
+}
+
+## Delete a device row. False when no such device exists.
+pub fn delete_device(id: Int) -> Result[Bool, String] !Db !io = {
+  let n = exec("delete from net_devices where id = ?", [PInt(id)])?
+  Ok(n > 0)
+}

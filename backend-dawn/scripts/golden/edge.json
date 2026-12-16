@@ -610,6 +610,78 @@
     "detail": "无效或过期的凭证"
    }
   },
+  "net.tokens.noTok": {
+   "method": "GET",
+   "path": "/api/net/tokens",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "net.tokens.unconfigured": {
+   "method": "GET",
+   "path": "/api/net/tokens",
+   "status": 503,
+   "body": {
+    "detail": "组网功能未配置"
+   }
+  },
+  "net.devices.noTok": {
+   "method": "GET",
+   "path": "/api/net/devices",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "net.devices.unconfigured": {
+   "method": "GET",
+   "path": "/api/net/devices",
+   "status": 503,
+   "body": {
+    "detail": "组网功能未配置"
+   }
+  },
+  "net.tokenCreate.noTok": {
+   "method": "POST",
+   "path": "/api/net/tokens",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "net.tokenCreate.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/tokens",
+   "status": 503,
+   "body": {
+    "detail": "组网功能未配置"
+   }
+  },
+  "net.revoke.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/tokens/revoke",
+   "status": 503,
+   "body": {
+    "detail": "组网功能未配置"
+   }
+  },
+  "net.deviceDelete.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/devices/delete",
+   "status": 503,
+   "body": {
+    "detail": "组网功能未配置"
+   }
+  },
+  "net.join.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/join",
+   "status": 503,
+   "body": {
+    "detail": "组网功能未配置"
+   }
+  },
   "monitor.noTok": {
    "method": "GET",
    "path": "/api/monitor",

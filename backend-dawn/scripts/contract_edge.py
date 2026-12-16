@@ -417,6 +417,37 @@ def build_cases(token, content_page_id):
         "reject",
     )
     add("settings.noTok", "GET", "/api/settings")
+    # 组网（/api/net）：这套后端没配 EasyTier，鉴权先于 503，公开的 join 直接 503
+    add("net.tokens.noTok", "GET", "/api/net/tokens")
+    add("net.tokens.unconfigured", "GET", "/api/net/tokens", AUTH)
+    add("net.devices.noTok", "GET", "/api/net/devices")
+    add("net.devices.unconfigured", "GET", "/api/net/devices", AUTH)
+    add("net.tokenCreate.noTok", "POST", "/api/net/tokens", None, {}, "reject")
+    add("net.tokenCreate.unconfigured", "POST", "/api/net/tokens", AUTH, {}, "reject")
+    add(
+        "net.revoke.unconfigured",
+        "POST",
+        "/api/net/tokens/revoke",
+        AUTH,
+        {"id": 1},
+        "reject",
+    )
+    add(
+        "net.deviceDelete.unconfigured",
+        "POST",
+        "/api/net/devices/delete",
+        AUTH,
+        {"id": 1},
+        "reject",
+    )
+    add(
+        "net.join.unconfigured",
+        "POST",
+        "/api/net/join",
+        {"X-Net-Token": "ABCD-2345"},
+        {"name": "x"},
+        "reject",
+    )
     add("monitor.noTok", "GET", "/api/monitor")
     add("articles.admin.noTok", "GET", "/api/articles/admin")
     add("pages.admin.noTok", "GET", "/api/pages/admin")
