@@ -9,7 +9,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
 与 `POST /api/fm/upload`（multipart 代理上传，`core/src/util/multipart.dawn`）**也已落地**。
 
 契约由 `scripts/golden/*.json` 钉住（`scripts/contract_run.py`，CI 每次 push 都跑）：
-播种固定 fixture → 起后端 → 每臂 366 条响应比对（read 58 / edge 102 / webdav 104 / qiniu 102）。
+播种固定 fixture → 起后端 → 每臂 418 条响应比对（read 58 / edge 111 / webdav 104 / qiniu 145）。
 `backend-dawn/scripts/dual-arm/run.sh` 构建 native，先跑四个负控，再跑独立 JVM/native
 两臂与另计的真实 simple FTS 路由。`contract_run.py` 默认仍为 JVM；`--arm both
 --native-binary /path/to/ELF` 使用同四套脚本、归一化与七个 skip。native 测试 listener
@@ -106,7 +106,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
   先用已有业务 schema 的隔离库和同一 DAWNOP_ENV 执行 --migrate，再喂请求到 stdin；此处无部署授权。
   fd teardown 在 flush 后半关闭写端，最多排空 8 MiB / 300 ms，随后退出，不会循环服务第二个交换。
   S10 在已有 backend CI job 执行，原 native-acceptance 仍跑 S2/S4/S5/S6/S8/S9，job 数与 timeout 不变。
-  S8 的完整暂存 TTFB 限制继续适用；S11 的 366 双臂已接入 backend CI。
+  S8 的完整暂存 TTFB 限制继续适用；S11 的 418 双臂已接入 backend CI。
   S12 私有引擎 artifact、systemd 单元、0% 安装/撤回与离线验收命令见
   [`deploy/native-package.md`](deploy/native-package.md)；CI native-package 固定 Ubuntu 22.04。
   artifact 的 `--engine-info` 报实际私有 dlopen 路径、SQL 版本/source id，不打开业务库。
@@ -504,6 +504,24 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   在升级事务内清除，同时清其 `drop_pending`；已上传文件与 `pending_uploads` 孤儿账本保留。
 - `qiniu/sign.upload_token_limited` 与 `util/crypto.random_token`（32 字节 `Random` 效果取的随机字节，base64url 43 字符）
   是它新加的两块地基；管理端的 `upload_token` 逐字节不变。
+
+**组网（net，EasyTier 入网码）**
+- `api/api_net.dawn` — 管理端 `/api/net/tokens`（POST 签发、GET 列表）、`tokens/revoke`、`devices`、`devices/delete`
+  全部 `guarded`；公开的 `POST /api/net/join` 只认请求头 `X-Net-Token`（不读 query/Authorization），响应带
+  `Cache-Control: no-store`。未配置 EasyTier（`EASYTIER_CLI`/`EASYTIER_NETWORK_NAME`/`EASYTIER_PEERS` 缺一）时
+  整组路由回 503，鉴权先于 503。对匿名方失败只回固定句子（原文进日志）。
+- `svc/net.dawn` — 规则：8 位 Crockford base32 码（输入归一：大写、去横杠空格、I/L→1、O→0），库里存明文与
+  sha256；`join_device` 在一个即时事务里复核状态、`charge_use`（用 SQL 条件扣次，竞争只一个赢）、写设备行并铸造凭据，
+  铸造失败即回滚（不扣次数、不留设备）；删设备先 `revoke` 再删行（凭据自然过期的跳过，`force` 容节点不可达）。
+- `repo/repo_net.dawn` — `net_tokens`/`net_devices` 两表（`create table if not exists`，随 `--migrate`，FastAPI 冻结不管）。
+- `util/easytier.dawn` — `EasyTier` 效果（`et_generate`/`et_revoke`，照 `Upstream` 的做法）与生产 handler
+  `with_easytier_real`：`io.run` 以参数数组执行 `timeout 15 easytier-cli -p <rpc> credential ...`（不经 shell，
+  `timeout` 防子进程在写事务里挂死），解析 v2.6.4 的输出；「Credential not found」视为已撤销。凭据私钥只在响应里出现一次，
+  不落库不进日志。JVM 与 native 共用这一份（core 内，零 Java）。
+- 设置：`net_token_expiry_hours`、`net_token_uses`、`net_device_ttl_days`（整数）与文本项 `net_authorized_keys`
+  （远程控制授权公钥，每行空行/注释/ssh 公钥）；见 `repo/repo_settings.dawn` 的文本设置。
+- 测试替身：`scripts/fake_easytier_cli.sh`（白盒测试与契约共用，按 id 前缀或 `.mode` 文件选行为，调用记在 `.log`），
+  契约在 qiniu 套里配置它（`scripts/contract_net.py`），其它三套无配置、钉住 503。native 测试的私有 PATH 因此多放了 `timeout`。
 
 **公开 Markdown 与私人记录**
 - `api/api_paste.dawn` — `/api/pastes` 的公开列表/搜索/创建、详情/原文和正文上限配置；

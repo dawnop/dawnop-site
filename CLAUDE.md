@@ -69,7 +69,7 @@ dawnop-site/
 │   ├── build.sh                # 临时镜像跑测试 → 直接 build app/jvm
 │   ├── scripts/test_project.py # 生成同模块白盒测试镜像，不扩大私有 API
 │   ├── scripts/check_core.py   # native check 与源码依赖闭包门禁，含真实负控
-│   ├── scripts/contract_*.py   # 366 golden + 7 具名 skip，本地假七牛
+│   ├── scripts/contract_*.py   # 418 golden + 7 具名 skip，本地假七牛
 │   └── deploy/                # 既有部署与回滚脚本，S1 不改
 │   # backend-dawn.jar 与 lib/ 保持原位置，CI artifact 与部署接口不变
 ├── backend/                    # FastAPI（已 disable，回滚目标 + 契约参照）。逐文件树见 backend/
@@ -204,6 +204,24 @@ dawnop-site/
   且该 location 须 `proxy_request_buffering off`（否则 nginx 先替匿名请求把体收完），见 `deploy/README.md`。
   WebDAV 除 OPTIONS 外同样先鉴权再读体，PUT 后端上限 512MiB。
 
+- **组网（net，`api/api_net.dawn` + `svc/net.dawn` + `util/easytier.dawn`）**：管理员签发 8 位入网码
+  （Crockford base32，显示 `XXXX-XXXX`，输入归一：大写、去横杠、I/L→1、O→0），持有者（匿名）用它向
+  EasyTier 服务器节点换一把**设备凭据**入网；network_secret 永不下发。管理端 `POST/GET /api/net/tokens`、
+  `POST /api/net/tokens/revoke`、`GET /api/net/devices`、`POST /api/net/devices/delete`（需鉴权）；公开端
+  `POST /api/net/join`，只认请求头 `X-Net-Token`，体 `{name}`，回 `{device_id, network_name, credential,
+  peers, ssh_authorized_keys, expires_at}`（`no-store`，凭据私钥只此一次，不落库不进日志）。库里存明文与
+  `sha256`；未知码 404，过期/吊销/用尽 410。join 在一个即时事务里复核状态、用带条件的 UPDATE 扣次数、写设备行，
+  并调 `easytier-cli credential generate`，铸造失败整体回滚（不扣次数不留设备，回 502）；删设备先
+  `credential revoke`（实测 ≤5 s 断线）再删行，凭据已自然过期的不调，`force` 容节点不可达。EasyTier 经
+  `EasyTier` 效果调用（照 `Upstream`），生产 handler 用 `io.Proc` 以参数数组执行
+  `timeout 15 easytier-cli -p <rpc> ...`（不经 shell；JVM 与 native 共用 core 里这一份）。
+  配置键 `EASYTIER_CLI`/`EASYTIER_NETWORK_NAME`/`EASYTIER_PEERS`（逗号分隔，下发给设备）/`EASYTIER_RPC`
+  （默认 `127.0.0.1:15888`）；缺一则整组路由回 503，其它功能不受影响。两张表 `net_tokens`/`net_devices` 由 Dawn
+  的 `--migrate` 建（FastAPI 冻结，回滚时这组端点不存在）。入网码只有 40 位，靠过期/次数/吊销与生产 nginx 对 join
+  的限流兜底。后台页 `/admin/net`；设置里的 `net_token_expiry_hours`/`net_token_uses`/`net_device_ttl_days` 与文本项
+  `net_authorized_keys`（远程控制授权公钥）见全局设置。契约：qiniu 套配假 `easytier-cli`
+  （`scripts/fake_easytier_cli.sh`）跑全流程含竞态，其余套钉 503。
+
 - 全局设置：`GET/PUT /api/settings`（需鉴权）→ key-value 存 `settings` 表与 DEFAULTS 合并；
   项目包括后台分页/密度、上传/下载并发、存储配额(GB, 用量条展示)、文本预览大小上限(KiB)、
   上传链接创建默认值；Paste 额度也集中到此页，仍走独立设置 API。见 `docs/admin-settings.md`。
@@ -326,7 +344,7 @@ python3 scripts/check_config_defaults.py --mutants     # 负控：改真实输�
 
 # ---- 契约 golden（CI 每次 push 都跑，只需 Dawn 后端的 jar）----
 python3 backend-dawn/scripts/contract_run.py            # JVM：播种 fixture→起后端→跑四套
-backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各366、真实FTS与四负控
+backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各418、真实FTS与四负控
 python3 backend-dawn/scripts/contract_run.py --record   # 改了行为后重录，diff 进 review
 python3 backend-dawn/scripts/contract_run.py --only read
 backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进程防击穿、崩溃恢复与负控

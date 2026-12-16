@@ -2,6 +2,7 @@
 use db/runtime.{DbConfig, with_db, without_extension}
 use db/sql.{query, ColStr, ColInt, with_immediate_tx}
 use repo/repo_drop
+use repo/repo_net
 use repo/repo_paste
 use repo/repo_fm
 use svc/dav_auth
@@ -12,6 +13,7 @@ pub fn migrate(db: DbConfig) -> Result[Unit, String] !io =
     with_immediate_tx(repo_fm.ensure_representation_schema)?
     with_immediate_tx(dav_auth.ensure_schema)?
     repo_drop.ensure_schema()?
+    with_immediate_tx(repo_net.ensure_schema)?
     with_immediate_tx(repo_paste.ensure_schema)
   })
 
@@ -23,6 +25,8 @@ pub fn check_schema(db: DbConfig) -> Result[Unit, String] !io =
     let _ = query("select cache_key,owner,account_version,claimed_ms,expires_ms,outcome from auth_verify_leases limit 0", [], [ColStr, ColStr, ColStr, ColStr, ColStr, ColStr])?
     let _ = query("select 1 from upload_drops limit 0", [], [ColInt])?
     let _ = query("select 1 from drop_pending limit 0", [], [ColInt])?
+    let _ = query("select 1 from net_tokens limit 0", [], [ColInt])?
+    let _ = query("select 1 from net_devices limit 0", [], [ColInt])?
     let _ = query("select 1 from pastes limit 0", [], [ColInt])?
     let _ = query("select 1 from paste_budgets limit 0", [], [ColInt])?
     let _ = query("select 1 from paste_settings limit 0", [], [ColInt])?

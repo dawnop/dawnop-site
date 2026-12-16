@@ -1,0 +1,287 @@
+use std/io.{eprintln, Random, with_random_real}
+use std/io
+# Network join tokens ("net"), the HTTP surface. Two audiences, two doors:
+#
+#   /api/net/tokens*, /api/net/devices*   the admin issues and revokes codes and
+#                    lists and removes devices. Every route is behind the admin
+#                    JWT, like the rest of the admin API.
+#   /api/net/join    the anonymous joiner. It reads the code from the
+#                    `X-Net-Token` header and from nowhere else (not the query
+#                    string, not Authorization, not a cookie), and answers with
+#                    a device credential. An admin JWT on this route changes
+#                    nothing.
+#
+# When EasyTier is not configured (no CLI path, network name or peer URL in the
+# environment) every route here answers 503 and the rest of the site is
+# unaffected. The rules themselves are in svc/net; this file is parsing and wire
+# shapes.
+use std/map
+use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, with_header, body_text, headers_all}
+use web/router.{Route, route_get, route_post}
+use json/value.{Json, JNull, JInt, JStr, JArr, JBool}
+use util/clock.{system_s}
+use util/jsonx.{obj, jstr, jint, jbool, jdatetime}
+use util/jsonread.{body_obj}
+use util/errkind.{KConflict, KUpstream, KTimeout, split_kind}
+use util/easytier.{EtConfig, EasyTier, configured, with_easytier_real}
+use svc/auth.{Auth, guarded}
+use repo/repo_net.{NetToken, NetDevice}
+use svc/net.{Refusal, NotFound, Gone, Invalid, Unprocessable, NetErr, Refused, Failed, NetStatus, NetSpec,
+  join_device, create_token, list_all, revoke, devices, remove_device, status_text, status_of, display_token,
+  authorized_keys, default_expires_s, default_max_uses, credential_ttl_s, device_lapsed}
+
+# ---- error mapping ----
+
+fn refusal_error(r: Refusal) -> HttpError =
+  match r {
+    NotFound(m) -> http_error(404, m)
+    Gone(m) -> http_error(410, m)
+    Invalid(m) -> http_error(400, m)
+    Unprocessable(m) -> http_error(422, m)
+  }
+
+fn net_error(e: NetErr) -> HttpError =
+  match e {
+    Refused(r) -> refusal_error(r)
+    Failed(msg) -> {
+      let (k, t) = split_kind(msg)
+      match k {
+        KConflict -> http_error(409, t)
+        KUpstream -> http_error(502, t)
+        KTimeout -> http_error(504, t)
+        _ -> http_error(500, t)
+      }
+    }
+  }
+
+fn lift[T](r: Result[T, NetErr]) -> Result[T, HttpError] =
+  match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(net_error(e))
+  }
+
+# The joiner's version of `net_error`. A refusal is worded for the joiner
+# already; a failure is not. Its text is whatever broke (a SQLite message, the
+# CLI's stderr) and the joiner is the one party that must not read it, so it
+# goes to the log and the response keeps only the status and a fixed sentence.
+fn public_error(e: NetErr) -> HttpError =
+  match e {
+    Refused(r) -> refusal_error(r)
+    Failed(_msg) -> {
+      let status = net_error(e).status
+      http_error(status, if status == 502 {
+        "组网节点暂时不可用，请稍后重试"
+      } else if status == 504 {
+        "组网节点没有响应，请稍后重试"
+      } else {
+        "服务器内部错误"
+      })
+    }
+  }
+
+fn lift_public[T](r: Result[T, NetErr]) -> Result[T, HttpError] !io =
+  match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> {
+      match e {
+        Failed(msg) -> eprintln("net request failed: ${msg}")
+        Refused(_r) -> ()
+      }
+      Err(public_error(e))
+    }
+  }
+
+# ---- shared plumbing ----
+
+# A route closure is the innermost thing that owns a whole unit of work, so the
+# production Clock, Random and EasyTier handlers are installed here. Answers 503
+# before anything else when the node is not configured.
+fn serving(et: EtConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
+  if not configured(et) {
+    Err(http_error(503, "组网功能未配置"))
+  } else {
+    with_easytier_real(et, () => {
+      io.with_clock_real(() => {
+        with_random_real(() => body(req))
+      })
+    })
+  }
+
+fn body_map(req: Request) -> Result[Map[String, Json], HttpError] !io =
+  match body_obj(body_text(req)?) {
+    Ok(m) -> Ok(m)
+    Err(e) -> Err(http_error(422, e))
+  }
+
+fn req_int(m: Map[String, Json], key: String) -> Result[Int, HttpError] =
+  match map.get(m, key) {
+    Some(JInt(n)) -> Ok(n)
+    _ -> Err(http_error(422, "${key} 必须是整数"))
+  }
+
+fn req_str(m: Map[String, Json], key: String) -> Result[String, HttpError] =
+  match map.get(m, key) {
+    Some(JStr(s)) -> Ok(s)
+    _ -> Err(http_error(422, "${key} 必须是字符串"))
+  }
+
+# An optional integer: absent or null takes the default, anything but an
+# integer literal is a 422 (1.5 or "20" is not a count).
+fn opt_int_or(m: Map[String, Json], key: String, dflt: Int) -> Result[Int, HttpError] =
+  match map.get(m, key) {
+    None -> Ok(dflt)
+    Some(JNull) -> Ok(dflt)
+    Some(JInt(n)) -> Ok(n)
+    _ -> Err(http_error(422, "${key} 必须是整数"))
+  }
+
+fn opt_str_or(m: Map[String, Json], key: String, dflt: String) -> Result[String, HttpError] =
+  match map.get(m, key) {
+    None -> Ok(dflt)
+    Some(JNull) -> Ok(dflt)
+    Some(JStr(s)) -> Ok(s)
+    _ -> Err(http_error(422, "${key} 必须是字符串"))
+  }
+
+fn opt_bool_or(m: Map[String, Json], key: String, dflt: Bool) -> Result[Bool, HttpError] =
+  match map.get(m, key) {
+    None -> Ok(dflt)
+    Some(JNull) -> Ok(dflt)
+    Some(JBool(b)) -> Ok(b)
+    _ -> Err(http_error(422, "${key} 必须是布尔值"))
+  }
+
+# ---- the joiner's door ----
+
+# The join code, from its one header. A missing or empty header is the same
+# answer as an unknown code (svc/net answers 404), so a client that put the code
+# somewhere else learns nothing more than that it is not here. Two copies of the
+# header are a malformed request, not a choice to make.
+fn net_token(req: Request) -> Result[String, HttpError] =
+  match headers_all(req, "x-net-token") {
+    [] -> Ok("")
+    [t] -> Ok(t)
+    _ -> Err(http_error(400, "X-Net-Token 只能出现一次"))
+  }
+
+## POST /api/net/join {name}: trade the code in `X-Net-Token` for a device
+## credential. The credential's secret is in this response and nowhere else, so
+## it is marked `no-store`.
+pub fn join_ep(a: Auth, et: EtConfig) -> Handler =
+  req =>
+  serving(et, req, r => {
+    let token = net_token(r)?
+    let m = body_map(r)?
+    let name = req_str(m, "name")?
+    let ttl = lift_public(credential_ttl_s(a))?
+    let keys = lift_public(authorized_keys(a))?
+    let j = lift_public(join_device(a, token, name, ttl))?
+    Ok(with_header(json_response(201, obj([
+      ("device_id", jstr(j.device.device_id)),
+      ("network_name", jstr(et.network_name)),
+      ("credential", jstr(j.credential.secret)),
+      ("peers", JArr(map(et.peers, p => jstr(p)))),
+      ("ssh_authorized_keys", JArr(map(keys, k => jstr(k)))),
+      ("expires_at", jint(j.device.expires_at)),
+    ])), "Cache-Control", "no-store"))
+  })
+
+# ---- the admin's door ----
+
+fn token_json(t: NetToken, status: NetStatus) -> Json =
+  obj([
+    ("id", jint(t.id)),
+    ("token", jstr(display_token(t.token))),
+    ("note", jstr(t.note)),
+    ("expires_at", jint(t.expires_at)),
+    ("max_uses", jint(t.max_uses)),
+    ("used", jint(t.used)),
+    ("uses_left", jint(t.max_uses - t.used)),
+    ("status", jstr(status_text(status))),
+    ("created_at", jdatetime(t.created_at)),
+  ])
+
+fn device_json(d: NetDevice, now: Int) -> Json =
+  obj([
+    ("id", jint(d.id)),
+    ("device_id", jstr(d.device_id)),
+    ("name", jstr(d.name)),
+    ("token_id", jint(d.token_id)),
+    ("expires_at", jint(d.expires_at)),
+    ("status", jstr(if device_lapsed(d, now) { "expired" } else { "active" })),
+    ("created_at", jdatetime(d.created_at)),
+  ])
+
+## POST /api/net/tokens {note?, expires_in_s?, max_uses?}: issue a code. 201.
+## Omitted fields take the global settings.
+pub fn create_ep(a: Auth, et: EtConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+    serving(et, req, r => {
+      let m = body_map(r)?
+      let dflt_exp = lift(default_expires_s(a))?
+      let dflt_uses = lift(default_max_uses(a))?
+      let s = NetSpec {
+        note = opt_str_or(m, "note", "")?,
+        expires_in_s = opt_int_or(m, "expires_in_s", dflt_exp)?,
+        max_uses = opt_int_or(m, "max_uses", dflt_uses)?,
+      }
+      let t = lift(create_token(a, s))?
+      let now = system_s()
+      Ok(json_response(201, token_json(t, status_of(t, now))))
+    }))
+
+## GET /api/net/tokens: every code with its state, newest first.
+pub fn list_ep(a: Auth, et: EtConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+    serving(et, req, _r => {
+      let rows = lift(list_all(a))?
+      Ok(json_ok(obj([("items", JArr(map(rows, pair => {
+        let (t, status) = pair
+        token_json(t, status)
+      })))])))
+    }))
+
+## POST /api/net/tokens/revoke {id}.
+pub fn revoke_ep(a: Auth, et: EtConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+    serving(et, req, r => {
+      let m = body_map(r)?
+      let id = req_int(m, "id")?
+      let _x = lift(revoke(a, id))?
+      Ok(json_ok(obj([("ok", jbool(true))])))
+    }))
+
+## GET /api/net/devices: every joined device, newest first.
+pub fn devices_ep(a: Auth, et: EtConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+    serving(et, req, _r => {
+      let rows = lift(devices(a))?
+      let now = system_s()
+      Ok(json_ok(obj([("items", JArr(map(rows, d => device_json(d, now))))])))
+    }))
+
+## POST /api/net/devices/delete {id, force?}: cut the device off, then forget it.
+pub fn delete_ep(a: Auth, et: EtConfig) -> Handler =
+  req =>
+  guarded(a, req, () =>
+    serving(et, req, r => {
+      let m = body_map(r)?
+      let id = req_int(m, "id")?
+      let force = opt_bool_or(m, "force", false)?
+      let _x = lift(remove_device(a, id, force))?
+      Ok(json_ok(obj([("ok", jbool(true))])))
+    }))
+
+pub fn routes(a: Auth, et: EtConfig) -> List[Route] =
+  [
+    route_get("/api/net/tokens", list_ep(a, et)),
+    route_post("/api/net/tokens", create_ep(a, et)),
+    route_post("/api/net/tokens/revoke", revoke_ep(a, et)),
+    route_get("/api/net/devices", devices_ep(a, et)),
+    route_post("/api/net/devices/delete", delete_ep(a, et)),
+    route_post("/api/net/join", join_ep(a, et)),
+  ]

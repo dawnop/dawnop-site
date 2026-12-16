@@ -45,6 +45,11 @@ class NativeServer:
         if not curl:
             raise AssertionError("curl is required")
         (private / "curl").symlink_to(curl)
+        # The net routes run `timeout easytier-cli ...` (here a fake script).
+        timeout = shutil.which("timeout")
+        if not timeout:
+            raise AssertionError("timeout is required")
+        (private / "timeout").symlink_to(timeout)
         self.env = {**env, "PATH": str(private), "JAVA_HOME": ""}
         self.lock = threading.Lock()
         self.idle = threading.Condition()

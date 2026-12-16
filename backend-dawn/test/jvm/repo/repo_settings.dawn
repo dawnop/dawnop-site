@@ -29,3 +29,24 @@ test "administrator defaults reject invalid limits" {
   assert check_setting("drop_file_max_mb", 5121) == Err("drop_file_max_mb 应为 1~5120 的整数")
   assert check_setting("drop_total_max_mb", 51201) == Err("drop_total_max_mb 应为 1~51200 的整数")
 }
+
+test "net defaults are held to their ranges" {
+  assert check_setting("net_token_expiry_hours", 720) == Ok(true)
+  assert check_setting("net_token_expiry_hours", 721) == Err("net_token_expiry_hours 应为 1~720 的整数")
+  assert check_setting("net_token_uses", 0) == Err("net_token_uses 应为 1~1000 的整数")
+  assert check_setting("net_device_ttl_days", 365) == Ok(true)
+  assert check_setting("net_device_ttl_days", 366) == Err("net_device_ttl_days 应为 1~365 的整数")
+}
+
+test "the authorized keys setting takes keys, comments and blanks, nothing else" {
+  assert is_text_key("net_authorized_keys")
+  assert not is_text_key("net_token_uses")
+  assert text_refusal("net_authorized_keys", "") == None
+  assert text_refusal("net_authorized_keys", "# mine\n\nssh-ed25519 AAAAC3Nza laptop\n  ssh-rsa AAAAB3Nza\n") == None
+  assert text_refusal("net_authorized_keys", "ecdsa-sha2-nistp256 AAAA x\necdsa-sha2-nistp384 AAAA y") == None
+  # an option prefix would give the key powers this feature never uses
+  assert text_refusal("net_authorized_keys", "command=\"id\" ssh-ed25519 AAAA") != None
+  assert text_refusal("net_authorized_keys", "ssh-ed25519 AAAA\nnot a key") != None
+  assert text_refusal("net_authorized_keys", "ssh-ed25519") != None
+  assert text_refusal("net_authorized_keys", join(map(range(0, 8193), _i => "#"), "")) != None
+}

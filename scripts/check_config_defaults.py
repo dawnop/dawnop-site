@@ -77,6 +77,10 @@ DAWN_ONLY = {
     "QINIU_RS_HOST": "Dawn 自己拼七牛管理 REST 的地址，FastAPI 用官方 SDK、域名由"
     "SDK 内部决定，没有对应设置。（契约假桶就是从这个键注入的）",
     "QINIU_UP_HOST": "同 QINIU_RS_HOST，上传域名那一半。",
+    "EASYTIER_CLI": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "EASYTIER_RPC": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "EASYTIER_NETWORK_NAME": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
+    "EASYTIER_PEERS": "组网（/api/net）只在 Dawn 里，FastAPI 已冻结，回滚时这组端点不存在。",
 }
 
 # 只在 FastAPI 侧存在的字段。键名是字段名大写（pydantic-settings 的默认 env 名）。
@@ -106,6 +110,10 @@ TEMPLATE_OMIT = {
     "（backend-dawn/scripts/contract_qiniu_fake.py）把 Dawn 指到 127.0.0.1。"
     "真实部署永远不该设，写进模板等于邀请人去设。",
     "QINIU_UP_HOST": "同 QINIU_RS_HOST，上传域名那一半。",
+    "EASYTIER_CLI": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
+    "EASYTIER_RPC": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
+    "EASYTIER_NETWORK_NAME": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
+    "EASYTIER_PEERS": "组网节点的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net 回 503，模板不邀请人去设。",
 }
 
 # 模板里的值**故意**不等于代码默认值的键。默认情况下两者必须逐字相等，否则

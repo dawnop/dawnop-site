@@ -1,0 +1,55 @@
+use std/str
+use std/bytes
+use site_core/util/errkind.{upstream, timeout}
+test "the join code is read from its header only, and once" {
+  let none: Map[String, List[String]] = map.empty()
+  let base = Request {
+    method = "POST", path = "/api/net/join", raw_path = "/api/net/join", params = none,
+    query = map.from([("token", ["t"])]),
+    headers = map.from([("authorization", ["Bearer t"]), ("x-drop-token", ["t"])]),
+    body = bytes.utf8(""), body_file = None, route = None,
+  }
+  # neither the query string, Authorization nor a drop token counts
+  assert net_token(base) == Ok("")
+  assert net_token(Request { ..base, headers = map.from([("x-net-token", ["ABCD-2345"])]) }) == Ok("ABCD-2345")
+  match net_token(Request { ..base, headers = map.from([("x-net-token", ["a", "b"])]) }) {
+    Err(e) -> { assert e.status == 400 }
+    Ok(_) -> { assert false }
+  }
+}
+
+test "each refusal kind has its own status" {
+  assert refusal_error(NotFound("x")).status == 404
+  assert refusal_error(Gone("x")).status == 410
+  assert refusal_error(Invalid("x")).status == 400
+  assert refusal_error(Unprocessable("x")).status == 422
+  assert net_error(Failed("database is locked")).status == 500
+  assert net_error(Failed(upstream("node refused"))).status == 502
+  assert net_error(Failed(timeout("node silent"))).status == 504
+}
+
+test "the joiner is told the status of a failure, never its text" {
+  let leaky = Failed(upstream("easytier-cli exited with status 1: /opt/secret/path"))
+  assert public_error(leaky).status == 502
+  assert not str.contains(public_error(leaky).message, "secret")
+  assert public_error(Failed(timeout("easytier-cli timed out after 15s"))).status == 504
+  assert public_error(Failed("SQLITE_BUSY")).status == 500
+  assert public_error(Failed("SQLITE_BUSY")).message == "服务器内部错误"
+  # refusals are the joiner's to read and pass through as written
+  assert public_error(Refused(Gone("加入码已过期"))).message == "加入码已过期"
+}
+
+test "an unconfigured node answers 503 before anything else runs" {
+  let off = EtConfig { cli = "", rpc = "127.0.0.1:15888", network_name = "", peers = [] }
+  let none: Map[String, List[String]] = map.empty()
+  let req = Request {
+    method = "POST", path = "/api/net/join", raw_path = "/api/net/join", params = none, query = none, headers = none,
+    body = bytes.utf8(""), body_file = None, route = None,
+  }
+  match serving(off, req, _r => { panic("the body must not run") }) {
+    Err(e) -> {
+      assert e.status == 503
+    }
+    Ok(_) -> { assert false }
+  }
+}

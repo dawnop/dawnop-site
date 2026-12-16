@@ -1,0 +1,350 @@
+# Network join tokens ("net"): a short code an admin hands to someone, which
+# that person trades once (or a few times) for an EasyTier credential that lets
+# one device onto the private network.
+#
+# Threat model, which every function below is written against: whoever holds a
+# join token is anonymous and untrusted. They can obtain a device credential,
+# and nothing else; the network secret never leaves the server node.
+#
+# How that is held:
+#   * The token is 8 characters of Crockford base32 (40 bits). That is short
+#     enough to type, so it is NOT a strong secret by itself: it is bounded by
+#     expiry, a use count, revocation and (in production) a request rate limit
+#     on the join route. Lookups match sha256(normalized token); the plaintext
+#     is kept so the admin can show the code again.
+#   * It is read from `X-Net-Token` and nowhere else (api/api_net).
+#   * Every join re-judges the token from the database against the Clock inside
+#     one immediate transaction: known, not revoked, not expired, uses left. The
+#     use is charged and the device row written in that same transaction, and
+#     the credential is minted inside it too, so a node that refuses the mint
+#     rolls the whole join back: no use spent, no device left behind.
+#   * A device credential's secret is returned once and never stored or logged.
+use std/str
+use std/list
+use std/char
+use db/sql.{Db, with_immediate_tx}
+use db/runtime.{with_db}
+use svc/auth.{Auth}
+use repo/repo_net.{NetToken, NetDevice, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use, insert_device, device_by_id, list_devices, delete_device}
+use repo/repo_settings.{setting_int, setting_text}
+use std/io
+use std/io.{Random, random_bytes}
+use std/bytes
+use util/crypto.{sha256_hex, uuid_hex}
+use util/clock.{now_s}
+use util/easytier.{EasyTier, Credential, et_generate, et_revoke}
+
+# ---- limits ----
+
+pub const MIN_EXPIRES_S: Int = 60
+pub const MAX_EXPIRES_S: Int = 2592000 # 30 days
+pub const MAX_USES: Int = 1000
+pub const MAX_NOTE_CHARS: Int = 100
+pub const MAX_DEVICE_NAME_CHARS: Int = 64
+pub const TOKEN_LEN: Int = 8
+
+# The longest a raw token header is looked at; anything longer cannot be a code
+# this backend minted and is answered as unknown without being hashed.
+pub const MAX_RAW_TOKEN_CHARS: Int = 32
+
+# Crockford base32: no I, L, O, U.
+const ALPHABET: String = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+# ---- outcomes ----
+
+## A refusal the caller is told about, by kind. api/api_net maps each kind to
+## its status code; the detail text goes out as-is.
+pub type Refusal =
+  | NotFound(detail: String)
+  | Gone(detail: String)
+  | Invalid(detail: String)
+  | Unprocessable(detail: String)
+
+## Either a refusal, or something broke (a database error, the node refusing a
+## credential; the message keeps its errkind tag so the edge can tell 502 from
+## 504).
+pub type NetErr =
+  | Refused(r: Refusal)
+  | Failed(msg: String)
+
+pub type NetStatus =
+  | Active
+  | Expired
+  | Revoked
+  | Exhausted
+
+## What an admin asked for when issuing a token, after the edge applied the
+## defaults.
+pub type NetSpec = { note: String, expires_in_s: Int, max_uses: Int }
+
+## What a successful join hands back. `secret` is the credential's secret.
+pub type Joined = { device: NetDevice, credential: Credential }
+
+fn db[T](r: Result[T, String]) -> Result[T, NetErr] =
+  match r {
+    Ok(v) -> Ok(v)
+    Err(m) -> Err(Failed(m))
+  }
+
+# A transaction body answers Ok(Err(refusal)) for a refusal, so that an
+# immediate transaction which wrote nothing still commits cleanly and the
+# refusal travels out typed; only a real failure is an Err that rolls back.
+fn settle[T](r: Result[Result[T, Refusal], String]) -> Result[T, NetErr] =
+  match r {
+    Ok(Ok(v)) -> Ok(v)
+    Ok(Err(x)) -> Err(Refused(x))
+    Err(m) -> Err(Failed(m))
+  }
+
+# ---- pure rules ----
+
+## The canonical form of a typed code: upper case, dashes and spaces dropped,
+## I and L read as 1, O as 0. None when the result is not 8 alphabet
+## characters, so a wrong-length or foreign-character input never reaches the
+## database.
+pub fn normalize_token(raw: String) -> Option[String] =
+  if len(raw) > MAX_RAW_TOKEN_CHARS {
+    None
+  } else {
+    let cleaned = join(map(code_points(str.to_upper(raw)), c => fold_char(c)), "")
+    if len(cleaned) == TOKEN_LEN && list.all(code_points(cleaned), c => str.contains(ALPHABET, from_code_points([c]))) {
+      Some(cleaned)
+    } else {
+      None
+    }
+  }
+
+# One typed character, canonicalised; separators vanish.
+fn fold_char(c: Char) -> String =
+  match from_code_points([c]) {
+    "-" -> ""
+    " " -> ""
+    "I" -> "1"
+    "L" -> "1"
+    "O" -> "0"
+    s -> s
+  }
+
+## `XXXX-XXXX`, how a code is shown.
+pub fn display_token(t: String) -> String =
+  if len(t) == TOKEN_LEN { "${str.slice(t, 0, 4)}-${str.slice(t, 4, 8)}" } else { t }
+
+## A fresh code: 8 alphabet characters from the host's random bytes. 256 is a
+## multiple of 32, so masking a byte to 5 bits is unbiased.
+pub fn generate_token() -> String !Random = {
+  let raw = random_bytes(TOKEN_LEN)
+  join(map(range(0, TOKEN_LEN), i => str.slice(ALPHABET, bytes.at(raw, i) & 31, (bytes.at(raw, i) & 31) + 1)), "")
+}
+
+## The state of a token at `now`. Revocation is reported first because it is an
+## admin's decision; expiry and use count follow.
+pub fn status_of(t: NetToken, now: Int) -> NetStatus =
+  if t.revoked {
+    Revoked
+  } else if now >= t.expires_at {
+    Expired
+  } else if t.used >= t.max_uses {
+    Exhausted
+  } else {
+    Active
+  }
+
+pub fn status_text(s: NetStatus) -> String =
+  match s {
+    Active -> "active"
+    Expired -> "expired"
+    Revoked -> "revoked"
+    Exhausted -> "exhausted"
+  }
+
+# The refusal an unusable token answers with. Every one of them is a 410: the
+# code is known, and it no longer admits a join.
+fn unusable(s: NetStatus) -> Option[Refusal] =
+  match s {
+    Active -> None
+    Expired -> Some(Gone("加入码已过期"))
+    Revoked -> Some(Gone("加入码已被吊销"))
+    Exhausted -> Some(Gone("加入码的次数已用尽"))
+  }
+
+## Why an admin's request cannot become a token, or None.
+pub fn spec_refusal(s: NetSpec) -> Option[String] =
+  if s.expires_in_s < MIN_EXPIRES_S || s.expires_in_s > MAX_EXPIRES_S {
+    Some("expires_in_s 必须在 ${to_string(MIN_EXPIRES_S)}~${to_string(MAX_EXPIRES_S)} 之间")
+  } else if s.max_uses < 1 || s.max_uses > MAX_USES {
+    Some("max_uses 必须在 1~${to_string(MAX_USES)} 之间")
+  } else if len(code_points(s.note)) > MAX_NOTE_CHARS {
+    Some("note 不能超过 ${to_string(MAX_NOTE_CHARS)} 个字符")
+  } else {
+    None
+  }
+
+## The device name a joiner may give, trimmed, or why not. One line of text,
+## no control characters.
+pub fn device_name(raw: String) -> Result[String, String] = {
+  let name = str.trim(raw)
+  if name == "" {
+    Err("name 不能为空")
+  } else if len(code_points(name)) > MAX_DEVICE_NAME_CHARS {
+    Err("name 不能超过 ${to_string(MAX_DEVICE_NAME_CHARS)} 个字符")
+  } else if list.any(code_points(name), c => is_control(char.code(c))) {
+    Err("name 不能包含控制字符")
+  } else {
+    Ok(name)
+  }
+}
+
+# C0, DEL and C1.
+fn is_control(n: Int) -> Bool = n < 0x20 || (n >= 0x7F && n <= 0x9F)
+
+## The lines of an authorized_keys text a device should trust: blank lines and
+## comments dropped, each line trimmed.
+pub fn key_lines(text: String) -> List[String] =
+  filter(map(str.split(text, "\n"), l => str.trim(l)), l => l != "" && not str.starts_with(l, "#"))
+
+## Whether a device credential has run out on its own at `now`.
+pub fn device_lapsed(d: NetDevice, now: Int) -> Bool = now >= d.expires_at
+
+# ---- resolving a token ----
+
+fn known_token(raw: String) -> Result[NetToken, NetErr] !Db !io = {
+  let found: Option[NetToken] = match normalize_token(raw) {
+    None -> None
+    Some(t) -> db(token_by_hash(sha256_hex(t)))?
+  }
+  match found {
+    Some(t) -> Ok(t)
+    None -> Err(Refused(NotFound("加入码不存在")))
+  }
+}
+
+# ---- join ----
+
+## POST /api/net/join: trade a code for a device credential. The caller has
+## already checked that EasyTier is configured. `ttl_s` is how long the minted
+## credential lives. Judged and written in one immediate transaction; the mint
+## is inside it, so a failed mint undoes the charge and the device row.
+pub fn join_device(a: Auth, raw_token: String, raw_name: String, ttl_s: Int) -> Result[Joined, NetErr] !EasyTier !Random !io.Clock !io = {
+  let t = with_db(a.db, () => known_token(raw_token))?
+  let now0 = now_s()
+  match unusable(status_of(t, now0)) {
+    Some(r) -> return Err(Refused(r))
+    None -> ()
+  }
+  let name = match device_name(raw_name) {
+    Ok(n) -> n
+    Err(m) -> return Err(Refused(Invalid(m)))
+  }
+  let device_id = uuid_hex()
+  with_db(a.db, () => settle(with_immediate_tx(() => join_tx(t.id, name, device_id, ttl_s))))
+}
+
+fn join_tx(token_id: Int, name: String, device_id: String, ttl_s: Int) -> Result[Result[Joined, Refusal], String] !Db !io.Clock !EasyTier !io = {
+  let now = now_s()
+  match token_by_id(token_id)? {
+    None -> Ok(Err(NotFound("加入码不存在")))
+    Some(t) ->
+      match unusable(status_of(t, now)) {
+        Some(r) -> Ok(Err(r))
+        None -> {
+          # the statement re-checks every condition, so a racing join that took
+          # the last use between the read above and here loses cleanly
+          if not charge_use(token_id, now)? {
+            Ok(Err(Gone("加入码的次数已用尽")))
+          } else {
+            let d = insert_device(device_id, token_id, name, now + ttl_s)?
+            # an Err here is a real failure: the transaction rolls back and
+            # the charge and the device row go with it
+            let cred = et_generate(device_id, ttl_s)?
+            Ok(Ok(Joined { device = d, credential = cred }))
+          }
+        }
+      }
+  }
+}
+
+## The authorized_keys lines to send a joining device (settings text).
+pub fn authorized_keys(a: Auth) -> Result[List[String], NetErr] !io =
+  match with_db(a.db, () => setting_text("net_authorized_keys")) {
+    Ok(t) -> Ok(key_lines(t))
+    Err(m) -> Err(Failed(m))
+  }
+
+# ---- admin ----
+
+## Defaults for an omitted field, from the global settings.
+pub fn default_expires_s(a: Auth) -> Result[Int, NetErr] !io =
+  match with_db(a.db, () => setting_int("net_token_expiry_hours", 24)) {
+    Ok(h) -> Ok(h * 3600)
+    Err(m) -> Err(Failed(m))
+  }
+
+pub fn default_max_uses(a: Auth) -> Result[Int, NetErr] !io =
+  db(with_db(a.db, () => setting_int("net_token_uses", 1)))
+
+## How long a minted credential lives, from the global settings.
+pub fn credential_ttl_s(a: Auth) -> Result[Int, NetErr] !io =
+  match with_db(a.db, () => setting_int("net_device_ttl_days", 30)) {
+    Ok(d) -> Ok(d * 86400)
+    Err(m) -> Err(Failed(m))
+  }
+
+## POST /api/net/tokens: issue a token.
+pub fn create_token(a: Auth, s: NetSpec) -> Result[NetToken, NetErr] !Random !io.Clock !io = {
+  match spec_refusal(s) {
+    Some(m) -> return Err(Refused(Unprocessable(m)))
+    None -> ()
+  }
+  let code = generate_token()
+  let expires_at = now_s() + s.expires_in_s
+  db(with_db(a.db, () => with_immediate_tx(() => insert_token(sha256_hex(code), code, s.note, expires_at, s.max_uses))))
+}
+
+## GET /api/net/tokens: every token with its state, newest first.
+pub fn list_all(a: Auth) -> Result[List[(NetToken, NetStatus)], NetErr] !io.Clock !io = {
+  let now = now_s()
+  match with_db(a.db, () => list_tokens()) {
+    Ok(rows) -> Ok(map(rows, t => (t, status_of(t, now))))
+    Err(m) -> Err(Failed(m))
+  }
+}
+
+## POST /api/net/tokens/revoke. Devices that already joined keep their
+## credentials; remove those individually.
+pub fn revoke(a: Auth, id: Int) -> Result[Unit, NetErr] !io = {
+  let found = db(with_db(a.db, () => revoke_token(id)))?
+  if found { Ok(()) } else { Err(Refused(NotFound("加入码不存在"))) }
+}
+
+## GET /api/net/devices.
+pub fn devices(a: Auth) -> Result[List[NetDevice], NetErr] !io =
+  db(with_db(a.db, () => list_devices()))
+
+## POST /api/net/devices/delete: revoke the device's credential on the node,
+## then drop its row. See `cut_off` for when the node is not asked.
+pub fn remove_device(a: Auth, id: Int, force: Bool) -> Result[Unit, NetErr] !EasyTier !io.Clock !io = {
+  let found = db(with_db(a.db, () => device_by_id(id)))?
+  match found {
+    None -> Err(Refused(NotFound("设备不存在")))
+    Some(d) -> {
+      let _c = cut_off(d, now_s(), force)?
+      let _gone = db(with_db(a.db, () => delete_device(id)))?
+      Ok(())
+    }
+  }
+}
+
+## Cut a device off the network. A credential that already ran out on its own is
+## not revoked (nothing left to cut off). `force` goes on when the node cannot
+## be reached, for a device whose node-side state is already gone; without it
+## the failure stops the delete, so the row is not forgotten while the
+## credential still works.
+fn cut_off(d: NetDevice, now: Int, force: Bool) -> Result[Unit, NetErr] !EasyTier =
+  if device_lapsed(d, now) {
+    Ok(())
+  } else {
+    match et_revoke(d.device_id) {
+      Ok(_u) -> Ok(())
+      Err(m) -> if force { Ok(()) } else { Err(Failed(m)) }
+    }
+  }

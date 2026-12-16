@@ -5,7 +5,7 @@ use std/map
 use db/sql.{Db, with_immediate_tx}
 use web/types.{Handler, as_http, json_ok, body_text}
 use web/router.{Route, route_get, route_put}
-use json/value.{Json, JInt}
+use json/value.{Json, JInt, JStr}
 use db/runtime.{with_db}
 use svc/auth.{Auth, guarded}
 use util/jsonread.{body_obj}
@@ -52,6 +52,17 @@ fn validate_settings(keys: List[String], m: Map[String, Json], i: Int) -> Result
     Ok(true)
   } else {
     let key = keys[i]
+    if repo_settings.is_text_key(key) {
+      match map.get(m, key) {
+        Some(JStr(v)) -> {
+          match repo_settings.text_refusal(key, v) {
+            Some(why) -> Err(why)
+            None -> validate_settings(keys, m, i + 1)
+          }
+        }
+        _ -> Err("${key} 应为字符串")
+      }
+    } else {
     # unknown key is reported first (like FastAPI), even for a non-int value
     match strict_int(m, key) {
       Some(n) -> {
@@ -66,6 +77,7 @@ fn validate_settings(keys: List[String], m: Map[String, Json], i: Int) -> Result
         }
       }
     }
+    }
   }
 
 fn write_all_settings(keys: List[String], m: Map[String, Json], i: Int) -> Result[Bool, String] !Db !io =
@@ -73,9 +85,15 @@ fn write_all_settings(keys: List[String], m: Map[String, Json], i: Int) -> Resul
     Ok(true)
   } else {
     let key = keys[i]
-    let v = match strict_int(m, key) { Some(n) -> n, None -> 0 }
-    let _p = repo_settings.put_one(key, v)?
-    write_all_settings(keys, m, i + 1)
+    if repo_settings.is_text_key(key) {
+      let _t = repo_settings.put_text(key, match map.get(m, key) { Some(JStr(v)) -> v
+        _ -> "" })?
+      write_all_settings(keys, m, i + 1)
+    } else {
+      let v = match strict_int(m, key) { Some(n) -> n, None -> 0 }
+      let _p = repo_settings.put_one(key, v)?
+      write_all_settings(keys, m, i + 1)
+    }
   }
 
 # a strict integer JSON value: JInt only. A float (JNum, incl. 3.0), bool, string,

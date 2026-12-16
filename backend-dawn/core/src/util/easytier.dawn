@@ -1,0 +1,186 @@
+# The EasyTier control port. The server node (easytier-core) holds the network
+# secret and signs per-device credentials; this module is how the backend asks
+# it to mint or revoke one, by running `easytier-cli` against the node's local
+# RPC portal. The business rules (tokens, quota, devices) are in svc/net.
+#
+# `EasyTier` is a named effect, the same shape as `Upstream`: svc code asks for
+# a credential, production answers by running the CLI (`with_easytier_real`),
+# a test answers from a table. The CLI is executed as an argument vector, never
+# through a shell, and only ever receives values this backend generated itself
+# (a device id of hex digits and an integer TTL); nothing a client sent reaches
+# the command line.
+#
+# The network secret is not handled here at all: the CLI talks to the node over
+# loopback and only the credential it mints comes back. That credential's secret
+# is returned to the caller once and is never logged or stored.
+use std/io
+use std/io.{Proc}
+use std/str
+use std/list
+use std/char
+use util/errkind.{upstream, timeout}
+use util/ferr.{fe_text}
+
+## Where the node is and what a joining device should be told about the network.
+## `cli` is empty when EasyTier is not configured; see `configured`.
+pub type EtConfig = {
+  cli: String,
+  rpc: String,
+  network_name: String,
+  peers: List[String],
+}
+
+## A credential as the CLI prints it. `secret` is what the device passes to
+## `easytier-core --credential`.
+pub type Credential = { id: String, secret: String }
+
+## Everything needed to use the node: the CLI path, the network name to hand out
+## and at least one peer URL for a device to dial.
+pub fn configured(c: EtConfig) -> Bool =
+  c.cli != "" && c.network_name != "" && len(c.peers) > 0
+
+## The two operations the backend needs from the node. Failures are errkind
+## tagged strings: `upstream` for a refusal or an unusable answer, `timeout`
+## for a CLI that did not finish in time.
+pub effect EasyTier {
+  fn et_generate(id: String, ttl_s: Int) -> Result[Credential, String]
+  fn et_revoke(id: String) -> Result[Unit, String]
+}
+
+## How long one CLI call may run. Enforced by coreutils `timeout`, because
+## std/io.run has no deadline of its own and a join runs inside a SQLite write
+## transaction, so a stuck child must not hold the lock.
+pub const CLI_TIMEOUT_S: Int = 15
+
+# `timeout` exits 124 when it had to stop the child.
+const TIMEOUT_EXIT: Int = 124
+
+# ---- argument vectors ----
+
+## `easytier-cli -p <rpc> credential generate ...`, wrapped in `timeout`.
+pub fn generate_argv(c: EtConfig, id: String, ttl_s: Int) -> List[String] =
+  base_argv(c) ++ ["credential", "generate", "--credential-id", id, "--ttl", to_string(ttl_s), "--allow-relay"]
+
+## `easytier-cli -p <rpc> credential revoke <id>`, wrapped in `timeout`.
+pub fn revoke_argv(c: EtConfig, id: String) -> List[String] =
+  base_argv(c) ++ ["credential", "revoke", id]
+
+fn base_argv(c: EtConfig) -> List[String] =
+  ["timeout", "-k", "2", to_string(CLI_TIMEOUT_S), c.cli, "-p", c.rpc]
+
+# ---- parsing what the CLI prints ----
+
+# The text after `label` on the first line that starts with it, trimmed.
+fn field(text: String, label: String) -> Option[String] = {
+  let hits = filter(str.split(text, "\n"), l => str.starts_with(str.trim(l), label))
+  match get(hits, 0) {
+    Some(line) -> {
+      let t = str.trim(line)
+      Some(str.trim(str.slice(t, len(label), len(t))))
+    }
+    None -> None
+  }
+}
+
+# A credential secret is base64 text: no spaces, nothing a shell or a JSON
+# string would need escaping for. Anything else is not something to hand out.
+fn secret_shaped(s: String) -> Bool =
+  s != "" && len(s) <= 256 && list.all(code_points(s), c => is_b64(char.code(c)))
+
+fn is_b64(n: Int) -> Bool =
+  (n >= 0x30 && n <= 0x39) || (n >= 0x41 && n <= 0x5A) || (n >= 0x61 && n <= 0x7A)
+    || n == 0x2B || n == 0x2F || n == 0x3D || n == 0x2D || n == 0x5F
+
+## Read `credential generate` output. The id has to be the one asked for (the
+## CLI answers a repeated id with the existing credential, so a mismatch means
+## something other than a fresh mint) and the secret must be plain base64.
+pub fn parse_generate(text: String, want_id: String) -> Result[Credential, String] =
+  match (field(text, "credential_id:"), field(text, "credential_secret:")) {
+    (Some(id), Some(secret)) ->
+      if id != want_id {
+        Err(upstream("easytier-cli returned a different credential id"))
+      } else if not secret_shaped(secret) {
+        Err(upstream("easytier-cli returned an unusable credential secret"))
+      } else {
+        Ok(Credential { id = id, secret = secret })
+      }
+    _ -> Err(upstream("easytier-cli generate output not recognized"))
+  }
+
+## Read `credential revoke` output. An id the node does not know is reported as
+## "Credential not found" with exit status 0; for a revoke that is the state the
+## caller wanted, so both lines are success.
+pub fn parse_revoke(text: String) -> Result[Unit, String] =
+  if str.contains(text, "Credential revoked successfully") || str.contains(text, "Credential not found") {
+    Ok(())
+  } else {
+    Err(upstream("easytier-cli revoke output not recognized"))
+  }
+
+# ---- running the CLI ----
+
+# Run `argv` with stdout and stderr in a private temp dir and answer stdout.
+# A non-zero exit is a failure whose text is the CLI's own first stderr line
+# (never the stdout, which on a successful generate carries the secret).
+fn run_cli(argv: List[String]) -> Result[String, String] !io.Fs !Proc = {
+  let dir = match io.temp_dir("", "net-et-") {
+    Ok(d) -> d
+    Err(e) -> return Err(upstream("cannot stage easytier-cli: ${fe_text(e)}"))
+  }
+  let out_path = dir ++ "/out"
+  let err_path = dir ++ "/err"
+  let ran = io.run(argv, out_path, err_path)
+  let result: Result[String, String] = match ran {
+    Err(e) -> Err(upstream("cannot run easytier-cli: ${fe_text(e)}"))
+    Ok(code) ->
+      if code == TIMEOUT_EXIT {
+        Err(timeout("easytier-cli timed out after ${to_string(CLI_TIMEOUT_S)}s"))
+      } else if code != 0 {
+        Err(upstream("easytier-cli exited with status ${to_string(code)}: ${first_line(read_or(err_path))}"))
+      } else {
+        match io.read_file(out_path) {
+          Ok(t) -> Ok(t)
+          Err(e) -> Err(upstream("cannot read easytier-cli output: ${fe_text(e)}"))
+        }
+      }
+  }
+  let _a = io.delete(out_path)
+  let _b = io.delete(err_path)
+  let _c = io.delete(dir)
+  result
+}
+
+fn read_or(path: String) -> String !io.Fs =
+  match io.read_file(path) {
+    Ok(t) -> t
+    Err(_) -> ""
+  }
+
+# One short line of a CLI's stderr for an error message, capped so a runaway
+# program cannot flood a log line.
+fn first_line(text: String) -> String = {
+  let l = str.trim(unwrap_or(get(str.split(text, "\n"), 0), ""))
+  if len(l) > 200 { str.slice(l, 0, 200) } else { l }
+}
+
+## Production handler: answer both operations by running easytier-cli for `c`.
+## Installed where a unit of work starts, like `with_upstream`.
+pub fn with_easytier_real[T](c: EtConfig, body: fn() -> T !EasyTier !io) -> T !io = {
+  with handle EasyTier {
+    et_generate(id, ttl_s) => {
+      let r = io.with_fs_real(() => io.with_proc_real(() => run_cli(generate_argv(c, id, ttl_s))))
+      match r {
+        Ok(text) -> parse_generate(text, id)
+        Err(m) -> Err(m)
+      }
+    }
+    et_revoke(id) => {
+      let r = io.with_fs_real(() => io.with_proc_real(() => run_cli(revoke_argv(c, id))))
+      match r {
+        Ok(text) -> parse_revoke(text)
+        Err(m) -> Err(m)
+      }
+    }
+  }
+  body()
+}

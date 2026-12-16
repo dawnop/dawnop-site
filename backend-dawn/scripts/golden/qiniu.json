@@ -2617,6 +2617,370 @@
    "no_object_key": true,
    "no_storage_path": true
   },
+  "net.admin.requires-jwt": {
+   "POST /api/net/tokens": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   },
+   "GET /api/net/tokens": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   },
+   "POST /api/net/tokens/revoke": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   },
+   "GET /api/net/devices": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   },
+   "POST /api/net/devices/delete": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   }
+  },
+  "net.token.create.defaults": {
+   "status": 201,
+   "body": {
+    "id": 1,
+    "token": "<XXXX-XXXX>",
+    "note": "合同 token",
+    "expires_at": "WALL-CLOCK",
+    "max_uses": 1,
+    "used": 0,
+    "uses_left": 1,
+    "status": "active",
+    "created_at": "WALL-CLOCK"
+   },
+   "ttl_is_a_day": true
+  },
+  "net.token.stored": {
+   "plain_matches_shown": true,
+   "hash_is_sha256_of_plain": true,
+   "max_uses": 1
+  },
+  "net.token.create.refused": {
+   "expires-low": {
+    "status": 422,
+    "body": {
+     "detail": "expires_in_s 必须在 60~2592000 之间"
+    }
+   },
+   "expires-high": {
+    "status": 422,
+    "body": {
+     "detail": "expires_in_s 必须在 60~2592000 之间"
+    }
+   },
+   "uses-zero": {
+    "status": 422,
+    "body": {
+     "detail": "max_uses 必须在 1~1000 之间"
+    }
+   },
+   "uses-high": {
+    "status": 422,
+    "body": {
+     "detail": "max_uses 必须在 1~1000 之间"
+    }
+   },
+   "uses-float": {
+    "status": 422,
+    "body": {
+     "detail": "max_uses 必须是整数"
+    }
+   },
+   "note-long": {
+    "status": 422,
+    "body": {
+     "detail": "note 不能超过 100 个字符"
+    }
+   },
+   "note-number": {
+    "status": 422,
+    "body": {
+     "detail": "note 必须是字符串"
+    }
+   }
+  },
+  "net.join.no-header": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.join.admin-jwt-is-not-a-code": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.join.query-string-is-not-a-code": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.join.unknown-code": {
+   "unknown": {
+    "status": 404,
+    "body": {
+     "detail": "加入码不存在"
+    }
+   },
+   "short": {
+    "status": 404,
+    "body": {
+     "detail": "加入码不存在"
+    }
+   },
+   "garbage": {
+    "status": 404,
+    "body": {
+     "detail": "加入码不存在"
+    }
+   }
+  },
+  "net.join.blank-name": {
+   "status": 400,
+   "body": {
+    "detail": "name 不能为空"
+   }
+  },
+  "net.join.missing-name": {
+   "status": 422,
+   "body": {
+    "detail": "name 必须是字符串"
+   }
+  },
+  "net.join.long-name": {
+   "status": 400,
+   "body": {
+    "detail": "name 不能超过 64 个字符"
+   }
+  },
+  "net.join.refused-name-never-reached-node": {
+   "new_calls": 0
+  },
+  "net.join.ok": {
+   "status": 201,
+   "keys": [
+    "credential",
+    "device_id",
+    "expires_at",
+    "network_name",
+    "peers",
+    "ssh_authorized_keys"
+   ],
+   "network_name": "contract-net",
+   "peers": [
+    "tcp://203.0.113.9:11010",
+    "udp://203.0.113.9:11010"
+   ],
+   "ssh_authorized_keys": [],
+   "credential_is_the_minted_secret": true,
+   "device_id_is_32_hex": true,
+   "expires_in_30_days": true,
+   "cache_control": "no-store"
+  },
+  "net.join.second-use-of-single-use-code": {
+   "status": 410,
+   "body": {
+    "detail": "加入码的次数已用尽"
+   }
+  },
+  "net.join.node-calls": {
+   "generate_calls": [
+    "-p 127.0.0.1:15888 credential generate --credential-id <id> --ttl 2592000 --allow-relay"
+   ]
+  },
+  "net.join.secret-never-stored": {
+   "found_in_tables": false
+  },
+  "net.token.list": {
+   "status": 200,
+   "items": [
+    {
+     "id": 1,
+     "token": "<XXXX-XXXX>",
+     "note": "合同 token",
+     "expires_at": "WALL-CLOCK",
+     "max_uses": 1,
+     "used": 1,
+     "uses_left": 0,
+     "status": "exhausted",
+     "created_at": "WALL-CLOCK"
+    }
+   ]
+  },
+  "net.device.list": {
+   "status": 200,
+   "count": 1,
+   "first": {
+    "id": "<per-run>",
+    "device_id": "<per-run>",
+    "name": "我的笔记本",
+    "token_id": "<per-run>",
+    "expires_at": "<per-run>",
+    "status": "active",
+    "created_at": "<per-run>"
+   }
+  },
+  "net.token.revoke": {
+   "status": 200,
+   "body": {
+    "ok": true
+   }
+  },
+  "net.join.revoked": {
+   "status": 410,
+   "body": {
+    "detail": "加入码已被吊销"
+   }
+  },
+  "net.token.revoke.unknown": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.join.expired": {
+   "status": 410,
+   "body": {
+    "detail": "加入码已过期"
+   }
+  },
+  "net.join.race": {
+   "statuses": [
+    201,
+    201,
+    201,
+    410,
+    410,
+    410,
+    410,
+    410,
+    410,
+    410
+   ],
+   "used": 3,
+   "devices": 3
+  },
+  "net.join.node-fail": {
+   "status": 502,
+   "body": {
+    "detail": "组网节点暂时不可用，请稍后重试"
+   }
+  },
+  "net.join.node-junk": {
+   "status": 502,
+   "body": {
+    "detail": "组网节点暂时不可用，请稍后重试"
+   }
+  },
+  "net.join.node-mismatch": {
+   "status": 502,
+   "body": {
+    "detail": "组网节点暂时不可用，请稍后重试"
+   }
+  },
+  "net.join.node-badsecret": {
+   "status": 502,
+   "body": {
+    "detail": "组网节点暂时不可用，请稍后重试"
+   }
+  },
+  "net.join.rolled-back": {
+   "used_unchanged": true,
+   "no_device_added": true
+  },
+  "net.join.after-node-recovers": {
+   "status": 201,
+   "keys_ok": true
+  },
+  "net.device.delete": {
+   "status": 200,
+   "body": {
+    "ok": true
+   },
+   "revoked_its_credential": true,
+   "row_gone": true
+  },
+  "net.device.delete.unknown": {
+   "status": 404,
+   "body": {
+    "detail": "设备不存在"
+   }
+  },
+  "net.device.delete.bad-id": {
+   "status": 422
+  },
+  "net.device.delete.node-down": {
+   "status": 502,
+   "row_kept": true
+  },
+  "net.device.delete.forced": {
+   "status": 200,
+   "row_gone": true
+  },
+  "net.device.delete.lapsed": {
+   "status": 200,
+   "node_not_asked": true
+  },
+  "net.settings.keys.put": {
+   "status": 200,
+   "stored": "# admin\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContract contract-key\n"
+  },
+  "net.settings.keys.refused.option-prefix": {
+   "status": 400,
+   "body": {
+    "detail": "net_authorized_keys 每行必须是空行、# 注释或 ssh 公钥（ssh-ed25519 / ssh-rsa / ecdsa-sha2-* / sk-*）"
+   }
+  },
+  "net.settings.keys.refused.not-a-key": {
+   "status": 400,
+   "body": {
+    "detail": "net_authorized_keys 每行必须是空行、# 注释或 ssh 公钥（ssh-ed25519 / ssh-rsa / ecdsa-sha2-* / sk-*）"
+   }
+  },
+  "net.settings.keys.refused.not-a-string": {
+   "status": 400,
+   "body": {
+    "detail": "net_authorized_keys 应为字符串"
+   }
+  },
+  "net.settings.uses.refused": {
+   "status": 400,
+   "body": {
+    "detail": "net_token_uses 应为 1~1000 的整数"
+   }
+  },
+  "net.settings.defaults.put": {
+   "status": 200,
+   "uses": 2,
+   "hours": 1
+  },
+  "net.token.create.settings-defaults": {
+   "status": 201,
+   "max_uses": 2,
+   "ttl_is_an_hour": true
+  },
+  "net.join.sends-the-keys": {
+   "status": 201,
+   "ssh_authorized_keys": [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContract contract-key"
+   ]
+  },
   "k2.dav-three-methods": {
    "assertions": "PASS"
   },

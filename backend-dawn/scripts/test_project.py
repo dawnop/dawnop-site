@@ -65,6 +65,10 @@ def stage_project(destination: Path, backend: Path = BACKEND) -> None:
         source.write_text(source.read_text().replace("use site_core/", "use "))
     scratch = destination / "fixture-state"
     scratch.mkdir()
+    # A stand-in easytier-cli for util/easytier and svc/net tests.
+    shutil.copy2(
+        backend / "scripts/fake_easytier_cli.sh", scratch / "fake-easytier-cli"
+    )
     support = (backend / "test/support.dawn").read_text()
     support = (
         "const SCRATCH: String = "
@@ -75,6 +79,9 @@ def stage_project(destination: Path, backend: Path = BACKEND) -> None:
         + "\n"
         + "const PYTHON: String = "
         + json.dumps(sys.executable)
+        + "\n"
+        + "const FAKE_CLI: String = "
+        + json.dumps(str(scratch / "fake-easytier-cli"))
         + "\n"
         + support
     )
