@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,25 @@ func TestCheckServer(t *testing.T) {
 		if _, err := CheckServer(bad); err == nil {
 			t.Errorf("%s: expected error", bad)
 		}
+	}
+}
+
+func TestJoinDoesNotFollowRedirects(t *testing.T) {
+	var leaked string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("X-Net-Token")
+		w.WriteHeader(201)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/api/net/join", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	_, err := Join(context.Background(), NewHTTPClient(), srv.URL, "ABCDEFGH", "x")
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("expected a redirect refusal, got %v", err)
+	}
+	if leaked != "" {
+		t.Errorf("join code reached the redirect target: %q", leaked)
 	}
 }
