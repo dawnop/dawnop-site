@@ -627,18 +627,14 @@ jobs:
           - {harness: http-timeout-mutants, shard: 0, shards: 1}
           - {harness: response-stream-boundary-mutants, shard: 0, shards: 1}
           - {harness: updated-at-boundary-mutants, shard: 0, shards: 1}
-          - {harness: webdav-destination-mutants, shard: 0, shards: 3}
-          - {harness: webdav-destination-mutants, shard: 1, shards: 3}
-          - {harness: webdav-destination-mutants, shard: 2, shards: 3}
-          - {harness: fm-ancestor-contract, shard: 0, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 1, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 2, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 3, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 4, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 5, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 6, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 7, shards: 9}
-          - {harness: fm-ancestor-contract, shard: 8, shards: 9}
+          - {harness: webdav-destination-mutants, shard: 0, shards: 2}
+          - {harness: webdav-destination-mutants, shard: 1, shards: 2}
+          - {harness: fm-ancestor-contract, shard: 0, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 1, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 2, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 3, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 4, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 5, shards: 6}
     steps:
       - uses: actions/checkout@v4
 
