@@ -334,7 +334,10 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
             "join_status": slow_status,
             "join_waited_for_the_node": took >= 3.5,
             "writes_during_the_mint": [w[0] for w in writes],
-            "every_write_under_a_second": max(w[1] for w in writes) < 1.0,
+            # The fake node holds the mint for 4 s and the writes start 1 s in, so a
+            # write stuck behind the mint waits about 3 s. 2.5 s leaves room for a
+            # loaded CI runner (1.0 s flaked on a mutants shard).
+            "no_write_waited_for_the_mint": max(w[1] for w in writes) < 2.5,
         },
     )
 
