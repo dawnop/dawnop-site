@@ -22,6 +22,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which job families this run needs; see scripts/ci_changes.py for the rules.
+  # Pull requests run only the families their diff touches. Pushes to main and
+  # manual runs run everything, so the deployable and the mutation matrix are
+  # only ever produced by a workflow that ran in full. A skipped job reports as
+  # skipped, which GitHub counts as passing for branch protection and for the
+  # `?status=success` lookup deploy.sh does.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      dawn: ${{ steps.select.outputs.dawn }}
+      py: ${{ steps.select.outputs.py }}
+      fe: ${{ steps.select.outputs.fe }}
+      client: ${{ steps.select.outputs.client }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # A selector that cannot go red selects everything or nothing for every
+      # input; the self-test also drops each rule in memory and needs a case red.
+      - name: the selector still classifies every path class
+        run: python3 scripts/ci_changes.py --self-test
+      - name: select job families
+        id: select
+        run: >-
+          python3 scripts/ci_changes.py --event "${{ github.event_name }}"
+          --base "${{ github.base_ref }}" | tee -a "$GITHUB_OUTPUT"
+
   # This repo is public, and the convention is that the server's real IP and ssh
   # username live only in a private local note — the tree writes <user>@<server>.
   # That convention was enforced by hand exactly once (a 2026-06-23 scrub commit);
@@ -105,6 +133,8 @@ jobs:
           deploy/*.sh client/scripts/*.sh client/e2e/run.sh scripts/check-client-version.sh
 
   backend:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
     runs-on: ubuntu-latest
     # Build, unit tests, goldens and the deployable. The mutation matrices used
     # to live here too and grew until they did not fit: on 2026-08-14 this job
@@ -285,6 +315,8 @@ jobs:
           retention-days: 30
 
   download-metadata:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -345,6 +377,8 @@ jobs:
   # S4/S5/S6 share toolchains and fixtures. One job adds one runner slot to
   # the existing 24 jobs and keeps setup shared; see docs/ci-native-acceptance-design.md.
   native-acceptance:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -406,6 +440,8 @@ jobs:
   # Package against jammy's glibc and systemd 249. Keep this work off the
   # native acceptance job, whose existing 20 minute budget remains unchanged.
   native-package:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -534,6 +570,8 @@ jobs:
   # fail-fast is off on purpose: one red harness should not cancel the others,
   # or a run tells you about the first failure only and hides the rest.
   mutants:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
     runs-on: ubuntu-latest
     # Projected, not yet measured: the largest shard is 10 fm-ancestor mutants
     # at the 52s each observed on 2026-08-14, plus ~3 minutes of fixed setup and
@@ -621,8 +659,8 @@ jobs:
   # missing mutant are different news and both are worth having.
   mutants-complete:
     runs-on: ubuntu-latest
-    needs: [mutants, native-acceptance, native-package, download-metadata]
-    if: always()
+    needs: [changes, mutants, native-acceptance, native-package, download-metadata]
+    if: always() && needs.changes.outputs.dawn == 'true'
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -676,6 +714,8 @@ jobs:
   # a guess. It also remains the reference implementation the contract_*.py
   # scripts diff the Dawn backend against.
   python-backend:
+    needs: changes
+    if: needs.changes.outputs.py == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -775,6 +815,8 @@ jobs:
         working-directory: backend
 
   frontend:
+    needs: changes
+    if: needs.changes.outputs.fe == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -836,6 +878,8 @@ jobs:
   # ~3 min cold, well under the ~12 min mutants shards, so it adds a queue slot
   # but not to the critical path.
   client:
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
