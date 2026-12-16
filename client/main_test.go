@@ -1,0 +1,29 @@
+package main
+
+import (
+	"io"
+	"testing"
+)
+
+func TestParseJoinOrder(t *testing.T) {
+	for _, args := range [][]string{
+		{"ABCD-EFGH", "--remote", "--socks5", "1081"},
+		{"--remote", "ABCD-EFGH", "--socks5=1081"},
+		{"--remote", "--socks5", "1081", "ABCD-EFGH"},
+	} {
+		code, o, err := parseJoin(args, io.Discard)
+		if err != nil || code != "ABCD-EFGH" || !o.remote || o.socks5 != 1081 {
+			t.Errorf("%v: %q %+v %v", args, code, o, err)
+		}
+	}
+	if _, _, err := parseJoin([]string{"--remote"}, io.Discard); err == nil {
+		t.Error("missing code accepted")
+	}
+	if _, _, err := parseJoin([]string{"A", "B"}, io.Discard); err == nil {
+		t.Error("two codes accepted")
+	}
+	_, o, _ := parseJoin([]string{"X", "--bind-device=false"}, io.Discard)
+	if o.bindDevice {
+		t.Error("--bind-device=false ignored")
+	}
+}
