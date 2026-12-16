@@ -7,6 +7,8 @@
 #
 # and answers in the real CLI's output format (v2.6.4). Every call appends its
 # arguments to "$0.log". The behaviour is the first of:
+#   0. mode "slow": a generate that sleeps 4 s, then behaves as "ok" (a node that
+#      is slow to answer); mode "revokefail": generate works, revoke exits 1.
 #   1. the contents of the file "$0.mode", when it exists (the contract harness
 #      flips this between requests);
 #   2. a prefix of the credential id: fail-*, junk-*, mismatch-*, badsecret-*,
@@ -35,6 +37,8 @@ case "$id" in
   notfound-*) mode=notfound ;;
 esac
 if [ -f "$self.mode" ]; then read -r mode < "$self.mode"; fi
+[ "$mode" = slow ] && { sleep 4; mode=ok; }
+[ "$mode" = revokefail ] && { if [ "$action" = generate ]; then mode=ok; else mode=fail; fi; }
 case "$mode" in
   fail) echo "Error: failed to get manage client" >&2; exit 1 ;;
   junk) echo "hello"; exit 0 ;;

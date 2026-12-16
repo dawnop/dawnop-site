@@ -50,6 +50,11 @@ class NativeServer:
         if not timeout:
             raise AssertionError("timeout is required")
         (private / "timeout").symlink_to(timeout)
+        # ... and the fake's slow mode sleeps.
+        sleep = shutil.which("sleep")
+        if not sleep:
+            raise AssertionError("sleep is required")
+        (private / "sleep").symlink_to(sleep)
         self.env = {**env, "PATH": str(private), "JAVA_HOME": ""}
         self.lock = threading.Lock()
         self.idle = threading.Condition()

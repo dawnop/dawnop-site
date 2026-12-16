@@ -129,24 +129,30 @@ fn issue(c: DbConn, max_uses: Int, expires_at: Int) -> Unit !io = {
   ()
 }
 
-# A node that answers from a table and writes every call to `log`.
-fn with_node[T, !e](log: String, fails: Bool, body: fn() -> T !EasyTier !e) -> T !io = {
+# A node that answers from a table and writes every call to `log`. `mode` is
+# "ok", "fail" (every call refused) or "revoke-fails" (mints, never revokes).
+fn with_node[T, !e](log: String, mode: String, body: fn() -> T !EasyTier !e) -> T !io = {
   with handle EasyTier {
     et_generate(id, ttl_s) => {
       test_support.log_add(log, "gen:${id}:${to_string(ttl_s)}")
-      if fails { Err(upstream("node refused")) } else { Ok(Credential { id = id, secret = "SECRET-${id}" }) }
+      if mode == "fail" { Err(upstream("node refused")) } else { Ok(Credential { id = id, secret = "SECRET-${id}" }) }
     }
     et_revoke(id) => {
       test_support.log_add(log, "rev:${id}")
-      if fails { Err(upstream("node down")) } else { Ok(()) }
+      if mode == "ok" { Ok(()) } else { Err(upstream("node down")) }
     }
   }
   body()
 }
 
-fn join_once(c: DbConn, log: String, fails: Bool, token_id: Int, device_id: String) -> Result[Result[Joined, Refusal], String] !io =
-  io.with_clock_real(() => with_node(log, fails, () =>
-    with_jdbc(c, () => with_immediate_tx(() => join_tx(token_id, "laptop", device_id, 7200)))))
+# The two halves of join_device in order: mint outside any transaction, then
+# the short transaction that charges the use and writes the device.
+fn join_once(c: DbConn, log: String, mode: String, token_id: Int, device_id: String) -> Result[Joined, NetErr] !io =
+  io.with_clock_real(() => with_node(log, mode, () =>
+    match et_generate(device_id, 7200) {
+      Err(m) -> Err(Failed(m))
+      Ok(cred) -> with_jdbc(c, () => complete_join(token_id, "laptop", device_id, 7200, cred))
+    }))
 
 const FAR: Int = 9999999999
 
@@ -154,65 +160,77 @@ test "a join spends one use, writes the device and returns the minted credential
   let c = net_db()
   issue(c, 2, FAR)
   let log = test_support.log_new()
-  match join_once(c, log, false, 1, "dev-a") {
-    Ok(Ok(j)) -> {
+  match join_once(c, log, "ok", 1, "dev-a") {
+    Ok(j) -> {
       assert j.credential.secret == "SECRET-dev-a"
       assert j.device.device_id == "dev-a"
       assert j.device.name == "laptop"
       assert j.device.token_id == 1
     }
-    _ -> { assert false }
+    Err(_e) -> { assert false }
   }
   assert count(c, "select used from net_tokens where id = 1") == 1
   assert count(c, "select count(*) from net_devices") == 1
   assert count(c, "select expires_at - strftime('%s','now') from net_devices") > 7190
+  # a good join never revokes
   assert test_support.log_read(log) == "gen:dev-a:7200;"
 }
 
-test "a refused mint undoes the use and leaves no device behind" {
+test "a refused mint costs nothing: no use spent, no device row, no transaction" {
   let c = net_db()
   issue(c, 1, FAR)
   let log = test_support.log_new()
-  match join_once(c, log, true, 1, "dev-a") {
-    Err(m) -> { assert m == upstream("node refused") }
-    _ -> { assert false }
-  }
+  assert join_once(c, log, "fail", 1, "dev-a") == Err(Failed(upstream("node refused")))
   assert count(c, "select used from net_tokens where id = 1") == 0
   assert count(c, "select count(*) from net_devices") == 0
-  # the use is still there to spend, and the node was asked exactly once
-  assert test_support.log_read(log) == "gen:dev-a:7200;"
-  match join_once(c, log, false, 1, "dev-b") {
-    Ok(Ok(_j)) -> { assert true }
-    _ -> { assert false }
+  # the use is still there to spend
+  match join_once(c, log, "ok", 1, "dev-b") {
+    Ok(_j) -> { assert true }
+    Err(_e) -> { assert false }
   }
   assert count(c, "select used from net_tokens where id = 1") == 1
 }
 
-test "the last use goes to one joiner only" {
+test "the loser of the last use gets 410 and its minted credential is revoked" {
   let c = net_db()
   issue(c, 1, FAR)
   let log = test_support.log_new()
-  match join_once(c, log, false, 1, "dev-a") {
-    Ok(Ok(_j)) -> { assert true }
-    _ -> { assert false }
+  match join_once(c, log, "ok", 1, "dev-a") {
+    Ok(_j) -> { assert true }
+    Err(_e) -> { assert false }
   }
-  assert join_once(c, log, false, 1, "dev-b") == Ok(Err(Gone("加入码的次数已用尽")))
+  # both minted before either transaction ran, as in a real race
+  assert join_once(c, log, "ok", 1, "dev-b") == Err(Refused(Gone("加入码的次数已用尽")))
   assert count(c, "select count(*) from net_devices") == 1
-  # the loser never reached the node
-  assert test_support.log_read(log) == "gen:dev-a:7200;"
+  assert count(c, "select used from net_tokens where id = 1") == 1
+  assert test_support.log_read(log) == "gen:dev-a:7200;gen:dev-b:7200;rev:dev-b;"
 }
 
-test "an expired, revoked or unknown code joins nothing" {
+test "a code revoked, expired or gone between the check and the transaction is compensated" {
   let c = net_db()
   issue(c, 3, 1)
   let log = test_support.log_new()
-  assert join_once(c, log, false, 1, "dev-a") == Ok(Err(Gone("加入码已过期")))
+  assert join_once(c, log, "ok", 1, "dev-a") == Err(Refused(Gone("加入码已过期")))
   let _r = with_jdbc(c, () => exec("update net_tokens set expires_at = 9999999999, revoked = 1", []))
-  assert join_once(c, log, false, 1, "dev-a") == Ok(Err(Gone("加入码已被吊销")))
-  assert join_once(c, log, false, 99, "dev-a") == Ok(Err(NotFound("加入码不存在")))
+  assert join_once(c, log, "ok", 1, "dev-b") == Err(Refused(Gone("加入码已被吊销")))
+  assert join_once(c, log, "ok", 99, "dev-c") == Err(Refused(NotFound("加入码不存在")))
   assert count(c, "select used from net_tokens where id = 1") == 0
   assert count(c, "select count(*) from net_devices") == 0
-  assert test_support.log_read(log) == ""
+  assert test_support.log_read(log) == "gen:dev-a:7200;rev:dev-a;gen:dev-b:7200;rev:dev-b;gen:dev-c:7200;rev:dev-c;"
+}
+
+test "a compensating revoke that fails is logged and the refusal still stands" {
+  let c = net_db()
+  issue(c, 1, FAR)
+  let log = test_support.log_new()
+  match join_once(c, log, "revoke-fails", 1, "dev-a") {
+    Ok(_j) -> { assert true }
+    Err(_e) -> { assert false }
+  }
+  # the node would not revoke dev-b, but the joiner is told what really happened
+  assert join_once(c, log, "revoke-fails", 1, "dev-b") == Err(Refused(Gone("加入码的次数已用尽")))
+  assert count(c, "select count(*) from net_devices") == 1
+  assert test_support.log_read(log) == "gen:dev-a:7200;gen:dev-b:7200;rev:dev-b;"
 }
 
 test "the charge statement alone refuses a code that stopped being usable" {
@@ -248,7 +266,7 @@ fn device(expires_at: Int) -> NetDevice =
 
 test "deleting a live device revokes its credential first" {
   let log = test_support.log_new()
-  with_node(log, false, () => {
+  with_node(log, "ok", () => {
     assert cut_off(device(5000), 100, false) == Ok(())
   })
   assert test_support.log_read(log) == "rev:dev-a;"
@@ -256,7 +274,7 @@ test "deleting a live device revokes its credential first" {
 
 test "a credential that ran out on its own is not revoked" {
   let log = test_support.log_new()
-  with_node(log, false, () => {
+  with_node(log, "ok", () => {
     assert cut_off(device(100), 100, false) == Ok(())
     assert device_lapsed(device(100), 100)
     assert not device_lapsed(device(101), 100)
@@ -266,7 +284,7 @@ test "a credential that ran out on its own is not revoked" {
 
 test "a node that will not revoke stops the delete unless it is forced" {
   let log = test_support.log_new()
-  with_node(log, true, () => {
+  with_node(log, "fail", () => {
     assert cut_off(device(5000), 100, false) == Err(Failed(upstream("node down")))
     assert cut_off(device(5000), 100, true) == Ok(())
   })
