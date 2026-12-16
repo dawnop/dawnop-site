@@ -307,8 +307,19 @@ test "an address is tc plus base64url text of a bounded length" {
   assert address_refusal("tc${join(map(range(0, 1100), _i => "a"), "")}") != None
 }
 
+const HK: String = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGVuY2RhdGFlbmNkYXRhZW5jZGF0YWVuY2RhdGFlbmNk"
+
+test "a host key is an ssh-ed25519 line or nothing" {
+  assert host_key_refusal("") == None
+  assert host_key_refusal(HK) == None
+  assert host_key_refusal("ssh-rsa AAAA") != None
+  assert host_key_refusal("${HK}\n") != None
+  assert host_key_refusal("${HK} x;y") != None
+  assert host_key_refusal("ssh-ed25519 ${join(map(range(0, 300), _i => "a"), "")}") != None
+}
+
 fn remote(last_seen: Int, expires_at: Int) -> NetRemote =
-  NetRemote { id = 1, remote_id = "r1", token_id = 1, name = "pe", address = ADDR, created_at = "2026-12-01 00:00:00",
+  NetRemote { id = 1, remote_id = "r1", token_id = 1, name = "pe", address = ADDR, host_key = "", created_at = "2026-12-01 00:00:00",
     expires_at = expires_at, last_seen = last_seen }
 
 test "a session is active while its heartbeat is recent, stale after, expired past its end" {
@@ -325,7 +336,7 @@ test "a session ends with its code or after twelve hours, whichever is first" {
 }
 
 fn publish(c: DbConn, token_id: Int, remote_id: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !io =
-  with_jdbc(c, () => with_immediate_tx(() => register_tx(token_id, remote_id, "pe", ADDR, now)))
+  with_jdbc(c, () => with_immediate_tx(() => register_tx(token_id, remote_id, "pe", ADDR, HK, now)))
 
 fn is_ok_remote(r: Result[Result[NetRemote, Refusal], String]) -> Bool =
   match r {

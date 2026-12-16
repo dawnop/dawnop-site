@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/dawnop/dawnop-site/client/internal/joinapi"
 	"github.com/dawnop/dawnop-site/client/internal/sshd"
@@ -170,6 +171,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 
 	var (
 		lines   []string
+		cfg     *joinapi.RemoteConfig
 		api     *joinapi.Remote
 		code    string
 		derpSet = t.derp.HostPort != ""
@@ -184,8 +186,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 			}
 		}
 		api = &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
-		cfg, err := api.Config(ctx)
-		if err != nil {
+		if cfg, err = api.Config(ctx); err != nil {
 			return hint(err)
 		}
 		lines = cfg.SSHAuthorizedKeys
@@ -217,6 +218,13 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	ssh.Attach(r.Listener)
 	defer func() { ssh.Close(); _ = r.Close() }()
 
+	if byCode {
+		// What is about to be published must name the relay the site hands out,
+		// or nobody (connect checks the same) would dial it.
+		if err := tcnet.CheckAddrRelay(r.Addr, t.derp); err != nil {
+			return fmt.Errorf("own address: %w", err)
+		}
+	}
 	if !byCode {
 		fmt.Fprintf(stdout, "address    : %s\n", r.Addr)
 	}
@@ -234,7 +242,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	var reg *joinapi.Registered
 	if byCode {
 		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		reg, err = api.Register(rctx, *name, string(r.Addr))
+		reg, err = api.Register(rctx, *name, string(r.Addr), ssh.HostKey)
 		cancel()
 		if err != nil {
 			return hint(err)
@@ -245,6 +253,16 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 			defer cancel()
 			_ = api.Close(cctx, reg.RemoteID)
 		}()
+		// The keys in the register answer are the ones in force at the moment of
+		// publishing, so they win over the ones read at the start: an
+		// administrator who changed them in between is honoured from the first
+		// login on.
+		regKeys, err := sshd.ParseAuthorizedKeys(reg.SSHAuthorizedKeys)
+		if err != nil || len(regKeys) == 0 {
+			return fmt.Errorf("the server's ssh keys at publish time are unusable: %v", err)
+		}
+		ssh.SetKeys(regKeys)
+		keys = regKeys
 		fmt.Fprintf(stdout, "published  : as %q under code %s\n", *name, displayCode(code))
 		fmt.Fprintf(stdout, "\non the other machine:\n  dawnnet connect %s\n", displayCode(code))
 	} else {
@@ -339,8 +357,12 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 	defer stop()
 
 	// An 8-character code is looked up; anything longer is the address itself.
+	var (
+		api     *joinapi.Remote
+		hostKey string
+	)
 	if code, err := token.Normalize(addr); err == nil {
-		api := &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
+		api = &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		items, err := api.Lookup(lctx)
 		cancel()
@@ -353,11 +375,29 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "remote     : %s\n", s.Name)
 		addr = s.Address
+		hostKey = s.HostKey
 	} else if *name != "" {
 		return errors.New("--name only applies when connecting by code")
 	}
 	if _, err := tailcat.ParseAddr(tailcat.Addr(addr)); err != nil {
 		return fmt.Errorf("bad address: %w", err)
+	}
+	if api != nil {
+		// A published address carries its own relay details and anyone with
+		// the code can publish one: only dial it if it names this site's relay.
+		d := t.derp
+		if d.HostPort == "" {
+			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			cfg, err := api.Config(cctx)
+			cancel()
+			if err != nil {
+				return hint(err)
+			}
+			d = tcnet.DERP{HostPort: cfg.Relay.HostPort(), CertPin: cfg.Relay.CertPin, STUNPort: cfg.Relay.STUNPort}
+		}
+		if err := tcnet.CheckAddrRelay(tailcat.Addr(addr), d); err != nil {
+			return fmt.Errorf("refusing the published address: %w", err)
+		}
 	}
 
 	// Bind first, so a busy port fails at once. Connections that arrive while
@@ -387,8 +427,24 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 	lp := ln.Addr().(*net.TCPAddr)
 	fmt.Fprintf(stdout, "node key   : %s (for the remote's --allow)\n", c.PublicKey())
 	fmt.Fprintf(stdout, "forwarding : %s -> remote ssh\n", ln.Addr())
-	fmt.Fprintf(stdout, "\n  ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@%s <cmd>\n", lp.Port, u, lp.IP)
-	fmt.Fprintf(stdout, "  sftp -P %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@%s\n", lp.Port, u, lp.IP)
+	hostOpts := "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+	if hostKey != "" {
+		// The remote published its ssh host key under the code: pin it, so ssh
+		// refuses a different server behind the forwarded port.
+		kh, err := writeKnownHosts(lp, hostKey)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(kh)
+		hostOpts = fmt.Sprintf("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q", kh)
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(hostKey)); err == nil {
+			fmt.Fprintf(stdout, "host key   : %s (published by the remote, pinned below)\n", ssh.FingerprintSHA256(pk))
+		}
+	} else if api != nil {
+		fmt.Fprintf(stderr, "warning: the remote published no ssh host key; the commands below do not check it\n")
+	}
+	fmt.Fprintf(stdout, "\n  ssh -p %d %s %s@%s <cmd>\n", lp.Port, hostOpts, u, lp.IP)
+	fmt.Fprintf(stdout, "  sftp -P %d %s %s@%s\n", lp.Port, hostOpts, u, lp.IP)
 	fmt.Fprintf(stdout, "\nready. Press Ctrl-C to stop.\n")
 	go tcnet.Watch(ctx, statusEvery, statusRefresh,
 		func(pctx context.Context) ([]tcnet.Path, error) {
@@ -410,4 +466,19 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// writeKnownHosts makes a one-entry known_hosts file for the forwarded port.
+// The caller removes it.
+func writeKnownHosts(lp *net.TCPAddr, hostKey string) (string, error) {
+	f, err := os.CreateTemp("", "dawnnet-known-hosts-*")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintf(f, "[%s]:%d %s\n", lp.IP, lp.Port, hostKey); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }

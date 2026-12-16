@@ -33,7 +33,7 @@ pub type NetDevice = {
 
 const DDL_TOKENS: String = "create table if not exists net_tokens (id integer primary key, token text not null, token_hash text not null unique, note text not null default '', created_at text not null, expires_at integer not null, max_uses integer not null, used integer not null default 0, revoked integer not null default 0)"
 
-const DDL_REMOTES: String = "create table if not exists net_remotes (id integer primary key, remote_id text not null unique, token_id integer not null, name text not null, address text not null, created_at text not null, expires_at integer not null, last_seen integer not null)"
+const DDL_REMOTES: String = "create table if not exists net_remotes (id integer primary key, remote_id text not null unique, token_id integer not null, name text not null, address text not null, host_key text not null default '', created_at text not null, expires_at integer not null, last_seen integer not null)"
 
 const DDL_DEVICES: String = "create table if not exists net_devices (id integer primary key, device_id text not null unique, token_id integer not null, name text not null, created_at text not null, expires_at integer not null)"
 
@@ -153,13 +153,15 @@ pub fn delete_device(id: Int) -> Result[Bool, String] !Db !io = {
 
 ## One published remote session. `address` is the Tailcat address the remote
 ## side printed; it only reaches the remote's ssh handshake, the ssh keys are
-## the real gate. `last_seen` is the last heartbeat (epoch seconds).
+## the real gate. `host_key` is the ssh host key the remote says it serves
+## (empty when it did not say), for the operator to pin. `last_seen` is the last heartbeat (epoch seconds).
 pub type NetRemote = {
   id: Int,
   remote_id: String,
   token_id: Int,
   name: String,
   address: String,
+  host_key: String,
   created_at: String,
   expires_at: Int,
   last_seen: Int,
@@ -168,9 +170,9 @@ pub type NetRemote = {
 ## A remote joined with the code it was published under, for the admin list.
 pub type NetRemoteRow = { remote: NetRemote, token: String }
 
-const REMOTE_COLS: String = "id, remote_id, token_id, name, address, created_at, expires_at, last_seen"
+const REMOTE_COLS: String = "id, remote_id, token_id, name, address, host_key, created_at, expires_at, last_seen"
 
-fn remote_cols() -> List[Col] = [ColInt, ColStr, ColInt, ColStr, ColStr, ColStr, ColInt, ColInt]
+fn remote_cols() -> List[Col] = [ColInt, ColStr, ColInt, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt]
 
 fn remote_of(r: List[Cell]) -> NetRemote =
   NetRemote {
@@ -179,15 +181,16 @@ fn remote_of(r: List[Cell]) -> NetRemote =
     token_id = int_at(r, 2),
     name = str_at(r, 3),
     address = str_at(r, 4),
-    created_at = str_at(r, 5),
-    expires_at = int_at(r, 6),
-    last_seen = int_at(r, 7),
+    host_key = str_at(r, 5),
+    created_at = str_at(r, 6),
+    expires_at = int_at(r, 7),
+    last_seen = int_at(r, 8),
   }
 
-pub fn insert_remote(remote_id: String, token_id: Int, name: String, address: String, now: Int, expires_at: Int) -> Result[NetRemote, String] !Db !io = {
+pub fn insert_remote(remote_id: String, token_id: Int, name: String, address: String, host_key: String, now: Int, expires_at: Int) -> Result[NetRemote, String] !Db !io = {
   let _t = require_tx("net remote insert")?
-  let _i = exec("insert into net_remotes (remote_id, token_id, name, address, created_at, expires_at, last_seen) values (?, ?, ?, ?, datetime('now'), ?, ?)",
-    [PStr(remote_id), PInt(token_id), PStr(name), PStr(address), PInt(expires_at), PInt(now)])?
+  let _i = exec("insert into net_remotes (remote_id, token_id, name, address, host_key, created_at, expires_at, last_seen) values (?, ?, ?, ?, ?, datetime('now'), ?, ?)",
+    [PStr(remote_id), PInt(token_id), PStr(name), PStr(address), PStr(host_key), PInt(expires_at), PInt(now)])?
   let rows = query("select ${REMOTE_COLS} from net_remotes where remote_id = ?", [PStr(remote_id)], remote_cols())?
   match first_map(rows, r => remote_of(r)) {
     Some(d) -> Ok(d)
@@ -223,9 +226,9 @@ pub fn live_remotes(token_id: Int, now: Int, alive_since: Int) -> Result[List[Ne
 
 ## Every session with its code, newest first.
 pub fn list_remotes() -> Result[List[NetRemoteRow], String] !Db !io = {
-  let rows = query("select r.id, r.remote_id, r.token_id, r.name, r.address, r.created_at, r.expires_at, r.last_seen, coalesce(t.token, '') from net_remotes r left join net_tokens t on t.id = r.token_id order by r.id desc",
+  let rows = query("select r.id, r.remote_id, r.token_id, r.name, r.address, r.host_key, r.created_at, r.expires_at, r.last_seen, coalesce(t.token, '') from net_remotes r left join net_tokens t on t.id = r.token_id order by r.id desc",
     [], remote_cols() ++ [ColStr])?
-  Ok(map(rows, r => NetRemoteRow { remote = remote_of(r), token = str_at(r, 8) }))
+  Ok(map(rows, r => NetRemoteRow { remote = remote_of(r), token = str_at(r, 9) }))
 }
 
 ## Force a session closed by its row id. False when no such session exists.

@@ -426,6 +426,28 @@ pub fn address_refusal(a: String) -> Option[String] =
     None
   }
 
+# A character of an ssh-ed25519 line: base64, the space and the dash of the type.
+fn host_key_char(n: Int) -> Bool =
+  (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 43 || n == 47 || n == 61 || n == 45 || n == 32
+
+pub const HOST_KEY_PREFIX: String = "ssh-ed25519 "
+pub const MAX_HOST_KEY_CHARS: Int = 200
+
+## Why a published host key cannot be one, or None. Empty is allowed (a remote
+## that has none to offer); otherwise an `ssh-ed25519 <base64>` line, the only
+## kind dawnnet's ssh server makes. Bounded, not parsed: the operator's client
+## parses it and ssh itself refuses a key that does not fit.
+pub fn host_key_refusal(h: String) -> Option[String] =
+  if h == "" {
+    None
+  } else if len(h) > MAX_HOST_KEY_CHARS || not str.starts_with(h, HOST_KEY_PREFIX) {
+    Some("host_key 必须是 ssh-ed25519 公钥行")
+  } else if not list.all(code_points(h), c => host_key_char(char.code(c))) {
+    Some("host_key 含有不允许的字符")
+  } else {
+    None
+  }
+
 ## The seconds after the last heartbeat that a session still counts as alive.
 pub fn alive_window_s() -> Int = ALIVE_BEATS * HEARTBEAT_S
 
@@ -464,7 +486,7 @@ pub fn remote_keys(a: Auth, raw_token: String) -> Result[List[String], NetErr] !
 ## use. Answers the session and the ssh keys the remote must trust. Nothing
 ## external runs here, so one short immediate transaction re-judges the code,
 ## charges the use and writes the row.
-pub fn register_remote(a: Auth, raw_token: String, raw_name: String, raw_address: String) -> Result[(NetRemote, List[String]), NetErr] !Random !io.Clock !io = {
+pub fn register_remote(a: Auth, raw_token: String, raw_name: String, raw_address: String, raw_host_key: String) -> Result[(NetRemote, List[String]), NetErr] !Random !io.Clock !io = {
   let t = with_db(a.db, () => known_token(raw_token))?
   let name = match device_name(raw_name) {
     Ok(n) -> n
@@ -474,14 +496,18 @@ pub fn register_remote(a: Auth, raw_token: String, raw_name: String, raw_address
     Some(m) -> return Err(Refused(Invalid(m)))
     None -> ()
   }
+  match host_key_refusal(raw_host_key) {
+    Some(m) -> return Err(Refused(Invalid(m)))
+    None -> ()
+  }
   let keys = remote_keys(a, raw_token)?
   let remote_id = uuid_hex()
   let now = now_s()
-  let r = settle(with_db(a.db, () => with_immediate_tx(() => register_tx(t.id, remote_id, name, raw_address, now))))?
+  let r = settle(with_db(a.db, () => with_immediate_tx(() => register_tx(t.id, remote_id, name, raw_address, raw_host_key, now))))?
   Ok((r, keys))
 }
 
-fn register_tx(token_id: Int, remote_id: String, name: String, address: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !Db !io = {
+fn register_tx(token_id: Int, remote_id: String, name: String, address: String, host_key: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !Db !io = {
   match token_by_id(token_id)? {
     None -> Ok(Err(NotFound("加入码不存在")))
     Some(t) ->
@@ -492,7 +518,7 @@ fn register_tx(token_id: Int, remote_id: String, name: String, address: String, 
             Ok(Err(Gone("加入码的次数已用尽")))
           } else {
             let _p = purge_remotes(now - PURGE_AFTER_S)?
-            Ok(Ok(insert_remote(remote_id, token_id, name, address, now, remote_expiry(t.expires_at, now))?))
+            Ok(Ok(insert_remote(remote_id, token_id, name, address, host_key, now, remote_expiry(t.expires_at, now))?))
           }
         }
       }

@@ -127,9 +127,14 @@ dawnnet connect tc...  --listen 127.0.0.1:2222
   `remote` process. The address is not the login: ssh still needs an authorized
   key, so a leaked address exposes only the SSH handshake. There is no
   per-device revocation; stop the process.
-- `remote` prints its address only after the server has picked its home relay:
-  the relay drops packets for a key that is not connected yet, so an earlier
-  address could be dialled into the void.
+- `remote` publishes only after the relay has proved usable: it waits for the
+  server to pick its home relay (the relay drops packets for a key that is not
+  connected yet), then pings itself through the relay with a throwaway client.
+  That ping needs the TLS handshake (the certificate pin included) and the
+  relay's forwarding to work on both ends, which choosing a home relay does
+  not (it is decided by STUN beforehand). A wrong pin or an unreachable relay
+  port ends `remote` with "check --derp-cert-pin and that the relay port is
+  reachable" before anything is registered, so no use of the code is spent.
 - Test: `go test ./internal/tcnet/ ./internal/joinapi/` (in-process relay, fake
   server), `client/e2e/tailcat.sh` (real derper on 127.0.0.1, ssh exec, 10 MiB
   sftp, stranger key, address dies) and `client/e2e/remote-r1.sh` (the real
@@ -146,6 +151,34 @@ dawnnet connect tc...  --listen 127.0.0.1:2222
 - Shutdown (Ctrl-C or SIGTERM) is bounded to about 3 seconds even with live ssh
   sessions; commands run by `remote` are killed as a process group on unix.
 - Not done yet: real WinPE test, relay admission control.
+
+### Trust model in code mode
+
+- **Who is who.** The administrator's ssh keys (setting `net_authorized_keys`)
+  decide who may log in. The holder of a join code is the controlled machine's
+  user and chooses what to publish under it, so everything a session carries
+  (name, address, host key) is the holder's claim, not the server's.
+- **ssh keys.** `remote` reads the keys from `config`, but the keys in the
+  `register` answer are the ones in force at the moment of publishing and win:
+  the ssh server is switched to them as soon as `register` returns.
+- **Relay.** An address embeds its own relay details. `remote` checks its own
+  address against the site's relay before publishing, and `connect` refuses any
+  looked-up address whose relay (host, port, certificate pin) is not the one
+  `config` names, or that asks to skip certificate checks, so a code holder
+  cannot point the operator's machine at a relay of their choosing. The backend
+  does not check this: the address is an opaque CBOR blob and parsing it is the
+  client library's job.
+- **Host key.** `remote` generates a new ssh host key on every start and
+  publishes it (`host_key`, an `ssh-ed25519` line) with the address. `lookup`
+  returns it, `connect` prints its fingerprint and writes a temporary
+  known_hosts file for the forwarded port, and the ssh and sftp commands it
+  prints use `StrictHostKeyChecking=yes` with that file. This stops anything
+  other than the process that registered from answering on the forwarded port
+  (the address's pre-shared key and relay already authenticate the path; this
+  ties the ssh layer to the same process). It does not protect against the code
+  holder themselves, who is the controlled machine and decides what it serves:
+  treat files copied from a remote like any file from that machine. Without a
+  published host key `connect` warns and prints the old unchecked commands.
 
 ## Build
 

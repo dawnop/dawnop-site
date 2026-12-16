@@ -47,6 +47,7 @@ type Registered struct {
 type Session struct {
 	Name     string `json:"name"`
 	Address  string `json:"address"`
+	HostKey  string `json:"host_key"`
 	LastSeen int64  `json:"last_seen"`
 }
 
@@ -113,10 +114,12 @@ func (r *Remote) Config(ctx context.Context) (*RemoteConfig, error) {
 	return &out, nil
 }
 
-// Register publishes the address. This spends one use of the code.
-func (r *Remote) Register(ctx context.Context, name, address string) (*Registered, error) {
+// Register publishes the address together with the ssh host key the remote
+// serves (an authorized_keys style line), so the operator can pin it. This
+// spends one use of the code.
+func (r *Remote) Register(ctx context.Context, name, address, hostKey string) (*Registered, error) {
 	var out Registered
-	err := r.call(ctx, http.MethodPost, "/api/net/remote/register", map[string]string{"name": name, "address": address}, &out)
+	err := r.call(ctx, http.MethodPost, "/api/net/remote/register", map[string]string{"name": name, "address": address, "host_key": hostKey}, &out)
 	if err != nil {
 		return nil, err
 	}

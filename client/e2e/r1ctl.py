@@ -79,6 +79,14 @@ def admin(base, action, args):
         uses = int(args[0]) if args else 1
         out = call(base, token, "POST", "/api/net/tokens", {"max_uses": uses})
         print(out["token"])
+    elif action == "used":
+        want = args[0].replace("-", "").upper()
+        for t in call(base, token, "GET", "/api/net/tokens")["items"]:
+            if t["token"].replace("-", "").upper() == want:
+                print(t["used"])
+                break
+        else:
+            sys.exit("no such code in the admin list")
     elif action == "remotes":
         print(json.dumps(call(base, token, "GET", "/api/net/remotes")))
     elif action == "close":

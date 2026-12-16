@@ -13,7 +13,10 @@
 #   heartbeats keep last_seen moving,
 #   connect --name picks among several, an unknown name is refused,
 #   a force close from the admin makes remote exit by itself,
-#   a clean exit (SIGTERM) removes the session at once.
+#   a clean exit (SIGTERM) removes the session at once,
+#   a relay with a wrong pin or a closed port makes remote refuse before it
+#   registers (the code keeps all its uses),
+#   connect pins the ssh host key the remote published.
 #
 # usage: client/e2e/remote-r1.sh [path-to-dawnnet]
 # env:   JAR  the backend jar (default backend-dawn/backend-dawn.jar, lib/ beside it)
@@ -143,6 +146,37 @@ out="$(timeout 30 ssh -p "$lport" "${sshopts[@]}" -i "$work/agent" -o "User=$who
 if [ "$out" != r1-ok ]; then
   echo "--- connect.err"; cat "$work/connect.err"; echo "--- remote.err"; cat "$work/remote.err"
   fail "unexpected exec output: $out"
+fi
+
+step "a relay that cannot be trusted: remote refuses, publishes nothing, spends nothing"
+badcode="$(admin issue 2)"
+badpin="sha256-raw:$(printf '0%.0s' $(seq 1 64))"
+if timeout 90 "$bin" remote "$badcode" "${srv[@]}" --name bad-pin --derp "127.0.0.1:$dport" \
+  --derp-stun-port "$sport" --derp-cert-pin "$badpin" >"$work/badpin.out" 2>"$work/badpin.err"; then
+  fail "remote with a wrong relay pin succeeded"
+fi
+grep -q 'check --derp-cert-pin' "$work/badpin.err" || { cat "$work/badpin.err" >&2; fail "wrong pin was not explained"; }
+if grep -q '^published' "$work/badpin.out"; then fail "remote published through an untrusted relay"; fi
+[ "$(admin used "$badcode")" = 0 ] || fail "the wrong-pin attempt spent a use of the code"
+deadport="$(free_port)"
+if timeout 90 "$bin" remote "$badcode" "${srv[@]}" --name dead-port --derp "127.0.0.1:$deadport" \
+  --derp-stun-port "$sport" --derp-cert-pin "$pin" >"$work/deadport.out" 2>"$work/deadport.err"; then
+  fail "remote with a closed relay port succeeded"
+fi
+grep -q 'relay' "$work/deadport.err" || { cat "$work/deadport.err" >&2; fail "closed relay port was not explained"; }
+[ "$(admin used "$badcode")" = 0 ] || fail "the closed-port attempt spent a use of the code"
+[ "$(field 'len([x for x in d if x["name"] in ("bad-pin","dead-port")])')" = 0 ] || fail "a failed remote left a session"
+
+step "the ssh host key is pinned by connect"
+kh="$(grep -o 'UserKnownHostsFile="[^"]*"' "$work/connect.out" | head -1 | sed 's/^UserKnownHostsFile="//; s/"$//')"
+[ -n "$kh" ] && [ -f "$kh" ] || { cat "$work/connect.out" >&2; fail "connect printed no known_hosts file"; }
+grep -q '^host key   : SHA256:' "$work/connect.out" || fail "connect did not show the published host key fingerprint"
+pinopts=(-o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR)
+[ "$(timeout 30 ssh -p "$lport" "${pinopts[@]}" -o "UserKnownHostsFile=$kh" -i "$work/agent" -o "User=$who" 127.0.0.1 'echo pinned-ok' || true)" = pinned-ok ] || fail "ssh with the pinned host key failed"
+# a different key for the same endpoint must be refused
+sed 's/ssh-ed25519 .*/ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/' "$kh" >"$work/kh-other"
+if timeout 30 ssh -p "$lport" "${pinopts[@]}" -o "UserKnownHostsFile=$work/kh-other" -i "$work/agent" -o "User=$who" 127.0.0.1 'echo no' >/dev/null 2>&1; then
+  fail "ssh accepted a host key that is not the published one"
 fi
 
 step "sftp 10 MiB up and down, sha256 compared"

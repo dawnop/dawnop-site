@@ -56,11 +56,15 @@ func shorten(s string) string {
 
 // Server is the SSH endpoint.
 type Server struct {
-	cfg  *ssh.ServerConfig
-	keys map[string]struct{} // marshaled public keys that may log in
-	ln   net.Listener
+	cfg    *ssh.ServerConfig
+	keysMu sync.RWMutex
+	keys   map[string]struct{} // marshaled public keys that may log in
+	ln     net.Listener
 	// Fingerprint is the SHA256 fingerprint of this run's host key.
 	Fingerprint string
+	// HostKey is this run's host public key as an authorized_keys style line
+	// ("ssh-ed25519 AAAA..."), which is also what a known_hosts entry needs.
+	HostKey string
 	// Logf receives one line per login and per refused request.
 	Logf func(format string, args ...any)
 
@@ -87,16 +91,18 @@ func New(keys []ssh.PublicKey) (*Server, error) {
 	s := &Server{
 		keys:        map[string]struct{}{},
 		Fingerprint: ssh.FingerprintSHA256(signer.PublicKey()),
+		HostKey:     strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))),
 		Logf:        log.Printf,
 		conns:       map[net.Conn]struct{}{},
 	}
-	for _, k := range keys {
-		s.keys[string(k.Marshal())] = struct{}{}
-	}
+	s.SetKeys(keys)
 	s.cfg = &ssh.ServerConfig{
 		MaxAuthTries: 3,
 		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if _, ok := s.keys[string(key.Marshal())]; ok {
+			s.keysMu.RLock()
+			_, ok := s.keys[string(key.Marshal())]
+			s.keysMu.RUnlock()
+			if ok {
 				return &ssh.Permissions{}, nil
 			}
 			return nil, errors.New("unauthorized key")
@@ -104,6 +110,18 @@ func New(keys []ssh.PublicKey) (*Server, error) {
 	}
 	s.cfg.AddHostKey(signer)
 	return s, nil
+}
+
+// SetKeys replaces the set of keys that may log in. Later logins use the new
+// set; sessions already open are not touched.
+func (s *Server) SetKeys(keys []ssh.PublicKey) {
+	m := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		m[string(k.Marshal())] = struct{}{}
+	}
+	s.keysMu.Lock()
+	s.keys = m
+	s.keysMu.Unlock()
 }
 
 // Listen binds addr (use 127.0.0.1:0 for a free port) and returns the port.

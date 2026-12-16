@@ -109,9 +109,14 @@ fn serving(et: EtConfig, req: Request, body: fn(Request) -> Result[Response, Htt
 fn serving_codes(et: EtConfig, tc: TcConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
   serving_if(configured(et) || remote_configured(tc), "组网功能未配置", et, req, body)
 
-# The remote-session routes need only the relay's settings, not EasyTier.
+# The remote-session routes need only the relay's settings, not EasyTier. Their
+# refusals are `no-store` like their answers: a cached 404 for a code would
+# outlive the session that makes it right.
 fn serving_remote(et: EtConfig, tc: TcConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
-  serving_if(remote_configured(tc), "远程控制功能未配置", et, req, body)
+  match serving_if(remote_configured(tc), "远程控制功能未配置", et, req, body) {
+    Ok(r) -> Ok(r)
+    Err(e) -> Err(HttpError { status = e.status, message = e.message, code = e.code, headers = e.headers ++ [("Cache-Control", "no-store")] })
+  }
 
 fn serving_if(ok: Bool, off: String, et: EtConfig, req: Request, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !EasyTier !io) -> Result[Response, HttpError] !io =
   if not ok {
@@ -330,7 +335,8 @@ pub fn remote_register_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
     let m = body_map(r)?
     let name = req_str(m, "name")?
     let address = req_str(m, "address")?
-    let (rem, keys) = lift_public(register_remote(a, token, name, address))?
+    let host_key = opt_str_or(m, "host_key", "")?
+    let (rem, keys) = lift_public(register_remote(a, token, name, address, host_key))?
     Ok(with_header(json_response(201, obj([
       ("remote_id", jstr(rem.remote_id)),
       ("ssh_authorized_keys", JArr(map(keys, k => jstr(k)))),
@@ -371,6 +377,7 @@ pub fn remote_lookup_ep(a: Auth, et: EtConfig, tc: TcConfig) -> Handler =
     Ok(with_header(json_ok(obj([("items", JArr(map(rows, x => obj([
       ("name", jstr(x.name)),
       ("address", jstr(x.address)),
+      ("host_key", jstr(x.host_key)),
       ("last_seen", jint(x.last_seen)),
     ]))))])), "Cache-Control", "no-store"))
   })
