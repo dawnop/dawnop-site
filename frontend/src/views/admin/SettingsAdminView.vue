@@ -103,6 +103,14 @@ const sections = [
         factor: 1048576,
         unit: 'MiB',
       },
+      {
+        key: 'allow_permanent',
+        label: '允许永久保存',
+        switch: true,
+        min: 0,
+        max: 1,
+        tip: '开启后提交者可选「永久」；关闭时只有 1 小时、1 天、7 天、30 天。',
+      },
       { key: 'stored_count', label: '存量条数', min: 1, max: 100000, unit: '条' },
       {
         key: 'stored_bytes',
