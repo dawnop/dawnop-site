@@ -227,52 +227,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Keep S10 on this shorter job so the existing native component job
-      # retains its measured 20 minute budget and the runner count stays fixed.
-      - name: native single exchange wire resources and negative controls
-        run: backend-dawn/scripts/native-entry/run.sh --work "${RUNNER_TEMP}/native-entry"
-
-      - name: extract a private stock nginx binary
-        run: |
-          sudo apt-get update
-          mkdir -p "${RUNNER_TEMP}/nginx-download"
-          cd "${RUNNER_TEMP}/nginx-download"
-          apt-get download nginx
-          dpkg-deb -x nginx_*.deb extracted
-          echo "${RUNNER_TEMP}/nginx-download/extracted/usr/sbin" >> "$GITHUB_PATH"
-
-      - name: isolated download protocol performance and negative controls
-        run: backend-dawn/scripts/download-transport/run.sh --full --work "${RUNNER_TEMP}/download-transport"
-
-      - name: build pinned second stock nginx in a private prefix
-        run: |
-          mkdir -p "${RUNNER_TEMP}/nginx-download-new"
-          cd "${RUNNER_TEMP}/nginx-download-new"
-          curl --fail --location --silent --show-error \
-            https://nginx.org/download/nginx-1.31.3.tar.gz -o nginx.tar.gz
-          echo 'a7657c50811c2d92d9895395e8b873ef60398142c4db21eb647811c38f6dd525  nginx.tar.gz' | sha256sum --check --status
-          tar -xzf nginx.tar.gz
-          cd nginx-1.31.3
-          ./configure --prefix="${RUNNER_TEMP}/nginx-download-new/private" --with-http_ssl_module
-          make -j2
-
-      - name: replicate download protocol and negative controls on nginx 1.31.3
-        run: >-
-          backend-dawn/scripts/download-transport/run.sh
-          --nginx "${RUNNER_TEMP}/nginx-download-new/nginx-1.31.3/objs/nginx"
-          --work "${RUNNER_TEMP}/download-transport-new"
-
-      - name: retain sanitized download evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: download-transport-evidence
-          path: |
-            ${{ runner.temp }}/download-transport/summary.json
-            ${{ runner.temp }}/download-transport-new/summary.json
-          if-no-files-found: error
-          retention-days: 7
-
       - name: administrator settings and atomic updates
         run: python3 backend-dawn/scripts/check-settings.py
 
@@ -374,34 +328,112 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # S4/S5/S6 share toolchains and fixtures. One job adds one runner slot to
-  # the existing 24 jobs and keeps setup shared; see docs/ci-native-acceptance-design.md.
-  native-acceptance:
+  # These two were steps of `backend` and made it a 17.8 minute job (6.3 for the
+  # native single exchange, 8.2 for the nginx download protocol runs) on a run
+  # whose other jobs finished in 6. Neither needs what `backend` produces: the
+  # entry builds its own native binary, and the transport harness builds the
+  # JVM jar itself the way download-metadata does, so they start at once rather
+  # than queueing behind the backend job.
+  native-entry:
     needs: changes
     if: needs.changes.outputs.dawn == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - uses: graalvm/setup-graalvm@v1
+      - uses: ./.github/actions/dawn-native-env
         with:
-          java-version: '21'
-          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: native single exchange wire resources and negative controls
+        run: backend-dawn/scripts/native-entry/run.sh --work "${RUNNER_TEMP}/native-entry"
+
+  # One leg per nginx: the distribution's stock binary, and the pinned 1.31.3
+  # built from source (about 22 s of compile) that replicates every protocol
+  # claim. They are independent runs with their own work directories.
+  download-transport:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        nginx: [stock, pinned]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/dawn-native-env
+        with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: cache the pinned dawn toolchains
-        uses: actions/cache@v4
-        with:
-          path: .dawn
-          key: dawn-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.dawn-version', '.dawn-version.sha256', 'scripts/fetch-dawn*.sh') }}
+      - name: extract a private stock nginx binary
+        run: |
+          sudo apt-get update
+          mkdir -p "${RUNNER_TEMP}/nginx-download"
+          cd "${RUNNER_TEMP}/nginx-download"
+          apt-get download nginx
+          dpkg-deb -x nginx_*.deb extracted
+          echo "${RUNNER_TEMP}/nginx-download/extracted/usr/sbin" >> "$GITHUB_PATH"
 
-      - name: cache java-deps
-        uses: actions/cache@v4
+      # The harness drives the real JVM jar; no tests, they run in `backend`.
+      - name: build the JVM application
+        run: >-
+          "$(scripts/fetch-dawn.sh)" build backend-dawn/app/jvm
+          -o backend-dawn/backend-dawn.jar
+
+      - name: isolated download protocol performance and negative controls
+        if: matrix.nginx == 'stock'
+        run: backend-dawn/scripts/download-transport/run.sh --full --work "${RUNNER_TEMP}/download-transport"
+
+      - name: build pinned second stock nginx in a private prefix
+        if: matrix.nginx == 'pinned'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/nginx-download-new"
+          cd "${RUNNER_TEMP}/nginx-download-new"
+          curl --fail --location --silent --show-error \
+            https://nginx.org/download/nginx-1.31.3.tar.gz -o nginx.tar.gz
+          echo 'a7657c50811c2d92d9895395e8b873ef60398142c4db21eb647811c38f6dd525  nginx.tar.gz' | sha256sum --check --status
+          tar -xzf nginx.tar.gz
+          cd nginx-1.31.3
+          ./configure --prefix="${RUNNER_TEMP}/nginx-download-new/private" --with-http_ssl_module
+          make -j2
+
+      - name: replicate download protocol and negative controls on nginx 1.31.3
+        if: matrix.nginx == 'pinned'
+        run: >-
+          backend-dawn/scripts/download-transport/run.sh
+          --nginx "${RUNNER_TEMP}/nginx-download-new/nginx-1.31.3/objs/nginx"
+          --work "${RUNNER_TEMP}/download-transport-new"
+
+      - name: retain sanitized download evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
         with:
-          path: ~/.cache/coursier
-          key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
-          restore-keys: coursier-
+          name: download-transport-evidence-${{ matrix.nginx }}
+          path: |
+            ${{ runner.temp }}/download-transport/summary.json
+            ${{ runner.temp }}/download-transport-new/summary.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # S4/S5/S6 share toolchains and fixtures; see docs/ci-native-acceptance-design.md.
+  # The six harnesses were one 17.5 minute job. They are independent runs with
+  # their own work directories, so they are three legs of about 6 minutes, split
+  # by measured step time (245+94, 290+43, 209+148 seconds) and not by topic.
+  native-acceptance:
+    needs: changes
+    if: needs.changes.outputs.dawn == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [sqlite-ttl, auth-clock, curl-monitor]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/dawn-native-env
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: identify verified SQLite cache inputs
         id: sqlite-cache
@@ -420,22 +452,28 @@ jobs:
           key: ${{ steps.sqlite-cache.outputs.engine_key }}
 
       - name: native SQLite handler check build test and contracts
+        if: matrix.group == 'sqlite-ttl'
         run: backend-dawn/scripts/native-sqlite/run.sh
 
       - name: SQLite TTL cache dual arm and cross process contracts
+        if: matrix.group == 'sqlite-ttl'
         run: backend-dawn/scripts/ttl-cache/run.sh
 
       - name: WebDAV auth cache leases and 40 process bcrypt contracts
+        if: matrix.group == 'auth-clock'
         run: backend-dawn/scripts/auth-cache/run.sh
 
+      - name: Clock and Fs primitives with compiling negative controls
+        if: matrix.group == 'auth-clock'
+        run: backend-dawn/scripts/clock-fs/run.sh --work "${RUNNER_TEMP}/clock-fs"
+
       - name: curl transport dual arm bytes resources and negative controls
+        if: matrix.group == 'curl-monitor'
         run: backend-dawn/scripts/curl-transport/run.sh --work "${RUNNER_TEMP}/curl-transport"
 
       - name: monitor batch dual arm timing isolation and negative controls
+        if: matrix.group == 'curl-monitor'
         run: backend-dawn/scripts/monitor-batch/run.sh --work "${RUNNER_TEMP}/monitor-batch"
-
-      - name: Clock and Fs primitives with compiling negative controls
-        run: backend-dawn/scripts/clock-fs/run.sh --work "${RUNNER_TEMP}/clock-fs"
 
   # Package against jammy's glibc and systemd 249. Keep this work off the
   # native acceptance job, whose existing 20 minute budget remains unchanged.

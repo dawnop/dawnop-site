@@ -335,7 +335,12 @@ sys.exit(subprocess.run([{shutil.which("curl")!r}, *args]).returncode)
         }
         names = [
             "backend",
-            "native-acceptance",
+            "native-entry",
+            "download-transport (stock)",
+            "download-transport (pinned)",
+            "native-acceptance (sqlite-ttl)",
+            "native-acceptance (auth-clock)",
+            "native-acceptance (curl-monitor)",
             "native-package",
             "mutants-complete",
             "secrets",

@@ -116,7 +116,12 @@ def successful_run(run, sha):
 def successful_jobs(jobs):
     required = {
         "backend",
-        "native-acceptance",
+        "native-entry",
+        "download-transport (stock)",
+        "download-transport (pinned)",
+        "native-acceptance (sqlite-ttl)",
+        "native-acceptance (auth-clock)",
+        "native-acceptance (curl-monitor)",
         "native-package",
         "mutants-complete",
         "secrets",
