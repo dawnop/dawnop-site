@@ -63,14 +63,15 @@ pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
     network_name = get_or(cfg, "EASYTIER_NETWORK_NAME", ""),
     peers = peer_list(get_or(cfg, "EASYTIER_PEERS", "")),
   }
-  # Tailcat relay (remote control by code). Unset or without a usable port
-  # means the /api/net/remote routes answer 503. The pin is only for a
-  # self-signed relay certificate.
+  # Tailcat relay (remote control by code). Unset, or a port of 0, means the
+  # /api/net/remote routes answer 503; a malformed port refuses to start rather
+  # than quietly turning the feature off. The pin is only for a self-signed
+  # relay certificate.
   let tc = TcConfig {
     derp_host = get_or(cfg, "TAILCAT_DERP_HOST", ""),
-    derp_port = parse_or(get_or(cfg, "TAILCAT_DERP_PORT", ""), 0),
+    derp_port = require_int_in_range(cfg, "TAILCAT_DERP_PORT", 0, 65535, 0),
     cert_pin = get_or(cfg, "TAILCAT_DERP_CERT_PIN", ""),
-    stun_port = parse_or(get_or(cfg, "TAILCAT_DERP_STUN_PORT", "3478"), 3478),
+    stun_port = require_int_in_range(cfg, "TAILCAT_DERP_STUN_PORT", -1, 65535, 3478),
   }
   let a = Auth { db = db, secret = secret, expire_min = expire_min,
     storage_quota = storage_quota, qiniu = qiniu }
