@@ -20,3 +20,10 @@ export async function listDevices() {
 // force：节点不可达时仍删除记录（凭据可能仍有效，仅用于节点侧状态已丢的设备）
 export const deleteDevice = async (id, force = false) =>
   (await client.post('/net/devices/delete', { id, force })).data
+
+// 远程会话：dawnnet remote 用入网码公布的地址，管理端只看列表并可强制关闭（地址不下发）。
+export async function listRemotes() {
+  const { data } = await client.get('/net/remotes')
+  return data.items || []
+}
+export const closeRemote = async (id) => (await client.post('/net/remotes/close', { id })).data
