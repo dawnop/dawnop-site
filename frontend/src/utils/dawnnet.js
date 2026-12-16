@@ -25,8 +25,11 @@ export function dawnnetUrl(p) {
   return `${base()}/${dawnnetFile(p)}`
 }
 
+// 校验值由站点自己托管（同源 /dawnnet/<版本>/SHA256SUMS，部署时放进前端静态目录），
+// 与二进制的下载源（CDN）分开：既不涉及跨域，也避免下载源被替换时校验值跟着一起被换。
+// 文件不存在时 SPA 兜底会回 index.html，parseSums 解析不出任何行，页面就不显示这一列。
 export function sumsUrl() {
-  return `${base()}/SHA256SUMS`
+  return `/dawnnet/${DAWNNET_VERSION}/SHA256SUMS`
 }
 
 // 解析 sha256sum 的输出：每行「<64 位十六进制>  <文件名>」，文件名前可能有 * 号（二进制模式）。

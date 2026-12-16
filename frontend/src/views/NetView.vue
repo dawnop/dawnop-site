@@ -1,6 +1,6 @@
 <script setup>
 // 公开下载页 /net：dawnnet 客户端的各平台下载、校验值与用法。纯静态，不请求后端 API。
-// sha256 从 CDN 同目录的 SHA256SUMS 读；读不到（CDN 还没传、跨域被拦、断网）就整列隐藏，不影响下载。
+// sha256 从本站同源的 /dawnnet/<版本>/SHA256SUMS 读（站点自己托管，不取自下载源 CDN）；读不到就整列隐藏，不影响下载。
 import { ref, computed, onMounted } from 'vue'
 import { Download } from '@element-plus/icons-vue'
 import ToolLayout from '../components/ToolLayout.vue'
