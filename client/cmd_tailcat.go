@@ -21,17 +21,24 @@ import (
 
 	"github.com/tailscale/tailcat"
 
+	"github.com/dawnop/dawnop-site/client/internal/joinapi"
 	"github.com/dawnop/dawnop-site/client/internal/sshd"
 	"github.com/dawnop/dawnop-site/client/internal/tcnet"
+	"github.com/dawnop/dawnop-site/client/internal/token"
 )
 
 const tailcatUsage = `
-tailcat prototype (experimental, EasyTier is unaffected):
+remote control (experimental, EasyTier is unaffected):
+  dawnnet remote CODE [--name NAME] [--server URL]
+        let the administrator run commands and use sftp on this machine; the
+        join code publishes this machine for as long as the process runs
+  dawnnet connect CODE [--name NAME] [--listen 127.0.0.1:2222] [--server URL]
+        look the remote up by its code, forward a local port to its ssh
+        server, then use plain ssh/sftp (--name picks one when several are up)
   dawnnet remote --authorized-keys FILE|URL [options]
-        let holders of those ssh keys run commands and use sftp here; prints an
-        address, valid only while this process runs
+        without a server: ssh keys from a file, prints an address
   dawnnet connect ADDRESS [--listen 127.0.0.1:2222]
-        forward a local port to a remote's ssh server, then use plain ssh/sftp
+        without a server: connect to a printed address
 
 relay options (both commands):
   --derp HOST:PORT        use this one DERP relay (default: tailcat's public relays)
@@ -109,26 +116,83 @@ func loadAuthorizedKeys(ctx context.Context, src string) ([]string, error) {
 	return []string{string(b)}, nil
 }
 
+// splitArgs parses flags and at most one positional argument, in any order.
+func splitArgs(fs *flag.FlagSet, args []string) (string, error) {
+	var pos string
+	rest := args
+	for {
+		if err := fs.Parse(rest); err != nil {
+			return "", err
+		}
+		if fs.NArg() == 0 {
+			return pos, nil
+		}
+		if pos != "" {
+			return "", fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		}
+		pos = fs.Arg(0)
+		rest = fs.Args()[1:]
+	}
+}
+
+// hint words a server refusal for the person at the keyboard.
+func hint(err error) error {
+	var ae *joinapi.APIError
+	if errors.As(err, &ae) {
+		if h := ae.Hint(); h != "" {
+			return fmt.Errorf("%s (%d): %s", h, ae.Status, ae.Detail)
+		}
+	}
+	return err
+}
+
 func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("remote", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var t tcFlags
 	t.register(fs, true)
 	keysSrc := fs.String("authorized-keys", "", "")
-	if err := fs.Parse(args); err != nil {
+	server := fs.String("server", defaultServer, "")
+	name := fs.String("name", "", "")
+	arg, err := splitArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	byCode := arg != ""
+	if byCode && *keysSrc != "" {
+		return errors.New("give either a join code or --authorized-keys, not both")
 	}
-	if *keysSrc == "" {
-		return errors.New("--authorized-keys FILE|URL is required")
+	if !byCode && *keysSrc == "" {
+		return errors.New("usage: dawnnet remote CODE   (or --authorized-keys FILE|URL for a hand-passed address)")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	lines, err := loadAuthorizedKeys(ctx, *keysSrc)
-	if err != nil {
+	var (
+		lines   []string
+		api     *joinapi.Remote
+		code    string
+		derpSet = t.derp.HostPort != ""
+	)
+	if byCode {
+		if code, err = token.Normalize(arg); err != nil {
+			return err
+		}
+		if *name == "" {
+			if *name, err = os.Hostname(); err != nil || *name == "" {
+				*name = "remote"
+			}
+		}
+		api = &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
+		cfg, err := api.Config(ctx)
+		if err != nil {
+			return hint(err)
+		}
+		lines = cfg.SSHAuthorizedKeys
+		if !derpSet {
+			t.derp = tcnet.DERP{HostPort: cfg.Relay.HostPort(), CertPin: cfg.Relay.CertPin, STUNPort: cfg.Relay.STUNPort}
+		}
+	} else if lines, err = loadAuthorizedKeys(ctx, *keysSrc); err != nil {
 		return err
 	}
 	keys, err := sshd.ParseAuthorizedKeys(lines)
@@ -153,28 +217,101 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	ssh.Attach(r.Listener)
 	defer func() { ssh.Close(); _ = r.Close() }()
 
-	fmt.Fprintf(stdout, "address    : %s\n", r.Addr)
+	if !byCode {
+		fmt.Fprintf(stdout, "address    : %s\n", r.Addr)
+	}
 	fmt.Fprintf(stdout, "host key   : %s (new on every start)\n", ssh.Fingerprint)
 	fmt.Fprintf(stdout, "ssh        : exec and sftp only, no terminal; %d authorized key(s)\n", len(keys))
 	if len(nk) > 0 {
 		fmt.Fprintf(stdout, "allowed    : %d client node key(s)\n", len(nk))
 	}
-	fmt.Fprintf(stdout, "\non the other machine:\n  dawnnet connect %s\n", r.Addr)
+
+	done := make(chan error, 1)
+	go func() { done <- ssh.Serve() }()
+
+	// Publish only once the server is listening, so the address works the
+	// moment someone looks it up.
+	var reg *joinapi.Registered
+	if byCode {
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		reg, err = api.Register(rctx, *name, string(r.Addr))
+		cancel()
+		if err != nil {
+			return hint(err)
+		}
+		// Whatever happens next, leave the server a clean book.
+		defer func() {
+			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = api.Close(cctx, reg.RemoteID)
+		}()
+		fmt.Fprintf(stdout, "published  : as %q under code %s\n", *name, displayCode(code))
+		fmt.Fprintf(stdout, "\non the other machine:\n  dawnnet connect %s\n", displayCode(code))
+	} else {
+		fmt.Fprintf(stdout, "\non the other machine:\n  dawnnet connect %s\n", r.Addr)
+	}
 	fmt.Fprintf(stdout, "\nThe address stops working when this process exits. Press Ctrl-C to stop.\n")
 
 	go tcnet.Watch(ctx, statusEvery, statusRefresh,
 		func(context.Context) ([]tcnet.Path, error) { return r.Paths(), nil },
 		func(line string) { fmt.Fprintf(stdout, "[path] %s\n", line) })
 
-	done := make(chan error, 1)
-	go func() { done <- ssh.Serve() }()
+	ended := make(chan error, 1)
+	if byCode {
+		period := time.Duration(reg.HeartbeatS) * time.Second
+		if period < time.Second {
+			period = 20 * time.Second
+		}
+		go func() {
+			ended <- api.KeepAlive(ctx, reg.RemoteID, period, func(err error) {
+				fmt.Fprintf(stderr, "heartbeat failed, will retry: %v\n", err)
+			})
+		}()
+	}
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(stdout, "\nstopping ...")
 		return nil
+	case err := <-ended:
+		if joinapi.IsGone(err) {
+			fmt.Fprintln(stdout, "\nthe server ended this session; stopping ...")
+			return nil
+		}
+		return err
 	case err := <-done:
 		return err
 	}
+}
+
+func displayCode(code string) string {
+	if len(code) == token.Len {
+		return code[:4] + "-" + code[4:]
+	}
+	return code
+}
+
+// pickSession chooses the remote to connect to among the live ones.
+func pickSession(items []joinapi.Session, name string, stderr io.Writer) (joinapi.Session, error) {
+	var match []joinapi.Session
+	for _, s := range items {
+		if name == "" || s.Name == name {
+			match = append(match, s)
+		}
+	}
+	switch {
+	case len(match) == 1:
+		return match[0], nil
+	case len(match) == 0 && len(items) == 0:
+		return joinapi.Session{}, errors.New("no remote is online under this code (is `dawnnet remote` running on the other machine?)")
+	case len(match) == 0:
+		fmt.Fprintf(stderr, "no remote named %q; online:\n", name)
+	default:
+		fmt.Fprintln(stderr, "several remotes are online under this code; pick one with --name:")
+	}
+	for _, s := range items {
+		fmt.Fprintf(stderr, "  %s\n", s.Name)
+	}
+	return joinapi.Session{}, errors.New("choose a remote with --name")
 }
 
 func cmdConnect(args []string, stdout, stderr io.Writer) error {
@@ -183,35 +320,45 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 	var t tcFlags
 	t.register(fs, false)
 	listen := fs.String("listen", "127.0.0.1:2222", "")
-	// The address may come before or after the flags.
-	var addr string
-	rest := args
-	for {
-		if err := fs.Parse(rest); err != nil {
-			return err
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		if addr != "" {
-			return fmt.Errorf("unexpected argument %q", fs.Arg(0))
-		}
-		addr = fs.Arg(0)
-		rest = fs.Args()[1:]
+	server := fs.String("server", defaultServer, "")
+	name := fs.String("name", "", "")
+	// The address or code may come before or after the flags.
+	addr, err := splitArgs(fs, args)
+	if err != nil {
+		return err
 	}
 	if addr == "" {
-		return errors.New("missing address: dawnnet connect <address>")
+		return errors.New("missing code or address: dawnnet connect <code>")
 	}
 	if host, _, err := net.SplitHostPort(*listen); err != nil {
 		return fmt.Errorf("--listen: %w", err)
 	} else if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 		fmt.Fprintf(stderr, "warning: listening on %s; anyone who can reach it can try to log in to the remote\n", *listen)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// An 8-character code is looked up; anything longer is the address itself.
+	if code, err := token.Normalize(addr); err == nil {
+		api := &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
+		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		items, err := api.Lookup(lctx)
+		cancel()
+		if err != nil {
+			return hint(err)
+		}
+		s, err := pickSession(items, *name, stderr)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "remote     : %s\n", s.Name)
+		addr = s.Address
+	} else if *name != "" {
+		return errors.New("--name only applies when connecting by code")
+	}
 	if _, err := tailcat.ParseAddr(tailcat.Addr(addr)); err != nil {
 		return fmt.Errorf("bad address: %w", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Bind first, so a busy port fails at once. Connections that arrive while
 	// the tunnel comes up wait in the kernel's accept queue instead of being

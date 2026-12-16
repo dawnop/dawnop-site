@@ -89,6 +89,26 @@ func CheckServer(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// parseAPIError turns a non-success answer into an APIError, taking the
+// server's detail text when the body has one.
+func parseAPIError(status int, raw []byte) *APIError {
+	var e struct {
+		Detail any `json:"detail"`
+	}
+	detail := strings.TrimSpace(string(raw))
+	if json.Unmarshal(raw, &e) == nil && e.Detail != nil {
+		if s, ok := e.Detail.(string); ok {
+			detail = s
+		} else if b, err := json.Marshal(e.Detail); err == nil {
+			detail = string(b)
+		}
+	}
+	if len(detail) > 200 {
+		detail = detail[:200]
+	}
+	return &APIError{Status: status, Detail: detail}
+}
+
 // Join trades a normalized code for a device credential.
 func Join(ctx context.Context, hc *http.Client, server, code, name string) (*Response, error) {
 	u, err := CheckServer(server)
@@ -116,21 +136,7 @@ func Join(ctx context.Context, hc *http.Client, server, code, name string) (*Res
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		var e struct {
-			Detail any `json:"detail"`
-		}
-		detail := strings.TrimSpace(string(raw))
-		if json.Unmarshal(raw, &e) == nil && e.Detail != nil {
-			if s, ok := e.Detail.(string); ok {
-				detail = s
-			} else if b, err := json.Marshal(e.Detail); err == nil {
-				detail = string(b)
-			}
-		}
-		if len(detail) > 200 {
-			detail = detail[:200]
-		}
-		return nil, &APIError{Status: resp.StatusCode, Detail: detail}
+		return nil, parseAPIError(resp.StatusCode, raw)
 	}
 	var out Response
 	if err := json.Unmarshal(raw, &out); err != nil {
