@@ -3,8 +3,9 @@ use std/str
 use std/map
 use std/bytes
 use std/char
-use db/sql.{Db, PStr, PInt, ColInt, query, exec, scalar_int, int_at, first_row, with_immediate_tx}
+use db/sql.{Db, PStr, PInt, PNull, bool_int, ColInt, query, exec, scalar_int, int_at, first_row, with_immediate_tx}
 use repo/repo_paste.{Paste, limits, cleanup}
+use repo/repo_paste
 use util/crypto.{hmac_sha256_hex}
 use util/ipaddr.{parse_literal, hex_prefix}
 
@@ -37,10 +38,21 @@ pub fn valid_text(s: String) -> Bool = fold(code_points(s), true, (ok, c) => {
   ok && (n >= 32 || n == 9 || n == 10 || n == 13) && n != 127
 })
 
-pub fn validate(title: String, content: String, days: Int) -> Result[Int, Refusal] =
+# Allowed lifetimes in seconds: 1 hour, 1 day, 7 days, 30 days. 0 means never
+# expires and is further gated by the allow_permanent setting.
+pub fn ttl_ok(ttl: Int) -> Bool = ttl == 0 || ttl == 3600 || ttl == 86400 || ttl == 604800 || ttl == 2592000
+
+fn one_of(xs: List[String], v: String) -> Bool = fold(xs, false, (acc, x) => acc || x == v)
+
+pub fn validate(title: String, content: String, ttl: Int, format: String, language: Option[String], visibility: String) -> Result[Int, Refusal] =
   if len(code_points(title)) > 120 || not valid_text(title) { Err(no(422, "标题最多 120 字，不能含控制字符", 0)) }
-  else if str.trim(content) == "" || not valid_text(content) { Err(no(422, "请输入 Markdown 正文，不能含二进制控制字符", 0)) }
-  else if days != 1 && days != 7 && days != 30 { Err(no(422, "保存期限只能是 1、7 或 30 天", 0)) }
+  else if str.trim(content) == "" || not valid_text(content) { Err(no(422, "请输入正文，不能含二进制控制字符", 0)) }
+  else if not ttl_ok(ttl) { Err(no(422, "保存期限只能是 1 小时、1 天、7 天、30 天或永久", 0)) }
+  else if not one_of(repo_paste.FORMATS, format) { Err(no(422, "格式只能是 markdown、code 或 text", 0)) }
+  else if not one_of(repo_paste.VISIBILITIES, visibility) { Err(no(422, "可见性只能是 public 或 unlisted", 0)) }
+  else if language != None && format != "code" { Err(no(422, "只有代码格式可以指定语言", 0)) }
+  else if (match language { Some(l) -> not one_of(repo_paste.LANGUAGES, l)
+    None -> false }) { Err(no(422, "不支持的代码语言", 0)) }
   else { Ok(len(bytes.utf8(content))) }
 
 fn budget(day: Int, source: String) -> Result[(Int, Int, Int, Int), String] !Db !io = {
@@ -53,8 +65,8 @@ fn charge(day: Int, source: String, size: Int, minute: Int) -> Result[Unit, Stri
   Ok(())
 }
 
-pub fn create(secret: String, source: String, title: String, content: String, days: Int, now: Int, id: String) -> Result[Result[Paste, Refusal], String] !Db !io = {
-  match validate(title, content, days) {
+pub fn create(secret: String, source: String, title: String, content: String, ttl: Int, format: String, language: Option[String], visibility: String, burn: Bool, token_hash: String, now: Int, id: String) -> Result[Result[Paste, Refusal], String] !Db !io = {
+  match validate(title, content, ttl, format, language, visibility) {
     Err(e) -> Ok(Err(e))
     Ok(size) -> {
       let day = now / 86400
@@ -70,14 +82,20 @@ pub fn create(secret: String, source: String, title: String, content: String, da
         let (gc, gb, _gm, _gmc) = budget(day, "global")?
         let count = scalar_int("select count(*) from pastes", [])?
         let stored = scalar_int("select coalesce(sum(size_bytes),0) from pastes", [])?
-        if size > limit("max_bytes") { Ok(Err(no(413, "正文超过大小限制", 0))) }
+        if ttl == 0 && limit("allow_permanent") != 1 { Ok(Err(no(422, "未开放永久保存", 0))) }
+        else if size > limit("max_bytes") { Ok(Err(no(413, "正文超过大小限制", 0))) }
         else if sm == minute && mc >= limit("source_minute") { Ok(Err(no(429, "提交过于频繁，请稍后重试", 60 - now % 60))) }
         else if sc >= limit("source_day") || sb + size > limit("source_day_bytes") { Ok(Err(no(429, "今日提交额度已用完", 86400 - now % 86400))) }
         else if gc >= limit("global_day") || gb + size > limit("global_day_bytes") { Ok(Err(no(503, "今日提交已暂停，请明日重试", 86400 - now % 86400))) }
         else if count >= limit("stored_count") || stored + size > limit("stored_bytes") { Ok(Err(no(503, "存储已满，暂时无法发布", 300))) }
         else {
-          let p = Paste { id = id, title = title, content = content, created_at = now, expires_at = Some(now + days * 86400), size_bytes = size }
-          let _i = exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes) values(?,?,?,?,?,?)", [PStr(p.id), PStr(title), PStr(content), PInt(now), PInt(now + days * 86400), PInt(size)])?
+          let expires: Option[Int] = if ttl == 0 { None } else { Some(now + ttl) }
+          let p = Paste { id = id, title = title, content = content, created_at = now, expires_at = expires, size_bytes = size, format = format, language = language, visibility = visibility, burn_after_read = burn }
+          let exp_p = match expires { Some(e) -> PInt(e)
+            None -> PNull }
+          let lang_p = match language { Some(l) -> PStr(l)
+            None -> PNull }
+          let _i = exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash) values(?,?,?,?,?,?,?,?,?,?,?)", [PStr(p.id), PStr(title), PStr(content), PInt(now), exp_p, PInt(size), PStr(format), lang_p, PStr(visibility), PInt(bool_int(burn)), PStr(token_hash)])?
           charge(day, digest, size, minute)?
           charge(day, "global", size, minute)?
           Ok(Ok(p))

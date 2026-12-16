@@ -1,11 +1,25 @@
-test "Markdown validation counts UTF-8 bytes and preserves source" {
-  assert validate("", "你好\n", 7) == Ok(7)
-  match validate("", " \n", 7) { Err(e) -> { assert e.status == 422 }
+test "validation counts UTF-8 bytes and preserves source" {
+  assert validate("", "你好\n", 604800, "markdown", None, "public") == Ok(7)
+  match validate("", " \n", 604800, "markdown", None, "public") { Err(e) -> { assert e.status == 422 }
     _ -> { assert false } }
-  match validate("", "x\u{0}", 7) { Err(e) -> { assert e.status == 422 }
+  match validate("", "x\u{0}", 604800, "markdown", None, "public") { Err(e) -> { assert e.status == 422 }
     _ -> { assert false } }
-  match validate("", "x", 0) { Err(e) -> { assert e.status == 422 }
-    _ -> { assert false } }
+}
+test "lifetimes are a closed set and 0 means permanent" {
+  for ttl in [0, 3600, 86400, 604800, 2592000] { assert validate("", "x", ttl, "text", None, "public") == Ok(1) }
+  for ttl in [-1, 1, 60, 7200, 172800, 2592001] {
+    match validate("", "x", ttl, "text", None, "public") { Err(e) -> { assert e.status == 422 }
+      _ -> { assert false } }
+  }
+}
+test "format, language and visibility are strictly validated" {
+  assert validate("", "x", 3600, "code", Some("python"), "unlisted") == Ok(1)
+  assert validate("", "x", 3600, "code", None, "public") == Ok(1)
+  let bad = [("pdf", None, "public"), ("code", Some("cobol"), "public"), ("text", Some("python"), "public"), ("markdown", Some("python"), "public"), ("code", None, "secret"), ("", None, "public")]
+  for (f, l, v) in bad {
+    match validate("", "x", 3600, f, l, v) { Err(e) -> { assert e.status == 422 }
+      _ -> { assert false } }
+  }
 }
 test "source grouping accepts literals only and aggregates IPv6 /64" {
   assert source_group("2001:db8:1:2::1") == source_group("2001:0db8:1:2::ffff")

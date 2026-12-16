@@ -25,7 +25,7 @@ md.renderer.rules.link_open = (tokens, index, options, env, self) => {
 export const renderMarkdown = (source) => md.render(source || '')
 export const markdownBytes = (source) => new TextEncoder().encode(source).length
 export function validateMarkdown(source, maxBytes) {
-  if (!source.trim()) throw new Error('请输入 Markdown 正文')
+  if (!source.trim()) throw new Error('请输入正文')
   // eslint-disable-next-line no-control-regex -- 拒绝二进制正文。
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(source))
     throw new Error('正文不能含二进制控制字符')

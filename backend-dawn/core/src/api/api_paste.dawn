@@ -1,10 +1,10 @@
 use std/io.{eprintln, with_random_real}
 # Public read/create endpoints and JWT-guarded management only.
 use std/map
-use util/crypto.{uuid_hex}
+use util/crypto.{uuid_hex, sha256_hex}
 use web/types.{Request, Response, HttpError, Handler, http_error, body_text, headers_all, json_ok, json_response, raw, with_header, param, query, query_int_bounded}
 use web/router.{Route, route_get, route_post, route_put, body_limit}
-use json/value.{Json, JStr, JInt, JArr}
+use json/value.{Json, JStr, JInt, JArr, JBool, JNull}
 use util/jsonread.{body_obj}
 use util/jsonx.{obj, jint, jbool, fastapi_errors}
 use util/clock.{system_s}
@@ -35,33 +35,84 @@ fn integer(m: Map[String, Json], k: String, dflt: Int) -> Result[Int, HttpError]
     Some(JInt(n)) -> Ok(n)
     _ -> Err(http_error(422, "${k} 必须是整数")) }
 
+fn flag(m: Map[String, Json], k: String) -> Result[Bool, HttpError] =
+  match map.get(m, k) { None -> Ok(false)
+    Some(JNull) -> Ok(false)
+    Some(JBool(b)) -> Ok(b)
+    _ -> Err(http_error(422, "${k} 必须是布尔值")) }
+fn opt_string(m: Map[String, Json], k: String) -> Result[Option[String], HttpError] =
+  match map.get(m, k) { None -> Ok(None)
+    Some(JNull) -> Ok(None)
+    Some(JStr("")) -> Ok(None)
+    Some(JStr(s)) -> Ok(Some(s))
+    _ -> Err(http_error(422, "${k} 必须是字符串或 null")) }
+# Lifetime in seconds: `expires_in` (0 = never expires) or the older `days`; not both.
+fn lifetime(m: Map[String, Json]) -> Result[Int, HttpError] =
+  match (map.has(m, "expires_in"), map.has(m, "days")) {
+    (true, true) -> Err(http_error(422, "expires_in 与 days 只能给一个"))
+    (true, false) -> integer(m, "expires_in", 604800)
+    (false, _) -> { let d = integer(m, "days", 7)?
+      if d == 1 || d == 7 || d == 30 { Ok(d * 86400) } else { Err(http_error(422, "保存期限只能是 1、7 或 30 天")) } }
+  }
+# The delete token from its one header; "" when absent. Hashed before any comparison.
+fn token_hash(req: Request) -> Result[String, HttpError] !io =
+  match headers_all(req, "x-paste-delete-token") {
+    [] -> Ok("")
+    [t] -> Ok(if t == "" { "" } else { sha256_hex(t) })
+    _ -> Err(http_error(400, "X-Paste-Delete-Token 只能出现一次"))
+  }
+
 fn list(a: Auth, req: Request, admin: Bool) -> Result[Response, HttpError] !io = {
   let q = unwrap_or(query(req, "q"), "")
   if len(code_points(q)) > 120 { return Err(http_error(422, "搜索最多 120 字")) }
   let status = if admin { unwrap_or(query(req, "status"), "") } else { "" }
   if status != "" && status != "active" && status != "expired" && status != "permanent" { return Err(http_error(422, "状态无效")) }
+  let format = unwrap_or(query(req, "format"), "")
+  if format != "" && format != "markdown" && format != "code" && format != "text" { return Err(http_error(422, "格式无效")) }
+  let visibility = if admin { unwrap_or(query(req, "visibility"), "") } else { "" }
+  if visibility != "" && visibility != "public" && visibility != "unlisted" { return Err(http_error(422, "可见性无效")) }
+  let burn = if admin { query_int_bounded(req, "burn", -1, -1, 1, fmt = fastapi_errors())? } else { -1 }
   let after = if admin { query_int_bounded(req, "after", 0, 0, 4102444800, fmt = fastapi_errors())? } else { 0 }
   let before = if admin { query_int_bounded(req, "before", 0, 0, 4102444800, fmt = fastapi_errors())? } else { 0 }
   let page = query_int_bounded(req, "page", 1, 1, 1000000, fmt = fastapi_errors())?
   let size = query_int_bounded(req, "size", 20, 1, 50, fmt = fastapi_errors())?
   let now = system_s()
-  Ok(json_ok(db(a, () => repo_paste.listing(now, admin, q, status, after, before, page, size))?))
+  Ok(json_ok(db(a, () => repo_paste.listing(now, admin, q, status, after, before, format, visibility, burn, page, size))?))
 }
-fn detail(a: Auth, req: Request, admin: Bool, source: Bool) -> Result[Response, HttpError] !io = {
+fn detail_admin(a: Auth, req: Request) -> Result[Response, HttpError] !io = {
   let id = param(req, "id")?
   let now = system_s()
-  match db(a, () => repo_paste.by_id(id, now, admin))? {
+  match db(a, () => repo_paste.by_id(id, now, true))? {
     None -> Err(http_error(404, "Paste 不存在"))
-    Some(p) -> Ok(if source {
-      with_header(raw(200, "text/plain; charset=utf-8", p.content), "X-Content-Type-Options", "nosniff")
-    } else { json_ok(repo_paste.as_json(p)) })
+    Some(p) -> Ok(json_ok(repo_paste.as_json(p)))
+  }
+}
+# Public read. A burn-after-read paste is destroyed by the first GET that is not
+# the creator's: the JSON view needs ?confirm=1 (without it the body stays
+# locked, so link previewers cannot consume it); the raw view consumes at once.
+fn detail_public(a: Auth, req: Request, source: Bool) -> Result[Response, HttpError] !io = {
+  let id = param(req, "id")?
+  let th = token_hash(req)?
+  let now = system_s()
+  let consume = req.method == "GET" && (source || query(req, "confirm") == Some("1"))
+  match db(a, () => repo_paste.read_public(id, now, th, consume))? {
+    None -> Err(http_error(404, "Paste 不存在"))
+    Some(r) -> if source {
+      if r.locked { Err(http_error(404, "Paste 不存在")) }
+      else { Ok(with_header(raw(200, "text/plain; charset=utf-8", r.paste.content), "X-Content-Type-Options", "nosniff")) }
+    } else if r.locked { Ok(json_ok(repo_paste.locked_json(r.paste))) }
+    else { Ok(json_ok(repo_paste.as_json(r.paste))) }
   }
 }
 fn create(a: Auth) -> Handler = req => {
   let m = body(req)?
   let title = string(m, "title", "")?
   let content = string(m, "content", "")?
-  let days = integer(m, "days", 7)?
+  let ttl = lifetime(m)?
+  let format = string(m, "format", "markdown")?
+  let language = opt_string(m, "language")?
+  let visibility = string(m, "visibility", "public")?
+  let burn = flag(m, "burn_after_read")?
   let ip = match headers_all(req, "x-real-ip") { [] -> ""
     [v] -> v
     _ -> return Err(http_error(400, "来源地址只能出现一次")) }
@@ -70,15 +121,24 @@ fn create(a: Auth) -> Handler = req => {
   let now = system_s()
   # minted here, before the transaction: db() runs its closure at plain !io
   let id = with_random_real(() => uuid_hex())
-  match db(a, () => paste.create(a.secret, source, title, content, days, now, id))? {
-    Ok(p) -> Ok(json_response(201, repo_paste.as_json(p)))
+  let delete_token = with_random_real(() => uuid_hex())
+  let th = sha256_hex(delete_token)
+  match db(a, () => paste.create(a.secret, source, title, content, ttl, format, language, visibility, burn, th, now, id))? {
+    Ok(p) -> Ok(json_response(201, repo_paste.created_json(p, delete_token)))
     Err(e) -> Err(if e.retry > 0 { HttpError { ..http_error(e.status, e.message), headers = [("Retry-After", to_string(e.retry))] } } else { http_error(e.status, e.message) })
   }
+}
+# Same 404 for an unknown id, a wrong token and a missing token.
+fn delete_own(a: Auth) -> Handler = req => {
+  let id = param(req, "id")?
+  let th = token_hash(req)?
+  let ok = th != "" && db(a, () => repo_paste.delete_with_token(id, th))?
+  if ok { Ok(json_ok(obj([("ok", jbool(true))]))) } else { Err(http_error(404, "Paste 不存在")) }
 }
 fn config(a: Auth, admin: Bool) -> Handler = req => {
   let read: fn() -> Result[Response, HttpError] !io = () => {
     let conf = db(a, () => repo_paste.limits())?
-    Ok(json_ok(if admin { repo_paste.limits_json(conf) } else { obj([("max_bytes", jint(unwrap_or(map.get(conf, "max_bytes"), 262144)))]) }))
+    Ok(json_ok(if admin { repo_paste.limits_json(conf) } else { obj([("max_bytes", jint(unwrap_or(map.get(conf, "max_bytes"), 262144))), ("allow_permanent", jbool(unwrap_or(map.get(conf, "allow_permanent"), 0) == 1))]) }))
   }
   if admin { guarded(a, req, read) } else { read() }
 }
@@ -92,9 +152,10 @@ fn settings(a: Auth) -> Handler = req => guarded(a, req, () => {
     let (k, dflt, max) = spec
     (k, integer(m, k, dflt), max)
   })
-  for (_k, r, max) in values {
+  for (k, r, max) in values {
     let n = r?
-    if n < 1 || n > max { return Err(http_error(422, "额度超出允许范围")) }
+    if n < 1 && k != "allow_permanent" { return Err(http_error(422, "额度超出允许范围")) }
+    if n < 0 || n > max { return Err(http_error(422, "额度超出允许范围")) }
   }
   let _saved = db(a, () => with_immediate_tx(() => write_settings(values)))?
 
@@ -134,13 +195,14 @@ pub fn routes(a: Auth) -> List[Route] = [
   route_get("/api/pastes/admin/stats", stats(a)),
   route_post("/api/pastes/admin/delete", remove(a)),
   route_post("/api/pastes/admin/cleanup", clean(a)),
-  route_get("/api/pastes/admin/{id}", req => guarded(a, req, () => detail(a, req, true, false))),
+  route_get("/api/pastes/admin/{id}", req => guarded(a, req, () => detail_admin(a, req))),
   route_post("/api/pastes/admin/{id}/retain", retain(a)),
   route_get("/api/pastes/config", config(a, false)),
   route_get("/api/pastes", req => list(a, req, false)),
   body_limit(route_post("/api/pastes", create(a)), 1700000),
-  route_get("/api/pastes/{id}/raw", req => detail(a, req, false, true)),
-  route_get("/api/pastes/{id}", req => detail(a, req, false, false)),
+  route_post("/api/pastes/{id}/delete", delete_own(a)),
+  route_get("/api/pastes/{id}/raw", req => detail_public(a, req, true)),
+  route_get("/api/pastes/{id}", req => detail_public(a, req, false)),
 ]
 
 fn write_settings(values: List[(String, Result[Int, HttpError], Int)]) -> Result[Unit, String] !Db !io = {

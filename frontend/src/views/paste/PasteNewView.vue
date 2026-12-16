@@ -1,11 +1,13 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { Upload, Document, ArrowRight } from '@element-plus/icons-vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { Upload, Document, ArrowRight, CopyDocument, CircleCheck } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MarkdownDocument from '../../components/MarkdownDocument.vue'
+import PasteCode from '../../components/PasteCode.vue'
 import { createPaste, getConfig, errorText } from '../../api/pasteApi'
 import { markdownBytes, validateMarkdown, importMarkdown } from '../../utils/safeMarkdown'
+import { FORMATS, LANGUAGES, EXPIRES, addMine } from '../../utils/pasteMeta'
 import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 import { fmtBytes } from '../../utils/format'
 const router = useRouter()
@@ -15,29 +17,54 @@ const dragging = ref(false)
 let dragDepth = 0
 function resize() {
   wide.value = media.matches
-  if (!wide.value && mode.value === '分栏') mode.value = '正文'
+  if (!wide.value && mode.value === '分栏') mode.value = '编辑'
 }
 onMounted(() => media.addEventListener('change', resize))
 onBeforeUnmount(() => media.removeEventListener('change', resize))
+// 「以此为模板新建」经 history.state 带来草稿；不含删除令牌。
 const seed = window.history.state?.pasteDraft
 const title = ref(seed?.title || ''),
   content = ref(seed?.content || ''),
-  days = ref(7),
-  mode = ref(wide.value ? '分栏' : '正文')
+  format = ref(seed?.format || 'markdown'),
+  language = ref(seed?.language || ''),
+  expires = ref(604800),
+  unlisted = ref(false),
+  burn = ref(false),
+  mode = ref(wide.value && (seed?.format || 'markdown') === 'markdown' ? '分栏' : '编辑')
 const maxBytes = ref(262144),
+  allowPermanent = ref(false),
   ready = ref(false),
   busy = ref(false),
   importing = ref(false),
   error = ref(''),
-  fileInput = ref(null)
+  fileInput = ref(null),
+  input = ref(null),
+  created = ref(null)
 const size = computed(() => markdownBytes(content.value))
 const lines = computed(() => content.value.split('\n').length)
-const modes = computed(() => (wide.value ? ['正文', '分栏', '预览'] : ['正文', '预览']))
-const guard = useUnsavedGuard(() => JSON.stringify([title.value, content.value, days.value]))
+const modes = computed(() => (wide.value ? ['编辑', '分栏', '预览'] : ['编辑', '预览']))
+const expiryOptions = computed(() => EXPIRES.filter((o) => o.value || allowPermanent.value))
+const origin = window.location.origin
+const guard = useUnsavedGuard(() =>
+  JSON.stringify([
+    title.value,
+    content.value,
+    format.value,
+    language.value,
+    expires.value,
+    unlisted.value,
+    burn.value,
+  ]),
+)
+watch(format, (f) => {
+  if (f !== 'code') language.value = ''
+})
 async function config() {
   error.value = ''
   try {
-    maxBytes.value = (await getConfig()).max_bytes
+    const c = await getConfig()
+    maxBytes.value = c.max_bytes
+    allowPermanent.value = !!c.allow_permanent
     ready.value = true
   } catch (e) {
     error.value = errorText(e)
@@ -54,14 +81,49 @@ async function publish() {
     const paste = await createPaste({
       title: title.value,
       content: content.value,
-      days: days.value,
+      format: format.value,
+      language: format.value === 'code' && language.value ? language.value : null,
+      visibility: unlisted.value || burn.value ? 'unlisted' : 'public',
+      burn_after_read: burn.value,
+      expires_in: expires.value,
+    })
+    addMine({
+      id: paste.id,
+      token: paste.delete_token,
+      title: paste.title,
+      created_at: paste.created_at,
     })
     guard.markSaved()
-    await router.push(`/paste/${paste.id}`)
+    created.value = paste
   } catch (e) {
     error.value = e.response ? errorText(e) : e.message
   } finally {
     busy.value = false
+  }
+}
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动选择')
+  }
+}
+function again() {
+  created.value = null
+  title.value = ''
+  content.value = ''
+  burn.value = false
+  guard.takeSnapshot()
+}
+// Tab 插入缩进而不是跳出输入框；用 execCommand 保留撤销栈，失败时退回 setRangeText。
+function indent(event) {
+  const el = event.target
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+  event.preventDefault()
+  if (!document.execCommand('insertText', false, '  ')) {
+    el.setRangeText('  ', el.selectionStart, el.selectionEnd, 'end')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
   }
 }
 async function importFile(file) {
@@ -77,9 +139,10 @@ async function importFile(file) {
       })
     }
     content.value = source
+    format.value = 'markdown'
     if (!title.value) title.value = file.name.replace(/\.md$/i, '')
     error.value = ''
-    mode.value = wide.value ? '分栏' : '正文'
+    mode.value = wide.value ? '分栏' : '编辑'
   } catch (e) {
     if (e instanceof Error) ElMessage.error(e.message)
   } finally {
@@ -113,9 +176,42 @@ function drop(event) {
 }
 </script>
 <template>
+  <section v-if="created" class="paste-created tool-panel tool-state" aria-live="polite">
+    <el-icon class="created-ok"><CircleCheck /></el-icon>
+    <h1>已发布</h1>
+    <div class="created-row">
+      <input readonly :value="`${origin}/paste/${created.id}`" aria-label="剪贴板链接" />
+      <el-button type="primary" :icon="CopyDocument" @click="copy(`${origin}/paste/${created.id}`)"
+        >复制链接</el-button
+      >
+    </div>
+    <p v-if="created.burn_after_read" class="created-note">
+      阅后即焚：他人第一次打开后内容即被销毁。你在本机打开不会触发销毁。
+    </p>
+    <div class="created-token">
+      <span class="paste-meta">删除令牌，仅此一次显示</span>
+      <div class="created-row">
+        <input readonly :value="created.delete_token" aria-label="删除令牌" />
+        <el-button :icon="CopyDocument" @click="copy(created.delete_token)">复制</el-button>
+      </div>
+      <p class="paste-meta">
+        已保存在本浏览器，可在本机直接删除；换设备删除需要它（POST /api/pastes/{id}/delete，请求头
+        X-Paste-Delete-Token）。
+      </p>
+    </div>
+    <div class="created-actions">
+      <el-button @click="again">再建一个</el-button>
+      <el-button type="primary" @click="router.push(`/paste/${created.id}`)"
+        >打开 <el-icon><ArrowRight /></el-icon
+      ></el-button>
+    </div>
+  </section>
   <form
+    v-else
     class="paste-compose"
     @submit.prevent="publish"
+    @keydown.ctrl.enter.prevent="publish"
+    @keydown.meta.enter.prevent="publish"
     @dragenter="dragEnter"
     @dragleave="dragLeave"
     @dragover="dragOver"
@@ -149,7 +245,31 @@ function drop(event) {
         />
       </div>
       <div class="compose-tools">
-        <div class="paste-tabs" role="group" aria-label="编辑视图">
+        <div class="paste-tabs" role="group" aria-label="格式">
+          <button
+            v-for="f in FORMATS"
+            :key="f.value"
+            type="button"
+            :aria-pressed="format === f.value"
+            :disabled="busy"
+            @click="format = f.value"
+          >
+            {{ f.label }}
+          </button>
+        </div>
+        <el-select
+          v-if="format === 'code'"
+          v-model="language"
+          class="compose-lang"
+          placeholder="语言"
+          clearable
+          filterable
+          aria-label="代码语言"
+          :disabled="busy"
+        >
+          <el-option v-for="l in LANGUAGES" :key="l.value" :label="l.label" :value="l.value" />
+        </el-select>
+        <div class="paste-tabs compose-views" role="group" aria-label="编辑视图">
           <button
             v-for="tab in modes"
             :key="tab"
@@ -161,22 +281,33 @@ function drop(event) {
             {{ tab }}
           </button>
         </div>
-        <span class="paste-meta compose-format">Markdown</span>
       </div>
       <div class="compose-workspace" :class="{ 'is-split': mode === '分栏' }">
         <textarea
           v-show="mode !== '预览'"
+          ref="input"
           v-model="content"
           class="compose-input"
-          aria-label="Markdown 正文"
-          placeholder="写点什么…"
+          aria-label="正文"
+          :placeholder="
+            format === 'markdown'
+              ? '写点什么…（Tab 缩进，Ctrl/⌘+Enter 发布）'
+              : '粘贴内容…（Tab 缩进，Ctrl/⌘+Enter 发布）'
+          "
           :disabled="busy || importing"
           spellcheck="false"
-          @keydown.ctrl.enter.prevent="publish"
-          @keydown.meta.enter.prevent="publish"
+          @keydown.tab="indent"
         />
-        <div v-if="mode !== '正文'" class="compose-preview" aria-label="Markdown 预览">
-          <MarkdownDocument v-if="content.trim()" :source="content" />
+        <div v-if="mode !== '编辑'" class="compose-preview" aria-label="预览">
+          <template v-if="content.trim()">
+            <MarkdownDocument v-if="format === 'markdown'" :source="content" />
+            <PasteCode
+              v-else
+              class="compose-code"
+              :source="content"
+              :language="format === 'code' ? language : ''"
+            />
+          </template>
           <div v-else class="compose-preview-empty">
             <el-icon><Document /></el-icon><span>预览</span>
           </div>
@@ -193,11 +324,14 @@ function drop(event) {
       </div>
     </div>
     <div class="paste-publish">
-      <span class="paste-meta publish-visibility">公开 · 可搜索</span>
+      <div class="publish-options">
+        <el-checkbox v-model="unlisted" :disabled="busy || burn">仅凭链接访问</el-checkbox>
+        <el-checkbox v-model="burn" :disabled="busy">阅后即焚</el-checkbox>
+      </div>
       <div class="publish-actions">
-        <label for="paste-days" class="paste-meta">保留</label>
-        <el-select id="paste-days" v-model="days" aria-label="保存期限" :disabled="busy"
-          ><el-option v-for="n in [1, 7, 30]" :key="n" :label="`${n} 天`" :value="n"
+        <label for="paste-expires" class="paste-meta">保留</label>
+        <el-select id="paste-expires" v-model="expires" aria-label="保存期限" :disabled="busy"
+          ><el-option v-for="o in expiryOptions" :key="o.value" :label="o.label" :value="o.value"
         /></el-select>
         <el-button
           type="primary"
@@ -208,6 +342,12 @@ function drop(event) {
         ></el-button>
       </div>
     </div>
+    <p v-if="burn" class="paste-meta publish-hint">
+      阅后即焚的内容不进公开列表；他人首次确认打开后立即销毁，之后无法恢复。
+    </p>
+    <p v-else-if="unlisted" class="paste-meta publish-hint">
+      不进公开列表和搜索，知道链接的人都能打开。
+    </p>
     <p v-if="error" role="alert" class="compose-error">
       {{ error }} <el-button v-if="!ready" text @click="config">重试</el-button>
     </p>
@@ -254,10 +394,16 @@ function drop(event) {
 .compose-tools {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 12px;
   padding: 8px var(--tool-panel-padding);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+}
+.compose-lang {
+  width: 150px;
+}
+.compose-views {
+  margin-left: auto;
 }
 .compose-workspace {
   display: grid;
@@ -296,6 +442,9 @@ function drop(event) {
   min-height: 0;
   padding: 18px var(--tool-panel-padding);
   overflow: auto;
+}
+.compose-preview:has(.compose-code) {
+  padding: 0;
 }
 .is-split .compose-preview {
   border-left: 1px solid var(--border);
@@ -348,13 +497,18 @@ function drop(event) {
   align-items: center;
   margin-top: 16px;
 }
+.publish-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
 .publish-actions {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 .publish-actions .el-select {
-  width: 100px;
+  width: 104px;
 }
 .publish-actions .el-button {
   min-width: 88px;
@@ -363,6 +517,9 @@ function drop(event) {
 .publish-actions .el-icon {
   margin-left: 8px;
 }
+.publish-hint {
+  margin: 10px 0 0;
+}
 .compose-error {
   padding: 12px 16px;
   margin: 20px 0 0;
@@ -370,6 +527,60 @@ function drop(event) {
   background: var(--el-color-danger-light-9);
   color: var(--el-color-danger);
   font-size: 13px;
+}
+.paste-created {
+  max-width: 600px;
+  text-align: left;
+}
+.paste-created h1 {
+  margin: 8px 0 20px;
+  text-align: center;
+  font-size: 20px;
+}
+.created-ok {
+  display: block;
+  margin: 0 auto;
+  font-size: 40px;
+  color: var(--success);
+}
+.created-row {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0;
+}
+.created-row input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--el-border-radius-base);
+  background: var(--layout-bg);
+  color: var(--fg);
+  font:
+    13px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+}
+.created-token {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.created-token p {
+  margin: 8px 0 0;
+  line-height: 1.7;
+}
+.created-note {
+  margin: 12px 0 0;
+  color: var(--el-color-warning);
+}
+.created-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
 }
 @media (max-width: 600px) {
   .compose-heading {
@@ -380,6 +591,14 @@ function drop(event) {
   }
   .compose-title input {
     font-size: 17px;
+  }
+  .compose-tools {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .compose-lang {
+    flex: 1;
+    min-width: 120px;
   }
   .compose-input,
   .compose-preview {
@@ -395,22 +614,22 @@ function drop(event) {
   .paste-publish {
     flex-wrap: wrap;
     gap: 12px;
-    margin-top: 16px;
   }
-  .publish-visibility {
-    width: 100%;
-  }
+  .publish-options,
   .publish-actions {
     width: 100%;
   }
   .publish-actions .el-button {
     margin-left: auto;
   }
+  .created-row {
+    flex-wrap: wrap;
+  }
+  .created-row input {
+    flex-basis: 100%;
+  }
 }
 @media (max-width: 380px) {
-  .compose-format {
-    display: none;
-  }
   .compose-title {
     padding: 12px var(--tool-panel-padding);
   }
