@@ -623,7 +623,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Longest shards first: with more jobs than runner slots the matrix queues in order.
         include:
+          - {harness: fm-ancestor-contract, shard: 0, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 1, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 2, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 3, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 4, shards: 6}
+          - {harness: fm-ancestor-contract, shard: 5, shards: 6}
+          - {harness: webdav-destination-mutants, shard: 0, shards: 2}
+          - {harness: webdav-destination-mutants, shard: 1, shards: 2}
           - {harness: auth-header-mutants, shard: 0, shards: 1}
           - {harness: cpu-sampling-mutants, shard: 0, shards: 1}
           - {harness: db-connection-boundary-mutants, shard: 0, shards: 1}
@@ -631,14 +640,6 @@ jobs:
           - {harness: http-timeout-mutants, shard: 0, shards: 1}
           - {harness: response-stream-boundary-mutants, shard: 0, shards: 1}
           - {harness: updated-at-boundary-mutants, shard: 0, shards: 1}
-          - {harness: webdav-destination-mutants, shard: 0, shards: 2}
-          - {harness: webdav-destination-mutants, shard: 1, shards: 2}
-          - {harness: fm-ancestor-contract, shard: 0, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 1, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 2, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 3, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 4, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 5, shards: 6}
     steps:
       - uses: actions/checkout@v4
 
