@@ -57,7 +57,16 @@ func (e *APIError) Hint() string {
 func NewHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: tlsroots.Pool()}
-	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   30 * time.Second,
+		// The join code is in a request header. Never follow a redirect with
+		// it: a misconfigured or hijacked endpoint could otherwise forward the
+		// code to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the join service answered with a redirect; refusing to follow it")
+		},
+	}
 }
 
 // CheckServer validates the base URL. The code and the credential travel in
