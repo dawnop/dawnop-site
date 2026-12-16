@@ -125,8 +125,9 @@ X:\&gt; dawnnet-windows-amd64.exe join ABCD-EFGH --remote
 X:\&gt; dawnnet-windows-amd64.exe status</pre>
       <p v-if="!DAWNNET_WINDOWS_BUNDLED" class="net-note">
         Windows 版目前不内嵌 EasyTier：官方 Windows 包里带的 Packet.dll 属于
-        Npcap，许可不允许我们再分发，我们正在改为自编译（关闭 faketcp）的版本。在此之前请自备
-        <code>easytier-core.exe</code> 与 <code>easytier-cli.exe</code>（放在同一目录），运行
+        Npcap，许可不允许我们再分发，而关闭 faketcp 特性也去不掉这个依赖，暂无可行的自编译方案。
+        请自备官方 <code>easytier-core.exe</code> 与 <code>easytier-cli.exe</code>（需自行安装
+        Npcap，放在同一目录），运行
         <code>dawnnet join ABCD-EFGH --easytier-bin 目录\easytier-core.exe</code>。
       </p>
       <h3>其他选项</h3>
