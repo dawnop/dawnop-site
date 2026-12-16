@@ -371,11 +371,11 @@ backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进�
 # 同样的路径由 contract_qiniu.py 在假桶上钉住）。理由逐条写在 golden 的 skipped 里。
 # 不再需要 FastAPI 陪跑（脚本仍可 --base 指向它，golden 就是契约）。
 
-# ---- 变异体 harness（九个共 161 个变异体，CI 里分 19 个并行 job 跑）----
+# ---- 变异体 harness（九个共 161 个变异体，CI 里分 15 个并行 job 跑）----
 backend-dawn/scripts/fm-ancestor-contract/run.sh              # 全量，本地约 70 分钟
-backend-dawn/scripts/fm-ancestor-contract/run.sh --shard 0/9  # CI 跑的那一片，约 10 分钟
+backend-dawn/scripts/fm-ancestor-contract/run.sh --shard 0/6  # CI 跑的那一片，约 9 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --preflight-only  # 只验锚点，约 1 分钟
-# 全量 = 不带 --shard。分片按 index 取模，所以 0/9..8/9 恰好是一次全量的划分。
+# 全量 = 不带 --shard。分片按 index 取模，所以 0/6..5/6 恰好是一次全量的划分。
 # MUTANT_COVERAGE_OUT=<路径> 让本次运行记下真跑了哪些变异体；
 # mutants_coverage.py --coverage-dir <目录> 把各分片拼回去，与 matrix.txt 对账。
 python3 backend-dawn/scripts/mutants_coverage.py --self-test
@@ -392,10 +392,12 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
 
 规范尽量落在 CI 与配置里，而不是文档里——文档会过期，CI 不会。
 
-- **CI**（`.github/workflows/ci.yml`，push main + PR 触发）：`secrets`（三道守卫 + shellcheck）、
+- **CI**（`.github/workflows/ci.yml`，push main + PR + 手动触发）：`changes`（按改动路径选要跑的 job 族，
+  见下）、`secrets`（三道守卫 + shellcheck）、
   `backend`（Dawn 测试 + 打 jar 传 artifact + 四套 golden）、
-  `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer）、
-  `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**19 个并行分片**，
+  `native-entry`（native 单交换）、`download-transport`（nginx 下载协议，stock 与 1.31.3 两条腿）、
+  `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer；三条腿并行）、
+  `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**15 个并行分片**，
   跑九个变异体 harness 共 161 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
   `python-backend`（**钉 Python 3.10**，对齐生产 + ruff）、`frontend`（lint/format/build）。
   `client`（Go 客户端 `dawnnet`：fetch 钉版 EasyTier → gofmt/vet/test → 五平台交叉编译，产物传 artifact；
@@ -409,13 +411,23 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的
   > `mutants.strategy.matrix`，harness 侧的 `--shard I/N` 在 `backend-dawn/scripts/mutant-shard.sh`。
-  > 19 个分片加上另外**九个** job（secrets / backend / download-metadata / native-acceptance / native-package /
-  > python-backend / frontend / client / mutants-complete）是 28（按 ci.yml 实数），并发上限 20，多八个。再加不会失败，但会排队，
+  > 15 个分片加上另外**十五个** job（changes / secrets / backend / native-entry / download-transport×2 /
+  > native-acceptance×3 / native-package / download-metadata / python-backend / frontend / client /
+  > mutants-complete）是 30（按 ci.yml 实数，全量运行时），并发上限 20，多十个。再加不会失败，但会排队，
   > 也就不再省墙钟时间。上限的具体数字与这笔账记在 ci.yml 里，改分片数以那儿为准。
   > **这个数以前一直少算一个**（`mutants-complete` 没被数进去，两处都写「另外四个」），
   > 2026-08-15 按 GitHub API 逐次核实后改正：`30c7e79` 21、`52879b2` 22、`8c0046b` 23。
   > **新增 harness 不必改覆盖检查器**：`mutants_coverage.py` 的期望集合是从
   > `scripts/*/matrix.txt` 问树要的，但 ci.yml 的矩阵要手加一行，漏加会被它点名报红。
+- **按路径裁剪（仅 PR）**：`changes` job 跑 `scripts/ci_changes.py`，由改动文件算出 `dawn` / `py` / `fe` /
+  `client` 四个布尔，被裁掉的 job 显示为 skipped（GitHub 视为通过，分支保护目前没有 required checks）。
+  push main 与手动触发永远全量：部署产物与变异体对账只信全量运行。**路径没被任何规则认出就全量**，
+  `.github/**` 与该脚本自身改动也全量。新增 job 或新目录时，改脚本里的 `RULES` 与 `CASES`；
+  `--self-test` 每次在 CI 里跑，并逐条删规则要求某个用例变红。`py` 族范围刻意宽：
+  `.py` 任意位置（ruff）、`backend-dawn/{core,app,deploy}`（配置默认值比对、备份测试）都会带上它。
+  **`backend-dawn/deploy/deploy_native.py` 按名字核对 CI 的 job**（含矩阵腿的完整名字，如
+  `native-acceptance (sqlite-ttl)`），改 job 名或拆腿要同改它、`deploy-native.sh` 里的 blob 钉与
+  `backend/tests/test_native_deploy_proxy.py`。同一 PR 的新推送会取消上一轮（`concurrency`），main 与手动触发不取消。
 - **本地 hook（每台开发机装一次）**：`git config core.hooksPath .githooks`（`.githooks/` 已入库）。
   三个 hook 都是把 CI 的红灯提前、省一次往返，临时跳过 `git commit/push --no-verify`：
   `pre-commit`（身份守卫，`--allow-offline` 容离线）、`commit-msg`（Claude 署名守卫）、`pre-push`（身份守卫，严格在线）。
