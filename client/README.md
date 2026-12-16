@@ -83,14 +83,36 @@ given public keys), not tailcat's built-in one, which needs PowerShell on
 Windows.
 
 ```
-# on the machine to be controlled (no account, no install, no administrator)
-dawnnet remote --authorized-keys keys.pub --derp relay.example:8443 --derp-cert-pin sha256-raw:...
-#   address    : tc...            (valid only while this process runs)
+# on the machine to be controlled (no account, no install, no administrator):
+# an administrator issued a join code at /admin/net
+dawnnet remote ABCD-EFGH [--name pe-box] [--server https://dawnop.com]
+#   published  : as "pe-box" under code ABCD-EFGH
 
 # on the operator's machine
-dawnnet connect tc...  --listen 127.0.0.1:2222
+dawnnet connect ABCD-EFGH [--name pe-box] --listen 127.0.0.1:2222
 ssh -p 2222 user@127.0.0.1 <cmd>
 sftp -P 2222 user@127.0.0.1
+```
+
+With a code the server supplies everything: the ssh keys to trust (the admin's
+`net_authorized_keys` setting) and the relay (`TAILCAT_DERP_*` on the server).
+`remote` fetches that, starts the transport, publishes its address under the
+code (`POST /api/net/remote/register`, which spends one use), then sends a
+heartbeat every 20 s. `connect` looks the address up
+(`GET /api/net/remote/lookup`, spends nothing); with several remotes online it
+lists their names and wants `--name`. When the session ends (administrator's
+force close in `/admin/net`, code revoked, session expired) the next heartbeat
+gets a 410 and `remote` exits; Ctrl-C or SIGTERM deregisters it first. Like
+`join`, the base URL must be https (http only for loopback), a redirect is
+refused, and the built-in root certificates are used. The address itself is
+never printed in code mode.
+
+Without a server, the same two commands work by hand:
+
+```
+dawnnet remote --authorized-keys keys.pub --derp relay.example:8443 --derp-cert-pin sha256-raw:...
+#   address    : tc...            (valid only while this process runs)
+dawnnet connect tc...  --listen 127.0.0.1:2222
 ```
 
 - `--authorized-keys` is a file or an http(s) URL with authorized_keys lines.
@@ -105,13 +127,14 @@ sftp -P 2222 user@127.0.0.1
   `remote` process. The address is not the login: ssh still needs an authorized
   key, so a leaked address exposes only the SSH handshake. There is no
   per-device revocation; stop the process.
-- Not wired to the backend yet. The seam is `tcnet.Registry` (`internal/tcnet/registry.go`):
-  the remote side `Publish`es its address under the 8-character join code with a
-  short TTL, the operator `Fetch`es it once (backend endpoints would be
-  `POST /api/net/remote` and a consuming `GET`, address never logged). Until then the
-  address is copied by hand.
-- Test: `go test ./internal/tcnet/` (in-process relay) and `client/e2e/tailcat.sh`
-  (real derper on 127.0.0.1, ssh exec, 10 MiB sftp, stranger key, address dies).
+- `remote` prints its address only after the server has picked its home relay:
+  the relay drops packets for a key that is not connected yet, so an earlier
+  address could be dialled into the void.
+- Test: `go test ./internal/tcnet/ ./internal/joinapi/` (in-process relay, fake
+  server), `client/e2e/tailcat.sh` (real derper on 127.0.0.1, ssh exec, 10 MiB
+  sftp, stranger key, address dies) and `client/e2e/remote-r1.sh` (the real
+  backend jar too: codes, heartbeats, force close; needs `JAR` or a built
+  `backend-dawn/backend-dawn.jar`, and java 21).
 - Output: only dawnnet's own lines by default. Both sides print a `[path] ...`
   line every few seconds when the route changes (and once a minute otherwise):
   `direct IP:PORT` or `via DERP <region>`, and on `connect` the round trip time
