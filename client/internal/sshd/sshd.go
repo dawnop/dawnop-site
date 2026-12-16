@@ -116,6 +116,10 @@ func (s *Server) Listen(addr string) (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
+// Attach uses an existing listener (for example a tailcat one) instead of
+// binding a TCP port with Listen. Close closes it.
+func (s *Server) Attach(ln net.Listener) { s.ln = ln }
+
 // Serve accepts connections until Close.
 func (s *Server) Serve() error {
 	for {

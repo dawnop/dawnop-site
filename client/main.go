@@ -67,7 +67,7 @@ join options:
   --state-dir DIR      private directory for run state (default: user cache dir, or DAWNNET_STATE_DIR);
                        status and leave accept it too
   --bind-device=false  do not bind sockets to the physical network card (WSL2, tests)
-`
+` + tailcatUsage
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -86,6 +86,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdStatus(args[1:], stdout)
 	case "leave":
 		err = cmdLeave(args[1:], stdout)
+	case "remote":
+		err = cmdRemote(args[1:], stdout, stderr)
+	case "connect":
+		err = cmdConnect(args[1:], stdout, stderr)
 	case "licenses", "--licenses":
 		err = cmdLicenses(stdout)
 	case "version", "--version", "-v":

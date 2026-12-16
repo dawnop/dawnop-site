@@ -929,7 +929,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.4'
           cache-dependency-path: client/go.sum
 
       - name: cache the pinned EasyTier archives
@@ -954,6 +954,11 @@ jobs:
       - name: test
         run: go test ./...
         working-directory: client
+
+      # Tailcat prototype end to end: builds derper at the pinned tailscale.com
+      # version, so it needs the module cache the steps above warmed (~1 min).
+      - name: tailcat e2e
+        run: client/e2e/tailcat.sh
 
       # client/VERSION is the one source; the page must agree with it.
       - name: version matches the download page
