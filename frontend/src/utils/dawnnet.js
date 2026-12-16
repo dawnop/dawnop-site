@@ -4,14 +4,33 @@
 export const DAWNNET_VERSION = '0.1.0'
 export const DAWNNET_CDN = 'https://cdn.dawnop.com/dawnnet'
 
+// Windows 版是否已内嵌 EasyTier。官方 Windows 包里的 Packet.dll 属于 Npcap，不能再分发，
+// 所以 Windows 版内嵌的是本仓库 workflow 自编译（关闭 faketcp）的 easytier。
+// 那份产物的 sha256 钉进 client/scripts/fetch-easytier.sh 的 WIN_NOFAKETCP_SHA256、
+// Windows 版 dawnnet 也据此构建并上传 CDN 之后，才把这里改成 true；在此之前页面隐藏该项下载。
+export const DAWNNET_WINDOWS_BUNDLED = false
+
 // 与 client/scripts/build.sh 产出的文件名一一对应：dawnnet-<os>-<arch>[.exe]
 export const DAWNNET_PLATFORMS = [
-  { os: 'windows', osLabel: 'Windows / WinPE', arch: 'amd64', archLabel: 'x86-64', ext: '.exe' },
+  {
+    os: 'windows',
+    osLabel: 'Windows / WinPE',
+    arch: 'amd64',
+    archLabel: 'x86-64',
+    ext: '.exe',
+    // 未内嵌 EasyTier 时不提供下载
+    available: DAWNNET_WINDOWS_BUNDLED,
+  },
   { os: 'linux', osLabel: 'Linux', arch: 'amd64', archLabel: 'x86-64', ext: '' },
   { os: 'linux', osLabel: 'Linux', arch: 'arm64', archLabel: 'ARM64', ext: '' },
   { os: 'darwin', osLabel: 'macOS', arch: 'amd64', archLabel: 'Intel', ext: '' },
   { os: 'darwin', osLabel: 'macOS', arch: 'arm64', archLabel: 'Apple 芯片', ext: '' },
 ]
+
+// 其余平台恒可下载
+export function isAvailable(p) {
+  return p.available !== false
+}
 
 export function dawnnetFile(p) {
   return `dawnnet-${p.os}-${p.arch}${p.ext}`
