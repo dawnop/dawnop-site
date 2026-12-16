@@ -14,10 +14,12 @@
 #     is kept so the admin can show the code again.
 #   * It is read from `X-Net-Token` and nowhere else (api/api_net).
 #   * Every join re-judges the token from the database against the Clock inside
-#     one immediate transaction: known, not revoked, not expired, uses left. The
-#     use is charged and the device row written in that same transaction, and
-#     the credential is minted inside it too, so a node that refuses the mint
-#     rolls the whole join back: no use spent, no device left behind.
+#     short immediate transaction: known, not revoked, not expired, uses left.
+#     The use is charged and the device row written in that same transaction.
+#     The credential is minted BEFORE it and outside any transaction (an external
+#     command must never run under the SQLite write lock); a node that refuses
+#     the mint spends nothing, and a join that loses the transaction revokes the
+#     credential it minted.
 #   * A device credential's secret is returned once and never stored or logged.
 use std/str
 use std/list
@@ -28,7 +30,7 @@ use svc/auth.{Auth}
 use repo/repo_net.{NetToken, NetDevice, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use, insert_device, device_by_id, list_devices, delete_device}
 use repo/repo_settings.{setting_int, setting_text}
 use std/io
-use std/io.{Random, random_bytes}
+use std/io.{Random, random_bytes, eprintln}
 use std/bytes
 use util/crypto.{sha256_hex, uuid_hex}
 use util/clock.{now_s}
@@ -222,12 +224,17 @@ fn known_token(raw: String) -> Result[NetToken, NetErr] !Db !io = {
 
 ## POST /api/net/join: trade a code for a device credential. The caller has
 ## already checked that EasyTier is configured. `ttl_s` is how long the minted
-## credential lives. Judged and written in one immediate transaction; the mint
-## is inside it, so a failed mint undoes the charge and the device row.
+## credential lives.
+##
+## No SQLite write lock is held while the external command runs: the code is
+## judged read-only, the credential is minted outside any transaction (a stuck
+## node must not make every other writer on the site wait out its busy timeout),
+## and only then does a short immediate transaction re-judge the code, charge
+## the use and write the device. See `complete_join` for what undoes the mint
+## when that last step loses.
 pub fn join_device(a: Auth, raw_token: String, raw_name: String, ttl_s: Int) -> Result[Joined, NetErr] !EasyTier !Random !io.Clock !io = {
   let t = with_db(a.db, () => known_token(raw_token))?
-  let now0 = now_s()
-  match unusable(status_of(t, now0)) {
+  match unusable(status_of(t, now_s())) {
     Some(r) -> return Err(Refused(r))
     None -> ()
   }
@@ -236,11 +243,35 @@ pub fn join_device(a: Auth, raw_token: String, raw_name: String, ttl_s: Int) -> 
     Err(m) -> return Err(Refused(Invalid(m)))
   }
   let device_id = uuid_hex()
-  with_db(a.db, () => settle(with_immediate_tx(() => join_tx(t.id, name, device_id, ttl_s))))
+  # a refused mint costs nothing: no use spent, no device row
+  let cred = match et_generate(device_id, ttl_s) {
+    Ok(c) -> c
+    Err(m) -> return Err(Failed(m))
+  }
+  with_db(a.db, () => complete_join(t.id, name, device_id, ttl_s, cred))
 }
 
-fn join_tx(token_id: Int, name: String, device_id: String, ttl_s: Int) -> Result[Result[Joined, Refusal], String] !Db !io.Clock !EasyTier !io = {
+## The second half of a join: one short immediate transaction that re-judges the
+## code (it may have been revoked, expired or spent by a racing join since the
+## read-only check), charges the use and writes the device. When that does not
+## happen, the credential minted before it is revoked again so no live
+## credential is left without a device row. A failing revoke is logged and the
+## caller still gets the refusal it would have got.
+fn complete_join(token_id: Int, name: String, device_id: String, ttl_s: Int, cred: Credential) -> Result[Joined, NetErr] !Db !io.Clock !EasyTier !io = {
   let now = now_s()
+  match settle(with_immediate_tx(() => join_tx(token_id, name, device_id, ttl_s, now))) {
+    Ok(d) -> Ok(Joined { device = d, credential = cred })
+    Err(e) -> {
+      match et_revoke(device_id) {
+        Ok(_u) -> ()
+        Err(m) -> eprintln("net join: could not revoke the credential of a failed join (${device_id}): ${m}")
+      }
+      Err(e)
+    }
+  }
+}
+
+fn join_tx(token_id: Int, name: String, device_id: String, ttl_s: Int, now: Int) -> Result[Result[NetDevice, Refusal], String] !Db !io = {
   match token_by_id(token_id)? {
     None -> Ok(Err(NotFound("加入码不存在")))
     Some(t) ->
@@ -252,11 +283,7 @@ fn join_tx(token_id: Int, name: String, device_id: String, ttl_s: Int) -> Result
           if not charge_use(token_id, now)? {
             Ok(Err(Gone("加入码的次数已用尽")))
           } else {
-            let d = insert_device(device_id, token_id, name, now + ttl_s)?
-            # an Err here is a real failure: the transaction rolls back and
-            # the charge and the device row go with it
-            let cred = et_generate(device_id, ttl_s)?
-            Ok(Ok(Joined { device = d, credential = cred }))
+            Ok(Ok(insert_device(device_id, token_id, name, now + ttl_s)?))
           }
         }
       }

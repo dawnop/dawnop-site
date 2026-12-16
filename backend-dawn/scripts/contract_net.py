@@ -272,6 +272,7 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
 
     print("\n== net: the last uses go to exactly that many joiners ==")
     _, t_race = issue(max_uses=3)
+    log_before = len(calls())
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         results = list(
             pool.map(lambda i: join(t_race["token"], f"racer-{i}")[0], range(10))
@@ -286,6 +287,54 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
             "statuses": sorted(results),
             "used": row,
             "devices": devices,
+            # every loser that got as far as minting had its credential revoked
+            "losers_revoked": (
+                lambda new: (
+                    len([c for c in new if " credential revoke " in c])
+                    == len([c for c in new if " credential generate " in c]) - 3
+                )
+            )(calls()[log_before:]),
+        },
+    )
+
+    print("\n== net: losers whose compensating revoke fails are still refused ==")
+    _, t_rf = issue(max_uses=1)
+    set_mode("revokefail")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        rf = list(pool.map(lambda i: join(t_rf["token"], f"rf-{i}")[0], range(6)))
+    set_mode(None)
+    g.case(
+        "net.join.race.revoke-fails",
+        {
+            "statuses": sorted(rf),
+            "devices": sql(
+                "select count(*) from net_devices where token_id = ?", (t_rf["id"],)
+            )[0][0],
+        },
+    )
+
+    print("\n== net: a node that is slow to mint does not block other writers ==")
+    _, t_slow = issue(max_uses=1)
+    set_mode("slow")
+    started = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        slow_join = pool.submit(join, t_slow["token"], "slow-one")
+        time.sleep(1)
+        writes = []
+        for _ in range(5):
+            t0 = time.time()
+            st, _ = admin("PUT", "/api/settings", {"net_token_uses": 1})
+            writes.append((st, time.time() - t0))
+        slow_status = slow_join.result()[0]
+    took = time.time() - started
+    set_mode(None)
+    g.case(
+        "net.join.slow-node-does-not-block-writers",
+        {
+            "join_status": slow_status,
+            "join_waited_for_the_node": took >= 3.5,
+            "writes_during_the_mint": [w[0] for w in writes],
+            "every_write_under_a_second": max(w[1] for w in writes) < 1.0,
         },
     )
 

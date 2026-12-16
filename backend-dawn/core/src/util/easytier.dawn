@@ -48,8 +48,8 @@ pub effect EasyTier {
 }
 
 ## How long one CLI call may run. Enforced by coreutils `timeout`, because
-## std/io.run has no deadline of its own and a join runs inside a SQLite write
-## transaction, so a stuck child must not hold the lock.
+## std/io.run has no deadline of its own and a request must not wait on a stuck
+## node forever. No call is made while a SQLite transaction is open.
 pub const CLI_TIMEOUT_S: Int = 15
 
 # `timeout` exits 124 when it had to stop the child.

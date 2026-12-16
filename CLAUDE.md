@@ -69,7 +69,7 @@ dawnop-site/
 │   ├── build.sh                # 临时镜像跑测试 → 直接 build app/jvm
 │   ├── scripts/test_project.py # 生成同模块白盒测试镜像，不扩大私有 API
 │   ├── scripts/check_core.py   # native check 与源码依赖闭包门禁，含真实负控
-│   ├── scripts/contract_*.py   # 418 golden + 7 具名 skip，本地假七牛
+│   ├── scripts/contract_*.py   # 420 golden + 7 具名 skip，本地假七牛
 │   └── deploy/                # 既有部署与回滚脚本，S1 不改
 │   # backend-dawn.jar 与 lib/ 保持原位置，CI artifact 与部署接口不变
 ├── backend/                    # FastAPI（已 disable，回滚目标 + 契约参照）。逐文件树见 backend/
@@ -210,8 +210,10 @@ dawnop-site/
   `POST /api/net/tokens/revoke`、`GET /api/net/devices`、`POST /api/net/devices/delete`（需鉴权）；公开端
   `POST /api/net/join`，只认请求头 `X-Net-Token`，体 `{name}`，回 `{device_id, network_name, credential,
   peers, ssh_authorized_keys, expires_at}`（`no-store`，凭据私钥只此一次，不落库不进日志）。库里存明文与
-  `sha256`；未知码 404，过期/吊销/用尽 410。join 在一个即时事务里复核状态、用带条件的 UPDATE 扣次数、写设备行，
-  并调 `easytier-cli credential generate`，铸造失败整体回滚（不扣次数不留设备，回 502）；删设备先
+  `sha256`；未知码 404，过期/吊销/用尽 410。join 先只读复核码，再在**任何事务之外**调 `easytier-cli credential generate`
+  （外部命令不得持有 SQLite 写锁；节点卡住也不阻塞其它写），失败回 502 且不扣次数不留设备；随后一个短的即时事务复核状态、
+  用带条件的 UPDATE 扣次数、写设备行，这一步输了（并发抢最后一次、期间被吊销/过期）就对刚铸的凭据补一次 `revoke`
+  （补偿失败只记日志，仍回原本的 410/404），不留下无设备行的有效凭据；删设备先
   `credential revoke`（实测 ≤5 s 断线）再删行，凭据已自然过期的不调，`force` 容节点不可达。EasyTier 经
   `EasyTier` 效果调用（照 `Upstream`），生产 handler 用 `io.Proc` 以参数数组执行
   `timeout 15 easytier-cli -p <rpc> ...`（不经 shell；JVM 与 native 共用 core 里这一份）。
@@ -344,7 +346,7 @@ python3 scripts/check_config_defaults.py --mutants     # 负控：改真实输�
 
 # ---- 契约 golden（CI 每次 push 都跑，只需 Dawn 后端的 jar）----
 python3 backend-dawn/scripts/contract_run.py            # JVM：播种 fixture→起后端→跑四套
-backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各418、真实FTS与四负控
+backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各420、真实FTS与四负控
 python3 backend-dawn/scripts/contract_run.py --record   # 改了行为后重录，diff 进 review
 python3 backend-dawn/scripts/contract_run.py --only read
 backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进程防击穿、崩溃恢复与负控
