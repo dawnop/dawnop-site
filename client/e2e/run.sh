@@ -28,6 +28,8 @@ cd "$W" || exit 1
 P_LISTEN=27010 P_RPC_SRV=27020 P_RPC_AGENT=27021 P_RPC_CTRL=27022 P_JOIN=27030
 P_SOCKS_AGENT=27040 P_SOCKS_DAWNNET=27041 P_SOCKS_CTRL=27042 P_CANARY=27050 P_AGENT_SVC=27051
 NET=e2enet
+# dawnnet keeps its run state (and the extracted EasyTier) here, private to us.
+export DAWNNET_STATE_DIR="$W/state"
 # EasyTier binds a loopback SOCKS5 address to the lo device, which on some WSL2
 # kernels refuses connections. The default (127.0.0.1) is what ships; on such
 # hosts run with E2E_SOCKS_LISTEN=0.0.0.0 and skip the loopback-only check.
@@ -84,7 +86,7 @@ say "fake join service"
 python3 -I "$here/fakejoin.py" --port "$P_JOIN" --network "$NET" \
   --peer "tcp://127.0.0.1:$P_LISTEN" --cred "$C_DAWNNET" --cred "$C_DAWNNET2" --pubkey-file "$W/good.pub" >join.log 2>&1 &
 PIDS+=($!)
-sleep 1
+for _ in $(seq 1 30); do nc -z 127.0.0.1 "$P_JOIN" 2>/dev/null && break; sleep 0.5; done
 
 say "canary service on the dawnnet host (loopback only, not whitelisted)"
 python3 -I -m http.server "$P_CANARY" --bind 127.0.0.1 --directory "$W" >canary.log 2>&1 &
@@ -176,13 +178,13 @@ check "dawnnet socks5 reaches a service on the agent ($A_NODE_VIP:$P_AGENT_SVC)"
 say "status / leave"
 timeout 20 "$DAWNNET" status | tee status.out
 check "status shows the virtual IP" grep -q "$VIP" status.out
-WORK_BEFORE="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dawnnet-run-*' | wc -l)"
+WORK_BEFORE="$(find "$W/state" -maxdepth 1 -name 'run-*' | wc -l)"
 timeout 30 "$DAWNNET" leave
 check "status after leave says not running" not timeout 10 "$DAWNNET" status
 sleep 2
 check "dawnnet process exited" not kill -0 "$DAWNNET_PID"
-check "no easytier-core of dawnnet left behind" not pgrep -f '[d]awnnet-run-'
-check "temp work dir removed ($WORK_BEFORE before)" bash -c "test \"\$(find '${TMPDIR:-/tmp}' -maxdepth 1 -name 'dawnnet-run-*' | wc -l)\" -lt $WORK_BEFORE -o $WORK_BEFORE -eq 0"
+check "no easytier-core of dawnnet left behind" not pgrep -f "[s]tate/run-"
+check "work dir removed ($WORK_BEFORE before)" test "$(find "$W/state" -maxdepth 1 -name 'run-*' | wc -l)" -lt "$WORK_BEFORE"
 
 say "second join without --remote, stopped with SIGINT (Ctrl-C)"
 timeout 200 "$DAWNNET" join abcd-efgh --server "http://127.0.0.1:$P_JOIN" --name e2e-plain \
@@ -203,8 +205,9 @@ kill -INT "$(pgrep -P "$DAWNNET2_PID")"
 wait "$DAWNNET2_PID"
 code=$?
 check "SIGINT: dawnnet exits 0 (got $code)" test "$code" -eq 0
-check "SIGINT: no easytier-core of dawnnet left behind" not pgrep -f '[d]awnnet-run-'
-check "SIGINT: temp work dir removed" bash -c "test \"\$(find '${TMPDIR:-/tmp}' -maxdepth 1 -name 'dawnnet-run-*' | wc -l)\" -eq 0"
+check "SIGINT: no easytier-core of dawnnet left behind" not pgrep -f "[s]tate/run-"
+check "SIGINT: work dir removed" test "$(find "$W/state" -maxdepth 1 -name 'run-*' | wc -l)" -eq 0
+check "state dir is private (0700)" test "$(stat -c %a "$W/state")" = 700
 check "SIGINT: status says not running" not timeout 10 "$DAWNNET" status
 
 echo

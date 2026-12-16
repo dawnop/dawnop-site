@@ -18,6 +18,25 @@ separate program; it does not link against them.
   https://github.com/EasyTier/EasyTier/releases/tag/v2.6.4 by
   `scripts/fetch-easytier.sh`, which checks pinned SHA-256 values.
 
+### Windows: Packet.dll (Npcap) and wintun.dll
+
+Two extra DLLs sit in the official Windows archive and are bundled next to
+`easytier-core.exe`:
+
+- `Packet.dll` is the Packet API library of **Npcap** (Nmap Project,
+  Copyright (c) 2023 Insecure.Com LLC; file metadata says "The Packet API for
+  Windows"). `easytier-core.exe` imports it statically (checked in its PE import
+  table), so the program does not start without it, with or without `--tun`.
+  EasyTier ships it in its own release archive; dawnnet copies it from there
+  unchanged. Npcap is not free software: its license restricts redistribution
+  (see https://npcap.com/oem/ and https://npcap.com/#download). Whoever
+  publishes the Windows build of dawnnet must satisfy that license themselves,
+  or leave Windows builds out and let users install Npcap and use
+  `--easytier-bin`. This is an open licensing question, not a settled one.
+- `wintun.dll` (WireGuard LLC, https://www.wintun.net/) is only loaded for
+  `--tun`; the Wintun license permits redistribution of the unmodified DLL
+  with an application.
+
 Replacing the bundled EasyTier: pass `--easytier-bin PATH` to `dawnnet join`
 to use any compatible `easytier-core` (with `easytier-cli` next to it) instead
 of the embedded copy. The wintun driver (`wintun.dll`) is distributed by

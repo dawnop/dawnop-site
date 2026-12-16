@@ -29,6 +29,7 @@ virtual IP and keeps running. The network secret never reaches the device.
 | `--remote` | start the built-in SSH server for the administrator |
 | `--ssh-port PORT` | local port of that server, default a free port |
 | `--easytier-bin PATH` | use this `easytier-core` (with `easytier-cli` beside it) instead of the bundled one |
+| `--state-dir DIR` | private directory for run state (default: user cache dir; also `DAWNNET_STATE_DIR`; `status`/`leave` accept it too) |
 | `--bind-device=false` | do not bind sockets to the physical NIC (needed on WSL2 and some test setups) |
 
 ## What is exposed
@@ -52,6 +53,10 @@ From a machine in the network:
 ssh -o ProxyCommand="ncat --proxy 127.0.0.1:1080 --proxy-type socks5 %h %p" \
     -p <ssh-port> <user>@<virtual-ip> <command>
 ```
+
+`dawnnet licenses` prints the licenses of dawnnet, the bundled EasyTier (LGPL-3.0) and the Go dependencies, so the binary alone carries its notices.
+
+The run state (control secret, extracted binaries) lives in a directory that is created 0700 and, on every start, must be a real directory (no symlink), owned by the current user and closed to others, otherwise dawnnet refuses it. State files name their work directory only by a generated name and cleanup never deletes anything outside the state directory. On hosts without a user profile (WinPE) it falls back to a directory next to the executable, with the same checks, or pass `--state-dir`.
 
 ## Build
 
