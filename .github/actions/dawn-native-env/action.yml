@@ -1,0 +1,31 @@
+name: dawn native environment
+description: >-
+  GraalVM 21 plus the caches the native jobs share: both pinned Dawn toolchains
+  and the coursier java-deps. Run it after actions/checkout.
+
+inputs:
+  github-token:
+    description: Token for setup-graalvm's release lookups
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: graalvm/setup-graalvm@v1
+      with:
+        java-version: '21'
+        distribution: 'graalvm-community'
+        github-token: ${{ inputs.github-token }}
+
+    - name: cache the pinned dawn toolchains
+      uses: actions/cache@v4
+      with:
+        path: .dawn
+        key: dawn-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.dawn-version', '.dawn-version.sha256', 'scripts/fetch-dawn*.sh') }}
+
+    - name: cache java-deps
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/coursier
+        key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
+        restore-keys: coursier-
