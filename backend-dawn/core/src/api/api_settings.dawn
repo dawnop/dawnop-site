@@ -63,20 +63,20 @@ fn validate_settings(keys: List[String], m: Map[String, Json], i: Int) -> Result
         _ -> Err("${key} 应为字符串")
       }
     } else {
-    # unknown key is reported first (like FastAPI), even for a non-int value
-    match strict_int(m, key) {
-      Some(n) -> {
-        let _chk = repo_settings.check_setting(key, n)?
-        validate_settings(keys, m, i + 1)
-      }
-      None -> match repo_settings.range_of(key) {
-        None -> Err("未知配置项：${key}")
-        Some(pair) -> {
-          let (lo, hi) = pair
-          Err("${key} 应为 ${lo}~${hi} 的整数")
+      # unknown key is reported first (like FastAPI), even for a non-int value
+      match strict_int(m, key) {
+        Some(n) -> {
+          let _chk = repo_settings.check_setting(key, n)?
+          validate_settings(keys, m, i + 1)
+        }
+        None -> match repo_settings.range_of(key) {
+          None -> Err("未知配置项：${key}")
+          Some(pair) -> {
+            let (lo, hi) = pair
+            Err("${key} 应为 ${lo}~${hi} 的整数")
+          }
         }
       }
-    }
     }
   }
 
