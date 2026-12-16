@@ -112,8 +112,17 @@ sftp -P 2222 user@127.0.0.1
   address is copied by hand.
 - Test: `go test ./internal/tcnet/` (in-process relay) and `client/e2e/tailcat.sh`
   (real derper on 127.0.0.1, ssh exec, 10 MiB sftp, stranger key, address dies).
-- Not done yet: THIRD_PARTY notices for tailscale.com and its dependencies,
-  real WinPE test, relay admission control.
+- Output: only dawnnet's own lines by default. Both sides print a `[path] ...`
+  line every few seconds when the route changes (and once a minute otherwise):
+  `direct IP:PORT` or `via DERP <region>`, and on `connect` the round trip time
+  (from a disco ping; the remote side has no ping API, so no rtt there).
+  `--verbose` or `DAWNNET_DEBUG=1` adds tailscale's internal log.
+- `connect` binds the local port first (a busy port fails at once), prints
+  `ready` only after the remote has answered, and connections made before that
+  wait in the accept queue rather than being refused.
+- Shutdown (Ctrl-C or SIGTERM) is bounded to about 3 seconds even with live ssh
+  sessions; commands run by `remote` are killed as a process group on unix.
+- Not done yet: real WinPE test, relay admission control.
 
 ## Build
 
