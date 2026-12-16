@@ -9,6 +9,8 @@ import {
   DAWNNET_PLATFORMS,
   dawnnetFile,
   dawnnetUrl,
+  isAvailable,
+  DAWNNET_WINDOWS_BUNDLED,
   sumsUrl,
   parseSums,
 } from '../utils/dawnnet'
@@ -25,7 +27,12 @@ onMounted(async () => {
   }
 })
 
-const rows = DAWNNET_PLATFORMS.map((p) => ({ ...p, file: dawnnetFile(p), url: dawnnetUrl(p) }))
+const rows = DAWNNET_PLATFORMS.map((p) => ({
+  ...p,
+  file: dawnnetFile(p),
+  url: dawnnetUrl(p),
+  ok: isAvailable(p),
+}))
 
 const EASYTIER_SRC = 'https://github.com/EasyTier/EasyTier/tree/v2.6.4'
 </script>
@@ -59,8 +66,11 @@ const EASYTIER_SRC = 'https://github.com/EasyTier/EasyTier/tree/v2.6.4'
               <td>{{ r.osLabel }}</td>
               <td>{{ r.archLabel }}</td>
               <td>
-                <a class="net-dl" :href="r.url" download
+                <a v-if="r.ok" class="net-dl" :href="r.url" download
                   ><el-icon><Download /></el-icon>{{ r.file }}</a
+                >
+                <span v-else class="net-soon"
+                  >Windows 版即将提供；现可自备 easytier 配合 <code>--easytier-bin</code></span
                 >
               </td>
               <td v-if="hasSums" class="net-hash">
@@ -113,7 +123,12 @@ ssh -o ProxyCommand="ncat --proxy 127.0.0.1:1080 --proxy-type socks5 %h %p" \
       <pre class="net-code">
 X:\&gt; dawnnet-windows-amd64.exe join ABCD-EFGH --remote
 X:\&gt; dawnnet-windows-amd64.exe status</pre>
-
+      <p v-if="!DAWNNET_WINDOWS_BUNDLED" class="net-note">
+        Windows 版目前不内嵌 EasyTier：官方 Windows 包里带的 Packet.dll 属于
+        Npcap，许可不允许我们再分发，我们正在改为自编译（关闭 faketcp）的版本。在此之前请自备
+        <code>easytier-core.exe</code> 与 <code>easytier-cli.exe</code>（放在同一目录），运行
+        <code>dawnnet join ABCD-EFGH --easytier-bin 目录\easytier-core.exe</code>。
+      </p>
       <h3>其他选项</h3>
       <ul class="net-opts">
         <li><code>--name 名称</code> 在管理后台显示的设备名，默认取主机名</li>
@@ -220,6 +235,11 @@ X:\&gt; dawnnet-windows-amd64.exe status</pre>
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: bottom;
+}
+.net-soon {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: normal;
 }
 .net-note {
   color: var(--muted);
