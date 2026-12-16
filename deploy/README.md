@@ -539,3 +539,40 @@ KEEP 必须至少为 1；单引号与空格路径按 SQL 参数绑定，不经�
   用 `backend/scripts/sweep_qiniu_orphans.py` 清。
 - **没有恢复演练。** 上面那套恢复步骤是写出来的，没在生产上走过一遍。
   第一次跑它的时候就是出事的时候，这一点和回滚脚本一样（见「四、回滚安全链」）。
+
+---
+
+## 六、组网节点与客户端发布
+
+### 服务端节点
+
+生产跑一个独立的 EasyTier v2.6.4 节点（systemd 单元 `dawnop-easytier`，监听 11010），启动参数
+`--no-tun --secure-mode --private-mode`：它只做中继与凭据签发，不加入业务流量。`network_secret`
+只经单元的 `EnvironmentFile=` 进进程环境、不出现在命令行，也**从不下发给设备**；设备入网拿到的是
+节点用 `easytier-cli credential` 现签的短期凭据。云厂商防火墙需放行 `11010/tcp` 与 `11010/udp`。
+
+后端通过四个配置键接入（写在后端 `.env`）：
+`EASYTIER_CLI`（`easytier-cli` 路径）、`EASYTIER_RPC`（节点 RPC 地址）、`EASYTIER_NETWORK_NAME`
+（须与节点的网络名一致）、`EASYTIER_PEERS`（下发给设备的节点地址）。未配置时 `/api/net/*` 回 503。
+`POST /api/net/join` 是匿名端点，在 nginx 里有独立的按 IP 限流（zone 见主配置），不要把限流挂到
+`/api/` 整体上。
+
+### 发布 dawnnet 客户端
+
+`/net` 页的版本号与下载地址集中在 `frontend/src/utils/dawnnet.js`。二进制由 CI 的 `client` job
+交叉编译并作为 artifact `dawnnet` 上传。发版步骤：
+
+1. 取某个绿 main 提交的 artifact：`gh run download <run-id> -n dawnnet -D <空目录>`，逐个
+   `--version`（本机能跑的平台至少跑一个）和 `licenses`。
+2. 只为页面会展示下载的平台生成 `SHA256SUMS`（标准 `sha256sum` 输出，文件名即
+   `dawnnet-<os>-<arch>[.exe]`）。Windows 版在 `DAWNNET_WINDOWS_BUNDLED=false` 时页面不提供下载，
+   不要放进去。
+3. 传到服务器的 `/var/www/dawnop/dawnnet/<版本>/`（二进制 + `SHA256SUMS`）。**这个目录在
+   `dist/` 之外**，前端部署的 `rsync --delete` 碰不到它；nginx 用 `location ^~ /dawnnet/`
+   的 `alias` 同时在主站（同源提供 `SHA256SUMS`）和 `cdn.dawnop.com`（提供二进制，路径含版本号、
+   内容不可变）暴露它。这两处 nginx 配置在私有运维笔记里。
+4. 页面上的链接是 `https://cdn.dawnop.com/dawnnet/<版本>/<文件>`，校验和从
+   `https://dawnop.com/dawnnet/<版本>/SHA256SUMS` 读：校验值与二进制刻意走不同的源。
+   逐个下载并与 `SHA256SUMS` 核对。
+5. 升版本时放新的版本目录并改 `DAWNNET_VERSION`（走前端部署）；旧版本目录保留即可回滚。同一版本号
+   下覆盖文件前要刷新 CDN 对应目录（七牛刷新目录接口），否则边缘节点仍给旧字节；新建版本目录无需刷新。
