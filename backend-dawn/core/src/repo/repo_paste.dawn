@@ -1,21 +1,47 @@
-# Public Markdown and short-lived anonymous submission budgets. No reader log.
+# Public pastes (Markdown, code, plain text) and short-lived anonymous submission budgets. No reader log.
 use std/map
 use std/str
-use db/sql.{Db, SqlV, PInt, PStr, ColInt, ColStr, Cell, exec, execute, query, scalar_int, str_at, int_at, opt_int_at, first_map}
+use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_map, with_immediate_tx}
 use json/value.{Json}
-use util/jsonx.{obj, jint, jstr, jopt_int, paginated}
+use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str, paginated}
+use util/crypto.{eq_const}
 
-pub type Paste = { id: String, title: String, content: String, created_at: Int, expires_at: Option[Int], size_bytes: Int }
+pub type Paste = { id: String, title: String, content: String, created_at: Int, expires_at: Option[Int], size_bytes: Int, format: String, language: Option[String], visibility: String, burn_after_read: Bool }
+
+# Rendering formats and the code languages the frontend highlighter registers
+# (frontend/src/hljs.js). Anything else is refused at the API.
+pub const FORMATS: List[String] = ["markdown", "code", "text"]
+pub const LANGUAGES: List[String] = ["bash", "c", "cpp", "csharp", "css", "go", "java", "javascript", "json", "llvm", "markdown", "python", "rust", "sql", "typescript", "xml", "yaml"]
+pub const VISIBILITIES: List[String] = ["public", "unlisted"]
+# Columns every read selects, in the order `row` decodes them (the listing swaps
+# the body for a 160-character summary).
+const META: String = "created_at,expires_at,size_bytes,format,language,visibility,burn_after_read"
+fn col_types() -> List[Col] = [ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColInt]
+
 # key, default, maximum. Config changes never lift the hard body/wire ceiling.
 pub const LIMITS: List[(String, Int, Int)] = [
   ("max_bytes", 262144, 262144), ("source_minute", 5, 60),
   ("source_day", 30, 10000), ("source_day_bytes", 2097152, 104857600),
   ("global_day", 1000, 100000), ("global_day_bytes", 10485760, 1073741824),
   ("stored_count", 20000, 100000), ("stored_bytes", 104857600, 1073741824),
+  # 0/1 switch (the only key allowed to be 0): may a submitter choose "never expires".
+  ("allow_permanent", 0, 1),
 ]
+
+# Additive upgrade for databases created before a column existed.
+fn add_column(name: String, ddl: String) -> Result[Unit, String] !Db !io = {
+  let present = scalar_int("select count(*) from pragma_table_info('pastes') where name=?", [PStr(name)])?
+  if present == 0 { execute("alter table pastes add column " ++ ddl, [])? }
+  Ok(())
+}
 
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   let _a = execute("create table if not exists pastes (id text primary key, title text not null, content text not null, created_at integer not null, expires_at integer, size_bytes integer not null)", [])?
+  add_column("format", "format text not null default 'markdown'")?
+  add_column("language", "language text")?
+  add_column("visibility", "visibility text not null default 'public'")?
+  add_column("burn_after_read", "burn_after_read integer not null default 0")?
+  add_column("delete_token_hash", "delete_token_hash text")?
   let _b = execute("create index if not exists pastes_created on pastes(created_at desc, id desc)", [])?
   let _e = execute("create index if not exists pastes_expiry on pastes(expires_at)", [])?
   let _fts = execute("create virtual table if not exists paste_fts using fts5(title,content,content='pastes',content_rowid='rowid',tokenize='trigram')", [])?
@@ -40,31 +66,83 @@ pub fn limits_json(m: Map[String, Int]) -> Json = obj(map(LIMITS, spec => {
   (key, jint(unwrap_or(map.get(m, key), fallback)))
 }))
 
-fn row(r: List[Cell]) -> Paste = Paste { id = str_at(r, 0), title = str_at(r, 1), content = str_at(r, 2), created_at = int_at(r, 3), expires_at = opt_int_at(r, 4), size_bytes = int_at(r, 5) }
+fn row(r: List[Cell]) -> Paste = Paste { id = str_at(r, 0), title = str_at(r, 1), content = str_at(r, 2), created_at = int_at(r, 3), expires_at = opt_int_at(r, 4), size_bytes = int_at(r, 5), format = str_at(r, 6), language = opt_str_at(r, 7), visibility = str_at(r, 8), burn_after_read = bool_at(r, 9) }
 
-pub fn as_json(p: Paste) -> Json = obj([
-  ("id", jstr(p.id)), ("title", jstr(p.title)), ("content", jstr(p.content)),
+fn meta_pairs(p: Paste) -> List[(String, Json)] = [
+  ("id", jstr(p.id)), ("title", jstr(p.title)),
   ("created_at", jint(p.created_at)), ("expires_at", jopt_int(p.expires_at)), ("size_bytes", jint(p.size_bytes)),
-])
+  ("format", jstr(p.format)), ("language", jopt_str(p.language)), ("visibility", jstr(p.visibility)), ("burn_after_read", jbool(p.burn_after_read)),
+]
+
+pub fn as_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("content", jstr(p.content))])
+
+# The create response: the paste plus its delete token, which is never shown again.
+pub fn created_json(p: Paste, delete_token: String) -> Json = obj(meta_pairs(p) ++ [("content", jstr(p.content)), ("delete_token", jstr(delete_token))])
+
+# A burn-after-read paste before the reader confirmed: metadata only, no body.
+pub fn locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked", jbool(true))])
 
 pub fn by_id(id: String, now: Int, admin: Bool) -> Result[Option[Paste], String] !Db !io = {
-  let rs = query("select id,title,content,created_at,expires_at,size_bytes from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), PInt(if admin { 1 } else { 0 }), PInt(now)], [ColStr, ColStr, ColStr, ColInt, ColInt, ColInt])?
+  let rs = query("select id,title,content," ++ META ++ " from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), PInt(if admin { 1 } else { 0 }), PInt(now)], col_types())?
   Ok(first_map(rs, r => row(r)))
 }
 
-pub fn listing(now: Int, admin: Bool, q: String, status: String, after: Int, before: Int, page: Int, size: Int) -> Result[Json, String] !Db !io = {
-  let where = " where (?=1 or expires_at is null or expires_at>?) and (?='' or instr(lower(title),lower(?))>0 or instr(lower(content),lower(?))>0) and (?='' or (?='active' and (expires_at is null or expires_at>?)) or (?='expired' and expires_at<=?) or (?='permanent' and expires_at is null)) and (?=0 or created_at>=?) and (?=0 or created_at<=?)"
-  let ps: List[SqlV] = [PInt(if admin { 1 } else { 0 }), PInt(now), PStr(q), PStr(q), PStr(q), PStr(status), PStr(status), PInt(now), PStr(status), PInt(now), PStr(status), PInt(after), PInt(after), PInt(before), PInt(before)]
+# Does the presented token hash match the stored one? Constant time; a paste
+# without a stored hash (created before tokens existed) never matches.
+pub fn token_matches(id: String, token_hash: String) -> Result[Bool, String] !Db !io = {
+  let rs = query("select delete_token_hash from pastes where id=?", [PStr(id)], [ColStr])?
+  Ok(match first_map(rs, r => opt_str_at(r, 0)) { Some(Some(h)) -> token_hash != "" && eq_const(h, token_hash)
+    _ -> false })
+}
+
+pub type Read = { paste: Paste, creator: Bool, locked: Bool }
+
+# Public read. A burn-after-read paste is removed by the first read that is not
+# the creator's (valid delete token) and that asked to consume it. The select
+# and the delete share one immediate transaction, so two concurrent readers
+# cannot both receive the body. Without `consume` it comes back locked.
+pub fn read_public(id: String, now: Int, token_hash: String, consume: Bool) -> Result[Option[Read], String] !Db !io =
+  match by_id(id, now, false)? {
+    None -> Ok(None)
+    Some(p) -> {
+      let creator = token_hash != "" && token_matches(id, token_hash)?
+      if not p.burn_after_read || creator { Ok(Some(Read { paste = p, creator = creator, locked = false })) }
+      else if not consume { Ok(Some(Read { paste = p, creator = false, locked = true })) }
+      else {
+        with_immediate_tx(() => match by_id(id, now, false)? {
+          None -> Ok(None)
+          Some(q) -> {
+            let n = exec("delete from pastes where id=?", [PStr(id)])?
+            Ok(if n == 1 { Some(Read { paste = q, creator = false, locked = false }) } else { None })
+          }
+        })
+      }
+    }
+  }
+
+# Delete by creator token. False for unknown id or wrong token alike.
+pub fn delete_with_token(id: String, token_hash: String) -> Result[Bool, String] !Db !io =
+  with_immediate_tx(() => {
+    if not token_matches(id, token_hash)? { return Ok(false) }
+    let n = exec("delete from pastes where id=?", [PStr(id)])?
+    Ok(n == 1)
+  })
+
+# burn: -1 any, 0 only normal, 1 only burn-after-read. Public callers always see
+# only listed (visibility public), non-burn pastes.
+pub fn listing(now: Int, admin: Bool, q: String, status: String, after: Int, before: Int, format: String, visibility: String, burn: Int, page: Int, size: Int) -> Result[Json, String] !Db !io = {
+  let where = " where (?=1 or expires_at is null or expires_at>?) and (?='' or instr(lower(title),lower(?))>0 or instr(lower(content),lower(?))>0) and (?='' or (?='active' and (expires_at is null or expires_at>?)) or (?='expired' and expires_at<=?) or (?='permanent' and expires_at is null)) and (?=0 or created_at>=?) and (?=0 or created_at<=?) and (?='' or format=?) and (?='' or visibility=?) and (?<0 or burn_after_read=?) and (?=1 or (visibility='public' and burn_after_read=0))"
+  let ps: List[SqlV] = [PInt(if admin { 1 } else { 0 }), PInt(now), PStr(q), PStr(q), PStr(q), PStr(status), PStr(status), PInt(now), PStr(status), PInt(now), PStr(status), PInt(after), PInt(after), PInt(before), PInt(before), PStr(format), PStr(format), PStr(visibility), PStr(visibility), PInt(burn), PInt(burn), PInt(if admin { 1 } else { 0 })]
   let indexed = len(code_points(q)) >= 3
   let filter = where ++ (if indexed { " and rowid in (select rowid from paste_fts where paste_fts match ?)" } else { "" })
   let empty: List[SqlV] = []
   let params: List[SqlV] = ps ++ (if indexed { [PStr("\"" ++ join(str.split(q, "\""), "\"\"") ++ "\"")] } else { empty })
   let total = scalar_int("select count(*) from pastes" ++ filter, params)?
   # Never fetch full bodies for a listing. Search inputs and result pages are bounded.
-  let rs = query("select id,title,substr(content,1,160),created_at,expires_at,size_bytes from pastes" ++ filter ++ " order by created_at desc,id desc limit ? offset ?", params ++ [PInt(size), PInt((page - 1) * size)], [ColStr, ColStr, ColStr, ColInt, ColInt, ColInt])?
+  let rs = query("select id,title,substr(content,1,160)," ++ META ++ " from pastes" ++ filter ++ " order by created_at desc,id desc limit ? offset ?", params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
   Ok(paginated(total, page, size, map(rs, r => {
     let p = row(r)
-    obj([("id", jstr(p.id)), ("title", jstr(p.title)), ("summary", jstr(p.content)), ("created_at", jint(p.created_at)), ("expires_at", jopt_int(p.expires_at)), ("size_bytes", jint(p.size_bytes))])
+    obj(meta_pairs(p) ++ [("summary", jstr(p.content))])
   })))
 }
 

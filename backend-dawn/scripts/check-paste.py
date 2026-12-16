@@ -64,8 +64,9 @@ def main():
             source=None,
             admin=False,
             data=None,
+            headers=None,
         ):
-            headers = {}
+            headers = dict(headers or {})
             if body is not None:
                 data = json.dumps(body, ensure_ascii=True).encode()
             if data is not None:
@@ -128,7 +129,9 @@ def main():
             assert len(p["id"]) == 32 and p["content"] == source_text
             assert p["size_bytes"] == len(source_text.encode())
             assert p["expires_at"] - p["created_at"] == 7 * 86400
-            assert request("/" + p["id"]) == p
+            public_view = {k: v for k, v in p.items() if k != "delete_token"}
+            assert len(p["delete_token"]) == 32
+            assert request("/" + p["id"]) == public_view
             assert request("/" + p["id"] + "/raw") == source_text
             listing = request("?q=中文")
             assert request("?q=script")["total"] == 1
@@ -142,7 +145,18 @@ def main():
                 "created_at",
                 "expires_at",
                 "size_bytes",
+                "format",
+                "language",
+                "visibility",
+                "burn_after_read",
+                "delete_token",
             }
+            assert (p["format"], p["language"], p["visibility"]) == (
+                "markdown",
+                None,
+                "public",
+            )
+            assert p["burn_after_read"] is False
             for body in (
                 {},
                 {"content": "  \n"},
@@ -251,6 +265,190 @@ def main():
             assert not sql("select id from pastes where expires_at<=0")
             assert len(sql("select * from paste_budgets")) == before
             post(status=429, source="192.0.2.30")
+            setting(source_day=100, source_minute=60)
+            s = "192.0.2.50"
+            # Formats, languages, visibility, lifetimes.
+            c = post(
+                "print(1)\n",
+                format="code",
+                language="python",
+                visibility="unlisted",
+                expires_in=3600,
+                source=s,
+            )
+            assert (c["format"], c["language"], c["visibility"]) == (
+                "code",
+                "python",
+                "unlisted",
+            )
+            assert c["expires_at"] - c["created_at"] == 3600
+            assert request("/" + c["id"])["content"] == "print(1)\n"
+            assert request("?q=print")["total"] == 0, "unlisted must not be searchable"
+            assert request("?format=code")["total"] == 0
+            assert request("/admin?visibility=unlisted", admin=True)["total"] == 1
+            assert request("/admin?format=code&burn=0", admin=True)["total"] == 1
+            t = post(
+                "plain\n", format="text", language=None, expires_in=2592000, source=s
+            )
+            assert t["language"] is None and request("?format=text")["total"] == 1
+            assert request("?format=markdown")["total"] >= 1
+            request("?format=pdf", 422)
+            request("/admin?visibility=x", 422, admin=True)
+            request("/admin?burn=2", 422, admin=True)
+            for body in (
+                {"format": "pdf"},
+                {"format": 1},
+                {"format": "text", "language": "python"},
+                {"format": "code", "language": "cobol"},
+                {"format": "code", "language": 3},
+                {"visibility": "secret"},
+                {"burn_after_read": "yes"},
+                {"expires_in": 5},
+                {"expires_in": 3600.0},
+                {"expires_in": 3600, "days": 1},
+                {"expires_in": 0},
+            ):
+                request(
+                    status=422, method="POST", body={"content": "x", **body}, source=s
+                )
+            assert request("/config") == {"max_bytes": 262144, "allow_permanent": False}
+            setting(allow_permanent=1)
+            assert request("/config")["allow_permanent"] is True
+            forever = post("keep", expires_in=0, source=s)
+            assert forever["expires_at"] is None
+            setting(allow_permanent=0)
+            request(
+                "/admin/settings",
+                422,
+                "PUT",
+                {**request("/admin/settings", admin=True), "max_bytes": 0},
+                admin=True,
+            )
+            # Delete tokens: wrong, missing and unknown ids answer identically.
+            d = post("bye", source=s)
+            tok = {"X-Paste-Delete-Token": d["delete_token"]}
+            nope = request("/" + "0" * 32 + "/delete", 404, "POST", {})
+            assert request("/" + d["id"] + "/delete", 404, "POST", {}) == nope
+            assert (
+                request(
+                    "/" + d["id"] + "/delete",
+                    404,
+                    "POST",
+                    {},
+                    headers={"X-Paste-Delete-Token": "wrong"},
+                )
+                == nope
+            )
+            assert (
+                request(
+                    "/" + d["id"] + "/delete",
+                    404,
+                    "POST",
+                    {},
+                    headers={"X-Paste-Delete-Token": d["delete_token"][::-1]},
+                )
+                == nope
+            )
+            request("/" + t["id"] + "/delete", 404, "POST", {}, headers=tok)
+            assert request("/" + d["id"] + "/delete", 200, "POST", {}, headers=tok) == {
+                "ok": True
+            }
+            request("/" + d["id"], 404)
+            request("/" + d["id"] + "/delete", 404, "POST", {}, headers=tok)
+            stored = sql("select delete_token_hash from pastes where id=?", (t["id"],))[
+                0
+            ][0]
+            assert len(stored) == 64 and stored != t["delete_token"]
+
+            def cache_control(path, method="GET", body=None, headers=None):
+                hs = dict(headers or {}, **{"X-Real-IP": s})
+                data = None
+                if body is not None:
+                    data = json.dumps(body).encode()
+                    hs["Content-Type"] = "application/json"
+                req = urllib.request.Request(
+                    base + "/api/pastes" + path, data=data, headers=hs, method=method
+                )
+                with OPENER.open(req, timeout=15) as resp:
+                    return resp.headers.get("Cache-Control")
+
+            # Burn after read: hidden from the public list; locked until confirmed; one winner.
+            b = post("secret", burn_after_read=True, source=s)
+            # One-shot material is never cacheable: the 201 with the delete token, the
+            # locked view, the creator's view and raw; ordinary pastes are untouched.
+            assert cache_control("", "POST", {"content": "x"}) == "no-store"
+            assert cache_control("/" + b["id"]) == "no-store"
+            creator = {"X-Paste-Delete-Token": b["delete_token"]}
+            assert cache_control("/" + b["id"], headers=creator) == "no-store"
+            assert cache_control("/" + b["id"] + "/raw", headers=creator) == "no-store"
+            assert cache_control("/" + t["id"]) is None
+            assert b["burn_after_read"] is True
+            assert request("?q=secret")["total"] == 0
+            assert request("/admin?burn=1", admin=True)["total"] == 1
+            locked = request("/" + b["id"])
+            assert locked["locked"] is True and "content" not in locked
+            assert (
+                request(
+                    "/" + b["id"], headers={"X-Paste-Delete-Token": b["delete_token"]}
+                )["content"]
+                == "secret"
+            )
+            assert (
+                request(
+                    "/" + b["id"] + "?confirm=1",
+                    headers={"X-Paste-Delete-Token": b["delete_token"]},
+                )["content"]
+                == "secret"
+            )
+            assert request("/admin/" + b["id"], admin=True)["burn_after_read"] is True
+            assert sql("select count(*) from pastes where id=?", (b["id"],))[0][0] == 1
+
+            def read_burn(_):
+                try:
+                    return request("/" + b["id"] + "?confirm=1")["content"]
+                except AssertionError as e:
+                    assert e.args[0][2] == 404, e
+                    return None
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                winners = [v for v in pool.map(read_burn, range(10)) if v]
+            assert winners == ["secret"], winners
+            request("/" + b["id"] + "?confirm=1", 404)
+            assert sql("select count(*) from pastes where id=?", (b["id"],))[0][0] == 0
+            # Raw consumes too; the creator's raw read does not.
+            r = post("rawburn", burn_after_read=True, source=s)
+            assert (
+                request(
+                    "/" + r["id"] + "/raw",
+                    headers={"X-Paste-Delete-Token": r["delete_token"]},
+                )
+                == "rawburn"
+            )
+            assert request("/" + r["id"] + "/raw") == "rawburn"
+            request("/" + r["id"] + "/raw", 404)
+            # An old database gains the columns through --migrate and keeps its rows.
+            old = work / "old.db"
+            shutil.copy(db, old)
+            with sqlite3.connect(old) as oc:
+                oc.execute("drop table paste_fts")
+                oc.execute("drop table pastes")
+                oc.execute(
+                    "create table pastes (id text primary key, title text not null, content text not null, created_at integer not null, expires_at integer, size_bytes integer not null)"
+                )
+                oc.execute(
+                    "insert into pastes values ('legacy','L','old body',1,null,8)"
+                )
+            contract_run.env_file(work / "old.env", old, port)
+            old_env = dict(env, DAWNOP_ENV=str(work / "old.env"))
+            result = subprocess.run(
+                command + ["--migrate"], env=old_env, capture_output=True, timeout=60
+            )
+            assert result.returncode == 0, result.stderr.decode()
+            with sqlite3.connect(old) as oc:
+                row = oc.execute(
+                    "select format,language,visibility,burn_after_read,delete_token_hash from pastes where id='legacy'"
+                ).fetchone()
+            assert row == ("markdown", None, "public", 0, None), row
             print(
                 "PASS: public Markdown, auth, UTF-8, byte/title/expiry limits, source/global/capacity quotas, IPv6, concurrency, restart, deletion and timer"
             )

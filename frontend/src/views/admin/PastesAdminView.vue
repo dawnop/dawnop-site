@@ -6,6 +6,9 @@ import { useIsMobile } from '../../composables/useIsMobile'
 import { adminSettings, loadAdminSettings } from '../../store/adminSettings'
 import ListPager from '../../components/ListPager.vue'
 import MarkdownDocument from '../../components/MarkdownDocument.vue'
+import PasteCode from '../../components/PasteCode.vue'
+import { FORMATS, formatTag } from '../../utils/pasteMeta'
+import { pasteRowTitle } from '../../utils/pasteExcerpt'
 import { fmtBytes, fmtDateTime } from '../../utils/format'
 const items = ref([]),
   total = ref(0),
@@ -16,6 +19,9 @@ const items = ref([]),
   error = ref(false)
 const search = ref(''),
   status = ref(''),
+  format = ref(''),
+  visibility = ref(''),
+  burn = ref(''),
   dates = ref(null),
   counts = ref({ count: 0, bytes: 0, expired: 0 })
 const view = ref(null),
@@ -35,7 +41,7 @@ const allSelected = computed({
   },
 })
 function title(row) {
-  return row.title || row.summary.split('\n').find((line) => line.trim()) || row.id
+  return pasteRowTitle(row)
 }
 let revision = 0
 async function load() {
@@ -51,6 +57,9 @@ async function load() {
         size: size.value,
         q: search.value,
         status: status.value,
+        ...(format.value ? { format: format.value } : {}),
+        ...(visibility.value ? { visibility: visibility.value } : {}),
+        ...(burn.value !== '' ? { burn: burn.value } : {}),
         ...(dates.value
           ? {
               after: Math.floor(dates.value[0] / 1000),
@@ -136,6 +145,35 @@ onMounted(load)
             <el-option label="已到期" value="expired" />
             <el-option label="永久" value="permanent" />
           </el-select>
+          <el-select
+            v-model="format"
+            aria-label="格式"
+            placeholder="全部格式"
+            clearable
+            @change="filter"
+          >
+            <el-option v-for="f in FORMATS" :key="f.value" :label="f.label" :value="f.value" />
+          </el-select>
+          <el-select
+            v-model="visibility"
+            aria-label="可见性"
+            placeholder="全部可见性"
+            clearable
+            @change="filter"
+          >
+            <el-option label="公开列表" value="public" />
+            <el-option label="仅链接" value="unlisted" />
+          </el-select>
+          <el-select
+            v-model="burn"
+            aria-label="阅后即焚"
+            placeholder="全部"
+            clearable
+            @change="filter"
+          >
+            <el-option label="阅后即焚" :value="1" />
+            <el-option label="非阅后即焚" :value="0" />
+          </el-select>
           <el-date-picker
             v-model="dates"
             type="daterange"
@@ -180,6 +218,17 @@ onMounted(load)
             ><el-button link type="primary" class="paste-name" @click="show(row)">{{
               title(row)
             }}</el-button></template
+          ></el-table-column
+        >
+        <el-table-column label="类型" width="170"
+          ><template #default="{ row }"
+            ><el-tag size="small" effect="plain">{{ formatTag(row) }}</el-tag>
+            <el-tag v-if="row.visibility === 'unlisted'" size="small" type="info" class="row-tag"
+              >仅链接</el-tag
+            >
+            <el-tag v-if="row.burn_after_read" size="small" type="warning" class="row-tag"
+              >阅后即焚</el-tag
+            ></template
           ></el-table-column
         >
         <el-table-column label="创建" width="165"
@@ -228,6 +277,8 @@ onMounted(load)
               >
             </div>
             <p class="mobile-meta">
+              {{ formatTag(row) }}{{ row.visibility === 'unlisted' ? ' · 仅链接' : ''
+              }}{{ row.burn_after_read ? ' · 阅后即焚' : '' }} ·
               {{ fmtDateTime(row.created_at * 1000) }} · {{ fmtBytes(row.size_bytes) }}
             </p>
             <div class="mobile-bottom">
@@ -263,15 +314,33 @@ onMounted(load)
       width="min(880px, 94vw)"
       @close="view = null"
       ><template v-if="view"
-        ><el-radio-group v-model="mode" size="small"
+        ><el-radio-group v-if="view.format === 'markdown'" v-model="mode" size="small"
           ><el-radio-button label="预览" /><el-radio-button label="原文" /></el-radio-group
-        ><MarkdownDocument v-if="mode === '预览'" :source="view.content" class="detail" />
-        <pre v-else class="source">{{ view.content }}</pre>
-      </template></el-dialog
-    >
+        ><MarkdownDocument
+          v-if="view.format === 'markdown' && mode === '预览'"
+          :source="view.content"
+          class="detail"
+        />
+        <pre v-else-if="view.format === 'markdown'" class="source">{{ view.content }}</pre>
+        <PasteCode
+          v-else
+          class="source-code"
+          :source="view.content"
+          :language="view.format === 'code' ? view.language || '' : ''"
+        /> </template
+    ></el-dialog>
   </div>
 </template>
 <style scoped>
+.row-tag {
+  margin-left: 4px;
+}
+.source-code {
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
 .admin-toolbar,
 .search-controls,
 .bulk-actions {

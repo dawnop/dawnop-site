@@ -1,0 +1,102 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use db/sql.{PNull}
+use json/value.{JObj, JInt}
+# ---- tests ----
+
+fn legacy_db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _t = with_jdbc(c, () => exec("create table pastes (id text primary key, title text not null, content text not null, created_at integer not null, expires_at integer, size_bytes integer not null)", []))
+  let _o = with_jdbc(c, () => exec("insert into pastes values ('old', 'Old', '# hi', 100, null, 4)", []))
+  c
+}
+
+fn fresh_db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => ensure_schema())
+  c
+}
+
+fn put(c: DbConn, id: String, format: String, visibility: String, burn: Int, hash: String) -> Unit !io = {
+  let _i = with_jdbc(c, () => exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash) values(?,?,?,?,?,?,?,?,?,?,?)", [PStr(id), PStr(id), PStr("body " ++ id), PInt(100), PNull, PInt(7), PStr(format), PNull, PStr(visibility), PInt(burn), PStr(hash)]))
+}
+
+fn total(r: Result[Json, String]) -> Int =
+  match r { Ok(JObj(m)) -> match map.get(m, "total") { Some(JInt(n)) -> n
+    _ -> -1 }
+    _ -> -1 }
+
+test "an old database gains the new columns with defaults and keeps its rows" {
+  let c = legacy_db()
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert with_jdbc(c, () => scalar_int("select count(*) from pragma_table_info('pastes') where name in ('format','language','visibility','burn_after_read','delete_token_hash')", [])) == Ok(5)
+  match with_jdbc(c, () => by_id("old", 200, false)) {
+    Ok(Some(p)) -> {
+      assert p.format == "markdown"
+      assert p.language == None
+      assert p.visibility == "public"
+      assert not p.burn_after_read
+      assert p.content == "# hi"
+    }
+    _ -> { assert false }
+  }
+}
+
+test "a paste without a stored token hash can never be deleted or read as creator" {
+  let c = legacy_db()
+  let _m = with_jdbc(c, () => ensure_schema())
+  assert with_jdbc(c, () => delete_with_token("old", "x")) == Ok(false)
+  assert with_jdbc(c, () => delete_with_token("old", "")) == Ok(false)
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(1)
+}
+
+test "delete needs the matching token and fails the same way otherwise" {
+  let c = fresh_db()
+  put(c, "a", "text", "public", 0, "hash-a")
+  assert with_jdbc(c, () => delete_with_token("a", "hash-b")) == Ok(false)
+  assert with_jdbc(c, () => delete_with_token("a", "")) == Ok(false)
+  assert with_jdbc(c, () => delete_with_token("missing", "hash-a")) == Ok(false)
+  assert with_jdbc(c, () => delete_with_token("a", "hash-a")) == Ok(true)
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(0)
+}
+
+test "burn after read is consumed once and only by a confirmed non-creator read" {
+  let c = fresh_db()
+  put(c, "b", "text", "unlisted", 1, "hash-b")
+  match with_jdbc(c, () => read_public("b", 200, "", false)) {
+    Ok(Some(r)) -> { assert r.locked }
+    _ -> { assert false }
+  }
+  match with_jdbc(c, () => read_public("b", 200, "hash-b", true)) {
+    Ok(Some(r)) -> {
+      assert r.creator
+      assert not r.locked
+    }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(1)
+  match with_jdbc(c, () => read_public("b", 200, "wrong", true)) {
+    Ok(Some(r)) -> { assert r.paste.content == "body b" }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(0)
+  match with_jdbc(c, () => read_public("b", 200, "", true)) {
+    Ok(None) -> { assert true }
+    _ -> { assert false }
+  }
+}
+
+test "public listings hide unlisted and burn pastes; admin sees them and filters work" {
+  let c = fresh_db()
+  put(c, "pub", "markdown", "public", 0, "h1")
+  put(c, "unl", "code", "unlisted", 0, "h2")
+  put(c, "brn", "text", "public", 1, "h3")
+  assert total(with_jdbc(c, () => listing(200, false, "", "", 0, 0, "", "", -1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, false, "body", "", 0, 0, "", "", -1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, false, "", "", 0, 0, "code", "unlisted", 1, 1, 20))) == 0
+  assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "", -1, 1, 20))) == 3
+  assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "code", "", -1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "unlisted", -1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "", 1, 1, 20))) == 1
+  assert total(with_jdbc(c, () => listing(200, true, "", "", 0, 0, "", "", 0, 1, 20))) == 2
+}
