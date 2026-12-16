@@ -1,5 +1,6 @@
-# Network join tokens and the devices that joined with them: the two tables and
-# the SQL that reads and writes them. Business rules (who may join, quota, the
+# Network join tokens, the devices that joined with them and the remote
+# sessions published under them: the three tables and the SQL that reads and
+# writes them. Business rules (who may join, quota, the
 # credential call) live in svc/net; this module only knows rows.
 #
 # Like the upload links, these tables are created by the Dawn backend itself
@@ -32,13 +33,16 @@ pub type NetDevice = {
 
 const DDL_TOKENS: String = "create table if not exists net_tokens (id integer primary key, token text not null, token_hash text not null unique, note text not null default '', created_at text not null, expires_at integer not null, max_uses integer not null, used integer not null default 0, revoked integer not null default 0)"
 
+const DDL_REMOTES: String = "create table if not exists net_remotes (id integer primary key, remote_id text not null unique, token_id integer not null, name text not null, address text not null, created_at text not null, expires_at integer not null, last_seen integer not null)"
+
 const DDL_DEVICES: String = "create table if not exists net_devices (id integer primary key, device_id text not null unique, token_id integer not null, name text not null, created_at text not null, expires_at integer not null)"
 
-## Create the two tables when they are missing. Explicit prepare migration;
+## Create the tables when they are missing. Explicit prepare migration;
 ## requests require this schema to exist already.
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   let _t = execute(DDL_TOKENS, [])?
   let _d = execute(DDL_DEVICES, [])?
+  let _r = execute(DDL_REMOTES, [])?
   Ok(())
 }
 
@@ -142,5 +146,90 @@ pub fn list_devices() -> Result[List[NetDevice], String] !Db !io = {
 ## Delete a device row. False when no such device exists.
 pub fn delete_device(id: Int) -> Result[Bool, String] !Db !io = {
   let n = exec("delete from net_devices where id = ?", [PInt(id)])?
+  Ok(n > 0)
+}
+
+# ---- remote sessions ----
+
+## One published remote session. `address` is the Tailcat address the remote
+## side printed; it only reaches the remote's ssh handshake, the ssh keys are
+## the real gate. `last_seen` is the last heartbeat (epoch seconds).
+pub type NetRemote = {
+  id: Int,
+  remote_id: String,
+  token_id: Int,
+  name: String,
+  address: String,
+  created_at: String,
+  expires_at: Int,
+  last_seen: Int,
+}
+
+## A remote joined with the code it was published under, for the admin list.
+pub type NetRemoteRow = { remote: NetRemote, token: String }
+
+const REMOTE_COLS: String = "id, remote_id, token_id, name, address, created_at, expires_at, last_seen"
+
+fn remote_cols() -> List[Col] = [ColInt, ColStr, ColInt, ColStr, ColStr, ColStr, ColInt, ColInt]
+
+fn remote_of(r: List[Cell]) -> NetRemote =
+  NetRemote {
+    id = int_at(r, 0),
+    remote_id = str_at(r, 1),
+    token_id = int_at(r, 2),
+    name = str_at(r, 3),
+    address = str_at(r, 4),
+    created_at = str_at(r, 5),
+    expires_at = int_at(r, 6),
+    last_seen = int_at(r, 7),
+  }
+
+pub fn insert_remote(remote_id: String, token_id: Int, name: String, address: String, now: Int, expires_at: Int) -> Result[NetRemote, String] !Db !io = {
+  let _t = require_tx("net remote insert")?
+  let _i = exec("insert into net_remotes (remote_id, token_id, name, address, created_at, expires_at, last_seen) values (?, ?, ?, ?, datetime('now'), ?, ?)",
+    [PStr(remote_id), PInt(token_id), PStr(name), PStr(address), PInt(expires_at), PInt(now)])?
+  let rows = query("select ${REMOTE_COLS} from net_remotes where remote_id = ?", [PStr(remote_id)], remote_cols())?
+  match first_map(rows, r => remote_of(r)) {
+    Some(d) -> Ok(d)
+    None -> Err("inserted net remote vanished: ${remote_id}")
+  }
+}
+
+## Drop sessions that ended long ago, so the table does not grow without bound.
+pub fn purge_remotes(older_than: Int) -> Result[Int, String] !Db !io =
+  exec("delete from net_remotes where expires_at < ?", [PInt(older_than)])
+
+## Record a heartbeat, but only for a session of this token that has not
+## expired. False when there is no such live session.
+pub fn touch_remote(remote_id: String, token_id: Int, now: Int) -> Result[Bool, String] !Db !io = {
+  let n = exec("update net_remotes set last_seen = ? where remote_id = ? and token_id = ? and expires_at > ?",
+    [PInt(now), PStr(remote_id), PInt(token_id), PInt(now)])?
+  Ok(n == 1)
+}
+
+## Delete a session of this token. False when it was already gone.
+pub fn delete_remote_of(remote_id: String, token_id: Int) -> Result[Bool, String] !Db !io = {
+  let n = exec("delete from net_remotes where remote_id = ? and token_id = ?", [PStr(remote_id), PInt(token_id)])?
+  Ok(n > 0)
+}
+
+## The sessions of one token that have not expired and whose last heartbeat is
+## at or after `alive_since`, newest first.
+pub fn live_remotes(token_id: Int, now: Int, alive_since: Int) -> Result[List[NetRemote], String] !Db !io = {
+  let rows = query("select ${REMOTE_COLS} from net_remotes where token_id = ? and expires_at > ? and last_seen >= ? order by id desc",
+    [PInt(token_id), PInt(now), PInt(alive_since)], remote_cols())?
+  Ok(map(rows, r => remote_of(r)))
+}
+
+## Every session with its code, newest first.
+pub fn list_remotes() -> Result[List[NetRemoteRow], String] !Db !io = {
+  let rows = query("select r.id, r.remote_id, r.token_id, r.name, r.address, r.created_at, r.expires_at, r.last_seen, coalesce(t.token, '') from net_remotes r left join net_tokens t on t.id = r.token_id order by r.id desc",
+    [], remote_cols() ++ [ColStr])?
+  Ok(map(rows, r => NetRemoteRow { remote = remote_of(r), token = str_at(r, 8) }))
+}
+
+## Force a session closed by its row id. False when no such session exists.
+pub fn delete_remote(id: Int) -> Result[Bool, String] !Db !io = {
+  let n = exec("delete from net_remotes where id = ?", [PInt(id)])?
   Ok(n > 0)
 }

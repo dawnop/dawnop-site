@@ -557,6 +557,28 @@ KEEP 必须至少为 1；单引号与空格路径按 SQL 参数绑定，不经�
 `POST /api/net/join` 是匿名端点，在 nginx 里有独立的按 IP 限流（zone 见主配置），不要把限流挂到
 `/api/` 整体上。
 
+### 远程控制（`dawnnet remote` / `connect`，Tailcat 传输）
+
+入网码的第二种用法：持码机器公布自己的 Tailcat 地址，管理员侧用同一个码取回地址并经 ssh/sftp 控制。
+后端只存地址与心跳（表 `net_remotes`，由 `--migrate` 建），不碰流量；流量走自建 derper 中继。
+后端配置键（写在后端 `.env`，**缺主机或端口则 `/api/net/remote/*` 与 `/api/net/remotes*` 回 503**，
+其它功能不受影响；入网码的签发/吊销只要 EasyTier 或中继任一已配置就可用）：
+
+- `TAILCAT_DERP_HOST` 中继主机名或 IP，`TAILCAT_DERP_PORT` 中继 TLS 端口（必须配置）；
+- `TAILCAT_DERP_CERT_PIN` 自签证书时的 `sha256-raw:<hex>`（derper 启动日志里的 `CertName`），中继用
+  客户端系统信任的证书时留空；
+- `TAILCAT_DERP_STUN_PORT` 中继的 UDP STUN 端口，默认 3478，`-1` 表示没有。**STUN 必须开**：关闭时强制
+  经中继的握手选不出 home DERP。
+
+授权公钥复用全局设置的 `net_authorized_keys`（为空则 register/config 回 503，不扣次数）。会话最长
+12 小时（并不超过入网码的过期时间），心跳 20 秒一次，3 个周期（60 秒）没有心跳即不再被 lookup 返回。
+新端点：`GET /api/net/remote/config`、`POST /api/net/remote/{register,heartbeat,close}`、
+`GET /api/net/remote/lookup`，全部匿名、只认 `X-Net-Token`。**nginx 建议**：像 `/api/net/join` 一样
+给 `/api/net/remote/` 一个独立的按 IP 限流 zone（码只有 40 位，lookup/config 是猜码的探针；
+heartbeat 每台 3 次/分钟，故 burst 要留余量，建议 `rate=30r/m burst=20` 量级），响应都已带
+`Cache-Control: no-store`，不要在 nginx 里缓存。derper 的部署（独立进程、非 443 端口、systemd 限额、
+STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HTTP 反代后面。
+
 ### 发布 dawnnet 客户端
 
 `/net` 页的版本号与下载地址集中在 `frontend/src/utils/dawnnet.js`。二进制由 CI 的 `client` job

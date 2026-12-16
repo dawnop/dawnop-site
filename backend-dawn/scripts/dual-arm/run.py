@@ -286,6 +286,9 @@ def migration():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path)
+    parser.add_argument(
+        "--port", type=int, default=18001, help="first of the contract ports"
+    )
     args = parser.parse_args()
     work = (args.work or Path(tempfile.mkdtemp(prefix="dawnop-dual-arm-"))).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -300,6 +303,8 @@ def main():
         [
             sys.executable,
             HERE.parent / "contract_run.py",
+            "--port",
+            str(args.port),
             "--arm",
             "both",
             "--native-binary",

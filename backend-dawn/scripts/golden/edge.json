@@ -682,6 +682,70 @@
     "detail": "组网功能未配置"
    }
   },
+  "net.remotes.noTok": {
+   "method": "GET",
+   "path": "/api/net/remotes",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "net.remotes.unconfigured": {
+   "method": "GET",
+   "path": "/api/net/remotes",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
+  "net.remotesClose.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/remotes/close",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
+  "net.remoteRegister.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/remote/register",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
+  "net.remoteHeartbeat.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/remote/heartbeat",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
+  "net.remoteClose.unconfigured": {
+   "method": "POST",
+   "path": "/api/net/remote/close",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
+  "net.remoteConfig.unconfigured": {
+   "method": "GET",
+   "path": "/api/net/remote/config",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
+  "net.remoteLookup.unconfigured": {
+   "method": "GET",
+   "path": "/api/net/remote/lookup",
+   "status": 503,
+   "body": {
+    "detail": "远程控制功能未配置"
+   }
+  },
   "monitor.noTok": {
    "method": "GET",
    "path": "/api/monitor",

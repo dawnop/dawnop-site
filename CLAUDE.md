@@ -69,7 +69,7 @@ dawnop-site/
 │   ├── build.sh                # 临时镜像跑测试 → 直接 build app/jvm
 │   ├── scripts/test_project.py # 生成同模块白盒测试镜像，不扩大私有 API
 │   ├── scripts/check_core.py   # native check 与源码依赖闭包门禁，含真实负控
-│   ├── scripts/contract_*.py   # 420 golden + 7 具名 skip，本地假七牛
+│   ├── scripts/contract_*.py   # 467 golden + 7 具名 skip，本地假七牛
 │   └── deploy/                # 既有部署与回滚脚本，S1 不改
 │   # backend-dawn.jar 与 lib/ 保持原位置，CI artifact 与部署接口不变
 ├── backend/                    # FastAPI（已 disable，回滚目标 + 契约参照）。逐文件树见 backend/
@@ -229,6 +229,16 @@ dawnop-site/
   `net_authorized_keys`（远程控制授权公钥）见全局设置。契约：qiniu 套配假 `easytier-cli`
   （`scripts/fake_easytier_cli.sh`）跑全流程含竞态，其余套钉 503。
 
+- **远程会话（net 的第二种用法，`svc/net.dawn` 的 remote 一节，表 `net_remotes`）**：同一个 8 位码，持码机器
+  （`dawnnet remote <码>`）公布自己的 Tailcat 地址，操作者（`dawnnet connect <码>`）取回后经自建 derper
+  中继 ssh/sftp。公开端只认 `X-Net-Token`：`GET /api/net/remote/config`（给授权公钥与中继，不扣次数，因为
+  中继写在地址里、要先于地址）、`POST /api/net/remote/register`（扣一次次数，写会话行）、`.../heartbeat`
+  （20 秒一次，410 = 会话已被结束，客户端据此退出）、`.../close`、`GET .../lookup`（只列心跳在 60 秒内的，
+  不扣次数；用尽的码仍可 lookup，吊销/过期的回 410）。管理端 `GET /api/net/remotes`（不含地址）、
+  `POST /api/net/remotes/close`（强制关闭 = 删行）。配置键 `TAILCAT_DERP_HOST/PORT/CERT_PIN/STUN_PORT`，缺
+  主机或端口则这组端点 503；不依赖 EasyTier，签发码的三个管理端点在二者任一已配置时可用。会话最长 12 小时且
+  不超过码的过期。后台 `/admin/net` 有「远程会话」卡片。e2e：`client/e2e/remote-r1.sh`（CI 的 `remote-e2e`）。
+  部署与 nginx 限流见 `deploy/README.md`。
 - 全局设置：`GET/PUT /api/settings`（需鉴权）→ key-value 存 `settings` 表与 DEFAULTS 合并；
   项目包括后台分页/密度、上传/下载并发、存储配额(GB, 用量条展示)、文本预览大小上限(KiB)、
   上传链接创建默认值；Paste 额度也集中到此页，仍走独立设置 API。见 `docs/admin-settings.md`。
@@ -333,6 +343,7 @@ client/scripts/fetch-easytier.sh        # 先取钉死版本的 EasyTier（校�
 cd client && go vet ./... && go test ./...     # 无 EasyTier 时加 -tags noembed
 client/scripts/build.sh                 # 五平台交叉编译到 client/dist/ + SHA256SUMS；版本默认读 client/VERSION（须与 frontend/src/utils/dawnnet.js 一致，CI 校验）
 client/e2e/run.sh <dawnnet> <easytier目录>  # 端到端；WSL2 上加 E2E_SOCKS_LISTEN=0.0.0.0
+client/e2e/remote-r1.sh                  # 凭码远程控制：真后端 jar + 本地 derper（需先 build.sh，或设 JAR）
 
 # ---- 前端 ----
 cd frontend && npm install
@@ -357,7 +368,7 @@ python3 scripts/check_config_defaults.py --mutants     # 负控：改真实输�
 
 # ---- 契约 golden（CI 每次 push 都跑，只需 Dawn 后端的 jar）----
 python3 backend-dawn/scripts/contract_run.py            # JVM：播种 fixture→起后端→跑四套
-backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各420、真实FTS与四负控
+backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各467、真实FTS与四负控
 python3 backend-dawn/scripts/contract_run.py --record   # 改了行为后重录，diff 进 review
 python3 backend-dawn/scripts/contract_run.py --only read
 backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进程防击穿、崩溃恢复与负控

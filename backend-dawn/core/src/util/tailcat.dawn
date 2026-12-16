@@ -1,0 +1,19 @@
+# Where the Tailcat relay (a DERP server) is, as a remote and the machine
+# connecting to it should be told. The backend never talks to the relay; this is
+# only the configuration it hands out when a remote publishes its address.
+# Unset means the /api/net/remote routes answer 503 and nothing else changes.
+
+## `derp_host` is empty when remote control is not configured; see `configured`.
+## `cert_pin` is `sha256-raw:<hex>` for a self-signed relay certificate and empty
+## when the relay has a certificate the system trusts. `stun_port` is the relay's
+## UDP port for endpoint discovery.
+pub type TcConfig = {
+  derp_host: String,
+  derp_port: Int,
+  cert_pin: String,
+  stun_port: Int,
+}
+
+## A relay host and a usable port are the minimum to hand out.
+pub fn remote_configured(c: TcConfig) -> Bool =
+  c.derp_host != "" && c.derp_port >= 1 && c.derp_port <= 65535 && c.stun_port >= -1 && c.stun_port <= 65535

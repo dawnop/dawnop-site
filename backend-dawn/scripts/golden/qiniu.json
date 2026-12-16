@@ -3005,6 +3005,523 @@
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContract contract-key"
    ]
   },
+  "net.remote.admin.requires-jwt": {
+   "GET /api/net/remotes": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   },
+   "POST /api/net/remotes/close": {
+    "status": 401,
+    "body": {
+     "detail": "无效或过期的凭证"
+    }
+   }
+  },
+  "net.remote.register.no-keys-configured": {
+   "status": 503,
+   "body": {
+    "detail": "服务器还没有配置授权公钥"
+   },
+   "use_spent": false,
+   "config": {
+    "status": 503,
+    "body": {
+     "detail": "服务器还没有配置授权公钥"
+    }
+   }
+  },
+  "net.remote.register.no-header": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.remote.register.admin-jwt-is-not-a-code": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.remote.register.query-string-is-not-a-code": {
+   "status": 404,
+   "body": {
+    "detail": "加入码不存在"
+   }
+  },
+  "net.remote.unknown-code": {
+   "unknown": {
+    "register": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "heartbeat": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "close": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "config": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "lookup": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    }
+   },
+   "short": {
+    "register": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "heartbeat": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "close": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "config": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "lookup": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    }
+   },
+   "garbage": {
+    "register": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "heartbeat": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "close": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "config": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    },
+    "lookup": {
+     "status": 404,
+     "body": {
+      "detail": "加入码不存在"
+     }
+    }
+   }
+  },
+  "net.remote.register.refused": {
+   "blank-name": {
+    "status": 400,
+    "body": {
+     "detail": "name 不能为空"
+    }
+   },
+   "long-name": {
+    "status": 400,
+    "body": {
+     "detail": "name 不能超过 64 个字符"
+    }
+   },
+   "control-name": {
+    "status": 400,
+    "body": {
+     "detail": "name 不能包含控制字符"
+    }
+   },
+   "short-address": {
+    "status": 400,
+    "body": {
+     "detail": "address 长度必须在 16~1024 之间"
+    }
+   },
+   "not-tc": {
+    "status": 400,
+    "body": {
+     "detail": "address 不是 Tailcat 地址"
+    }
+   },
+   "bad-char": {
+    "status": 400,
+    "body": {
+     "detail": "address 含有不允许的字符"
+    }
+   },
+   "slash": {
+    "status": 400,
+    "body": {
+     "detail": "address 含有不允许的字符"
+    }
+   },
+   "too-long": {
+    "status": 400,
+    "body": {
+     "detail": "address 长度必须在 16~1024 之间"
+    }
+   },
+   "missing-name": {
+    "status": 422,
+    "body": {
+     "detail": "name 必须是字符串"
+    }
+   },
+   "missing-address": {
+    "status": 422,
+    "body": {
+     "detail": "address 必须是字符串"
+    }
+   },
+   "name-number": {
+    "status": 422,
+    "body": {
+     "detail": "name 必须是字符串"
+    }
+   }
+  },
+  "net.remote.register.refused-spent-nothing": {
+   "use_unchanged": true,
+   "rows": 0
+  },
+  "net.remote.config.ok": {
+   "status": 200,
+   "keys": [
+    "derp",
+    "heartbeat_s",
+    "ssh_authorized_keys"
+   ],
+   "ssh_authorized_keys": [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContractRemote contract-key"
+   ],
+   "derp": {
+    "host": "derp.contract.test",
+    "port": 8443,
+    "cert_pin": "sha256-raw:00ff",
+    "stun_port": 3478
+   },
+   "heartbeat_s": 20,
+   "cache_control": "no-store"
+  },
+  "net.remote.config.spends-nothing": {
+   "use_unchanged": true
+  },
+  "net.remote.register.ok": {
+   "status": 201,
+   "keys": [
+    "derp",
+    "expires_at",
+    "heartbeat_s",
+    "remote_id",
+    "ssh_authorized_keys"
+   ],
+   "remote_id_is_32_hex": true,
+   "ssh_authorized_keys": [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContractRemote contract-key"
+   ],
+   "derp": {
+    "host": "derp.contract.test",
+    "port": 8443,
+    "cert_pin": "sha256-raw:00ff",
+    "stun_port": 3478
+   },
+   "heartbeat_s": 20,
+   "expires_in_twelve_hours": true,
+   "cache_control": "no-store"
+  },
+  "net.remote.register.spends-one-use": {
+   "used": 1,
+   "before": 0
+  },
+  "net.remote.lookup.ok": {
+   "status": 200,
+   "count": 1,
+   "item_keys": [
+    "address",
+    "last_seen",
+    "name"
+   ],
+   "name": "我的电脑",
+   "address_is_the_published_one": true,
+   "last_seen_is_now": true,
+   "cache_control": "no-store"
+  },
+  "net.remote.lookup.spends-nothing": {
+   "use_unchanged": true
+  },
+  "net.remote.admin.list": {
+   "status": 200,
+   "count": 1,
+   "keys": [
+    "created_at",
+    "expires_at",
+    "id",
+    "last_seen",
+    "name",
+    "status",
+    "token_id",
+    "token_prefix"
+   ],
+   "name": "我的电脑",
+   "token_prefix_is_the_codes": true,
+   "status_field": "active",
+   "address_not_leaked": true,
+   "created_at_shape": true
+  },
+  "net.remote.heartbeat.ok": {
+   "status": 200,
+   "body": {
+    "ok": true,
+    "heartbeat_s": 20
+   }
+  },
+  "net.remote.heartbeat.refreshes-last-seen": {
+   "last_seen_is_now": true
+  },
+  "net.remote.heartbeat.refused": {
+   "unknown-session": {
+    "status": 410,
+    "body": {
+     "detail": "远程会话已结束"
+    }
+   },
+   "missing-id": {
+    "status": 422,
+    "body": {
+     "detail": "remote_id 必须是字符串"
+    }
+   },
+   "id-number": {
+    "status": 422,
+    "body": {
+     "detail": "remote_id 必须是字符串"
+    }
+   },
+   "another-codes-session": {
+    "status": 410,
+    "body": {
+     "detail": "远程会话已结束"
+    }
+   }
+  },
+  "net.remote.lookup.heartbeat-timeout": {
+   "just_inside_the_window": [
+    200,
+    [
+     "我的电脑"
+    ]
+   ],
+   "after_three_missed_beats": [
+    200,
+    []
+   ],
+   "admin_sees_it_stale": "stale",
+   "a_heartbeat_brings_it_back": [
+    200,
+    [
+     "我的电脑"
+    ]
+   ]
+  },
+  "net.remote.register.exhausts": {
+   "statuses": [
+    201,
+    201,
+    410
+   ],
+   "body": {
+    "detail": "加入码的次数已用尽"
+   }
+  },
+  "net.remote.lookup.spent-code-still-answers": {
+   "status": 200,
+   "names": [
+    "third",
+    "second",
+    "我的电脑"
+   ]
+  },
+  "net.remote.config.spent-code": {
+   "status": 410,
+   "body": {
+    "detail": "加入码的次数已用尽"
+   }
+  },
+  "net.remote.heartbeat.spent-code-still-answers": {
+   "status": 200
+  },
+  "net.remote.close.another-code-cannot": {
+   "status": 200,
+   "row_kept": true
+  },
+  "net.remote.close.ok": {
+   "status": 200,
+   "body": {
+    "ok": true
+   },
+   "row_gone": true
+  },
+  "net.remote.close.again-is-fine": {
+   "status": 200,
+   "body": {
+    "ok": true
+   }
+  },
+  "net.remote.heartbeat.after-close": {
+   "status": 410,
+   "body": {
+    "detail": "远程会话已结束"
+   }
+  },
+  "net.remote.lookup.after-close": {
+   "names": [
+    "third",
+    "我的电脑"
+   ]
+  },
+  "net.remote.admin.force-close": {
+   "status": 200,
+   "body": {
+    "ok": true
+   }
+  },
+  "net.remote.heartbeat.after-force-close": {
+   "status": 410,
+   "body": {
+    "detail": "远程会话已结束"
+   }
+  },
+  "net.remote.lookup.after-force-close": {
+   "names": [
+    "third"
+   ]
+  },
+  "net.remote.admin.force-close.unknown": {
+   "status": 404,
+   "body": {
+    "detail": "远程会话不存在"
+   }
+  },
+  "net.remote.admin.force-close.bad-id": {
+   "status": 422
+  },
+  "net.remote.session-expiry": {
+   "heartbeat": {
+    "status": 410,
+    "body": {
+     "detail": "远程会话已结束"
+    }
+   },
+   "lookup": {
+    "status": 200,
+    "names": []
+   },
+   "admin_status": "expired"
+  },
+  "net.remote.revoked-code": {
+   "heartbeat": {
+    "status": 410,
+    "body": {
+     "detail": "加入码已被吊销"
+    }
+   },
+   "lookup": {
+    "status": 410,
+    "body": {
+     "detail": "加入码已被吊销"
+    }
+   },
+   "register": {
+    "status": 410,
+    "body": {
+     "detail": "加入码已被吊销"
+    }
+   },
+   "close_is_still_allowed": 200
+  },
+  "net.remote.expired-code": {
+   "lookup": {
+    "status": 410,
+    "body": {
+     "detail": "加入码已过期"
+    }
+   },
+   "register": {
+    "status": 410,
+    "body": {
+     "detail": "加入码已过期"
+    }
+   }
+  },
+  "net.remote.session-capped-by-code-expiry": {
+   "status": 201,
+   "ends_with_the_code": true
+  },
+  "net.remote.register.race": {
+   "statuses": [
+    201,
+    201,
+    201,
+    410,
+    410,
+    410,
+    410,
+    410,
+    410,
+    410
+   ],
+   "used": 3,
+   "sessions": 3
+  },
+  "net.remote.table-has-no-secret-column": {
+   "columns": [
+    "id",
+    "remote_id",
+    "token_id",
+    "name",
+    "address",
+    "created_at",
+    "expires_at",
+    "last_seen"
+   ],
+   "code_not_stored_here": true
+  },
   "k2.dav-three-methods": {
    "assertions": "PASS"
   },
