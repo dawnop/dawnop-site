@@ -3,7 +3,8 @@ import { ref, watch, computed } from 'vue'
 import { Search, Document, ArrowRight, Warning, Delete } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { listPastes, deletePaste, errorText } from '../../api/pasteApi'
+import { listPastes, getPaste, deletePaste, errorText } from '../../api/pasteApi'
+import { pasteExcerpt, pasteRowTitle, isPlain } from '../../utils/pasteExcerpt'
 import { fmtDateTime, fmtBytes } from '../../utils/format'
 import { FORMATS, formatTag, fmtRemaining, getMine, removeMine } from '../../utils/pasteMeta'
 const route = useRoute(),
@@ -22,22 +23,6 @@ const tab = computed(() => {
 })
 const query = computed(() => (typeof route.query.q === 'string' ? route.query.q : ''))
 const isMine = computed(() => tab.value === 'mine')
-function excerpt(text) {
-  return text
-    .replace(/^\s*(?:#{1,6}|>|[-*+] |```[^\n]*)/gm, '')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/[*_`]/g, '')
-    .trim()
-}
-function rowTitle(item) {
-  return (
-    item.title ||
-    excerpt(item.summary)
-      .split('\n')
-      .find((line) => line.trim()) ||
-    item.id
-  )
-}
 let revision = 0
 async function load() {
   const ticket = ++revision
@@ -51,6 +36,7 @@ async function load() {
     items.value = []
     total.value = mine.value.length
     loading.value = false
+    prune(ticket)
     return
   }
   page.value = Math.max(1, Math.min(1000000, Number(route.query.page) || 1))
@@ -69,6 +55,24 @@ async function load() {
   } finally {
     if (ticket === revision) loading.value = false
   }
+}
+// 清掉已不存在的本机记录。用现有详情接口带本机删除令牌读取：创建者读取永远不会触发
+// 阅后即焚，所以对 burn 帖也安全；只有 404 才当作「不在了」，网络错误不动记录。
+async function prune(ticket) {
+  const gone = []
+  await Promise.all(
+    mine.value.slice(0, 50).map(async (entry) => {
+      try {
+        await getPaste(entry.id, { token: entry.token })
+      } catch (e) {
+        if (e.response?.status === 404) gone.push(entry.id)
+      }
+    }),
+  )
+  if (!gone.length || ticket !== revision) return
+  gone.forEach(removeMine)
+  mine.value = getMine()
+  total.value = mine.value.length
 }
 function navigate(nextPage = 1) {
   router.push({
@@ -190,8 +194,8 @@ watch(() => route.fullPath, load, { immediate: true })
       <li v-for="item in items" :key="item.id">
         <RouterLink :to="`/paste/${item.id}`" class="paste-row">
           <div class="paste-row-main">
-            <h2>{{ rowTitle(item) }}</h2>
-            <p>{{ excerpt(item.summary) }}</p>
+            <h2>{{ pasteRowTitle(item) }}</h2>
+            <p :class="{ 'is-pre': isPlain(item) }">{{ pasteExcerpt(item) }}</p>
             <div class="paste-row-meta paste-meta">
               <time :datetime="new Date(item.created_at * 1000).toISOString()">{{
                 fmtDateTime(item.created_at * 1000)
@@ -326,6 +330,17 @@ watch(() => route.fullPath, load, { immediate: true })
   -webkit-line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+.paste-row p.is-pre {
+  display: block;
+  max-height: calc(3 * 1.7em);
+  font:
+    12.5px/1.7 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre;
+  text-overflow: ellipsis;
 }
 .paste-row-meta {
   display: flex;

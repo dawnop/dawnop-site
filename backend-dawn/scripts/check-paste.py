@@ -359,8 +359,29 @@ def main():
                 0
             ][0]
             assert len(stored) == 64 and stored != t["delete_token"]
+
+            def cache_control(path, method="GET", body=None, headers=None):
+                hs = dict(headers or {}, **{"X-Real-IP": s})
+                data = None
+                if body is not None:
+                    data = json.dumps(body).encode()
+                    hs["Content-Type"] = "application/json"
+                req = urllib.request.Request(
+                    base + "/api/pastes" + path, data=data, headers=hs, method=method
+                )
+                with OPENER.open(req, timeout=15) as resp:
+                    return resp.headers.get("Cache-Control")
+
             # Burn after read: hidden from the public list; locked until confirmed; one winner.
             b = post("secret", burn_after_read=True, source=s)
+            # One-shot material is never cacheable: the 201 with the delete token, the
+            # locked view, the creator's view and raw; ordinary pastes are untouched.
+            assert cache_control("", "POST", {"content": "x"}) == "no-store"
+            assert cache_control("/" + b["id"]) == "no-store"
+            creator = {"X-Paste-Delete-Token": b["delete_token"]}
+            assert cache_control("/" + b["id"], headers=creator) == "no-store"
+            assert cache_control("/" + b["id"] + "/raw", headers=creator) == "no-store"
+            assert cache_control("/" + t["id"]) is None
             assert b["burn_after_read"] is True
             assert request("?q=secret")["total"] == 0
             assert request("/admin?burn=1", admin=True)["total"] == 1
