@@ -328,7 +328,7 @@ uvicorn app.main:app --reload           # http://127.0.0.1:8000, 文档 /docs
 pytest                                  # 全量
 pytest tests/test_articles.py::test_x   # 单个测试
 
-# ---- 客户端 dawnnet（Go 1.26，不用 Python）----
+# ---- 客户端 dawnnet（Go 1.27.4，不用 Python）----
 client/scripts/fetch-easytier.sh        # 先取钉死版本的 EasyTier（校验 sha256），产物在 .gitignore
 cd client && go vet ./... && go test ./...     # 无 EasyTier 时加 -tags noembed
 client/scripts/build.sh                 # 五平台交叉编译到 client/dist/ + SHA256SUMS；版本默认读 client/VERSION（须与 frontend/src/utils/dawnnet.js 一致，CI 校验）

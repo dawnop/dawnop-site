@@ -1,0 +1,196 @@
+// Package tcnet is the Tailcat transport of "dawnnet remote" and "dawnnet
+// connect": an experimental alternative to the EasyTier network.
+//
+// The remote side runs a tailcat.Server with an ephemeral identity and exposes
+// a net.Listener on virtual port SSHPort; dawnnet's own sshd (internal/sshd)
+// serves on it. The operator side dials that port through a tailcat.Client and
+// relays it to a local TCP port, so plain ssh and sftp work unchanged.
+//
+// A tailcat address is a bearer secret for reaching the SSH handshake (it
+// carries a pre-shared key); the SSH authorized keys are the real gate.
+package tcnet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tailscale/tailcat"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
+)
+
+// SSHPort is the virtual TCP port inside the tailcat network.
+const SSHPort = 22
+
+const dialTimeout = 30 * time.Second
+
+// DERP describes where relay traffic goes. Zero value: tailcat's built-in
+// default map (public relays, not usable from mainland China).
+type DERP struct {
+	MapURL   string // fetch the DERP map from here
+	HostPort string // or: one relay node, host:port (takes precedence)
+	CertPin  string // "sha256-raw:<hex>" for a self-signed relay certificate
+	STUNPort int    // 0 = 3478, -1 = none
+
+	insecure bool // tests only: skip relay certificate checks
+}
+
+// Region builds the explicit relay region for HostPort, or nil if unset.
+func (d DERP) Region() (*tailcfg.DERPRegion, error) {
+	if d.HostPort == "" {
+		if d.CertPin != "" {
+			return nil, errors.New("--derp-cert-pin needs --derp HOST:PORT")
+		}
+		return nil, nil
+	}
+	host, ps, err := net.SplitHostPort(d.HostPort)
+	if err != nil {
+		return nil, fmt.Errorf("--derp: %w", err)
+	}
+	port, err := strconv.Atoi(ps)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("--derp: bad port %q", ps)
+	}
+	if d.CertPin != "" && !strings.HasPrefix(d.CertPin, "sha256-raw:") {
+		return nil, errors.New("--derp-cert-pin must look like sha256-raw:<hex>")
+	}
+	n := &tailcfg.DERPNode{
+		Name: "dawn1", RegionID: 900, HostName: host,
+		CertName: d.CertPin, DERPPort: port, STUNPort: d.STUNPort,
+		InsecureForTests: d.insecure,
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is4() {
+			n.IPv4, n.IPv6 = host, "none"
+		} else {
+			n.IPv4, n.IPv6 = "none", host
+		}
+	}
+	return &tailcfg.DERPRegion{RegionID: 900, RegionCode: "dawn", RegionName: "dawnop", Nodes: []*tailcfg.DERPNode{n}}, nil
+}
+
+// ParseNodeKeys parses client node public keys ("nodekey:<hex>") for --allow.
+func ParseNodeKeys(list []string) ([]key.NodePublic, error) {
+	var out []key.NodePublic
+	for _, s := range list {
+		var k key.NodePublic
+		if err := k.UnmarshalText([]byte(strings.TrimSpace(s))); err != nil {
+			return nil, fmt.Errorf("bad node key %q: %w", s, err)
+		}
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+// Remote is a running tailcat server. Close ends it and invalidates Addr.
+type Remote struct {
+	Addr     tailcat.Addr
+	Listener net.Listener
+	srv      *tailcat.Server
+}
+
+// Start brings up an ephemeral tailcat server and listens on SSHPort. Every
+// call makes new keys, so an address dies with the process. With a non-empty
+// allow, only those client node keys may connect.
+func Start(ctx context.Context, d DERP, allow []key.NodePublic, logf func(string, ...any)) (*Remote, error) {
+	region, err := d.Region()
+	if err != nil {
+		return nil, err
+	}
+	s := &tailcat.Server{Region: region, DERPMapURL: d.MapURL}
+	if logf != nil {
+		s.Logf = logf
+	}
+	if len(allow) > 0 {
+		var ks tailcat.KeySet
+		for _, k := range allow {
+			ks.Add(k)
+		}
+		s.AllowClient = ks.Contains
+	}
+	ln, err := s.Listen(ctx, "tcp", ":"+strconv.Itoa(SSHPort))
+	if err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("start tailcat server: %w", err)
+	}
+	return &Remote{Addr: s.TailcatAddr(), Listener: ln, srv: s}, nil
+}
+
+// Close stops the server.
+func (r *Remote) Close() error {
+	_ = r.Listener.Close()
+	return r.srv.Close()
+}
+
+// NewClient makes a tailcat client for addr with an ephemeral node key. The
+// relay details normally travel inside addr; d.MapURL only matters for
+// addresses that do not embed them. Its PublicKey is what a remote side's
+// --allow list needs.
+func NewClient(addr tailcat.Addr, d DERP, logf func(string, ...any)) *tailcat.Client {
+	c := &tailcat.Client{Server: addr, DERPMapURL: d.MapURL}
+	if logf != nil {
+		c.Logf = logf
+	}
+	return c
+}
+
+// Forward relays connections accepted on local to SSHPort of the tailcat
+// server c talks to, until ctx ends. The client starts on the first
+// connection and is shared by all of them; Forward closes it on return.
+func Forward(ctx context.Context, c *tailcat.Client, local net.Listener, logf func(string, ...any)) error {
+	defer c.Close()
+	go func() { <-ctx.Done(); _ = local.Close() }()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		lc, err := local.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer lc.Close()
+			dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+			rc, err := c.DialTCPPort(dctx, SSHPort)
+			cancel()
+			if err != nil {
+				if logf != nil {
+					logf("dial remote: %v", err)
+				}
+				return
+			}
+			defer rc.Close()
+			pipe(lc, rc)
+		}()
+	}
+}
+
+// pipe copies both ways and returns when both directions have ended.
+func pipe(a, b net.Conn) {
+	var wg sync.WaitGroup
+	cp := func(dst, src net.Conn) {
+		defer wg.Done()
+		_, _ = io.Copy(dst, src)
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = dst.Close()
+		}
+	}
+	wg.Add(2)
+	go cp(a, b)
+	go cp(b, a)
+	wg.Wait()
+}

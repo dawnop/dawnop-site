@@ -71,12 +71,57 @@ ssh -o ProxyCommand="\"C:/Program Files/Git/mingw64/bin/connect.exe\" -S 127.0.0
 
 The run state (control secret, extracted binaries) lives in a directory that is created 0700 and, on every start, must be a real directory (no symlink), owned by the current user and closed to others, otherwise dawnnet refuses it. State files name their work directory only by a generated name and cleanup never deletes anything outside the state directory. On hosts without a user profile (WinPE) it falls back to a directory next to the executable, with the same checks, or pass `--state-dir`.
 
+## Tailcat prototype (experimental)
+
+An alternative transport for remote control, side by side with EasyTier (nothing
+of EasyTier is removed or changed). It uses the
+[tailcat](https://github.com/tailscale/tailcat) Go library (BSD-3, pinned to
+v0.8.0, no API or wire stability promise upstream) only for the connection:
+a `Server.Listen` listener on one side, `Client.DialTCPPort` on the other.
+SSH is dawnnet's own server (`internal/sshd`: exec and sftp only, only the
+given public keys), not tailcat's built-in one, which needs PowerShell on
+Windows.
+
+```
+# on the machine to be controlled (no account, no install, no administrator)
+dawnnet remote --authorized-keys keys.pub --derp relay.example:8443 --derp-cert-pin sha256-raw:...
+#   address    : tc...            (valid only while this process runs)
+
+# on the operator's machine
+dawnnet connect tc...  --listen 127.0.0.1:2222
+ssh -p 2222 user@127.0.0.1 <cmd>
+sftp -P 2222 user@127.0.0.1
+```
+
+- `--authorized-keys` is a file or an http(s) URL with authorized_keys lines.
+- Relay: `--derp HOST:PORT` (one relay, with `--derp-cert-pin` for a self-signed
+  certificate), or `--derpmap-url URL`. Without either, tailcat's public relays
+  are used, which are slow from mainland China; run your own derper
+  (`tailscale.com/cmd/derper` at the version in `go.mod`). The relay details are
+  embedded in the address, so `connect` needs no relay flags.
+- `--allow KEY,...` limits which client node keys may connect; `connect` prints
+  its own node key (new on every run).
+- Keys are ephemeral: the address (which carries a pre-shared key) dies with the
+  `remote` process. The address is not the login: ssh still needs an authorized
+  key, so a leaked address exposes only the SSH handshake. There is no
+  per-device revocation; stop the process.
+- Not wired to the backend yet. The seam is `tcnet.Registry` (`internal/tcnet/registry.go`):
+  the remote side `Publish`es its address under the 8-character join code with a
+  short TTL, the operator `Fetch`es it once (backend endpoints would be
+  `POST /api/net/remote` and a consuming `GET`, address never logged). Until then the
+  address is copied by hand.
+- Test: `go test ./internal/tcnet/` (in-process relay) and `client/e2e/tailcat.sh`
+  (real derper on 127.0.0.1, ssh exec, 10 MiB sftp, stranger key, address dies).
+- Not done yet: THIRD_PARTY notices for tailscale.com and its dependencies,
+  real WinPE test, relay admission control.
+
 ## Build
 
 ```
 client/scripts/fetch-easytier.sh     # download + verify the pinned EasyTier, once
 client/scripts/build.sh              # five platforms into client/dist/ + SHA256SUMS; version from client/VERSION
 cd client && go vet ./... && go test ./...
+client/e2e/tailcat.sh                # Tailcat prototype, needs ssh, openssl and a Go toolchain
 client/e2e/run.sh <dawnnet binary> <dir with easytier-core and easytier-cli>
 ```
 
