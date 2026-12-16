@@ -374,7 +374,10 @@ jobs:
           dpkg-deb -x nginx_*.deb extracted
           echo "${RUNNER_TEMP}/nginx-download/extracted/usr/sbin" >> "$GITHUB_PATH"
 
-      # The harness drives the real JVM jar; no tests, they run in `backend`.
+      # The harness drives a JVM jar this job rebuilds itself, with the same
+      # compiler and sources as `backend`'s but not the bytes `backend` uploads
+      # for deploy: waiting for that artifact would serialize about 4 minutes.
+      # No tests here, they run in `backend`.
       - name: build the JVM application
         run: >-
           "$(scripts/fetch-dawn.sh)" build backend-dawn/app/jvm
