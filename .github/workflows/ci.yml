@@ -173,12 +173,7 @@ jobs:
 
       # dawn.toml's [java-deps] are resolved by coursier, which caches here.
       # Keyed on dawn.toml since that is the single source of truth for versions.
-      - name: cache java-deps
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/coursier
-          key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
-          restore-keys: coursier-
+      - uses: ./.github/actions/java-deps-cache
 
       # build.sh tests a temporary app/core mirror, then builds app/jvm directly.
       # The tests are hermetic (no .env, no DB, no libsimple, no live host);
@@ -658,12 +653,7 @@ jobs:
           path: .dawn
           key: dawn-${{ hashFiles('.dawn-version') }}
 
-      - name: cache java-deps
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/coursier
-          key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
-          restore-keys: coursier-
+      - uses: ./.github/actions/java-deps-cache
 
       # MUTANT_COVERAGE_OUT is what makes the shard accountable: it records the
       # mutants this run actually executed, and the `mutants-complete` job below
@@ -775,6 +765,10 @@ jobs:
           path: .dawn
           key: dawn-${{ hashFiles('.dawn-version') }}
 
+      # The backup tests build the real JVM engine (and an obsolete one), which
+      # resolves sqlite-jdbc from Maven Central unless it is already cached.
+      - uses: ./.github/actions/java-deps-cache
+
       # 3.10, not latest: production is Ubuntu 22.04, whose python3 is 3.10, and
       # the code is held to that baseline. Testing on newer tests what does not ship.
       - uses: actions/setup-python@v5
@@ -846,14 +840,22 @@ jobs:
 
       # -rs so a skip is visible in the log rather than a silent dot.
       #
+      # -n auto --dist loadfile: the tests use in-memory databases, tmp_path and
+      # ephemeral ports, so workers cannot collide. loadfile keeps each module on
+      # one worker, which matters for test_backup_db.py: its module fixture
+      # compiles the JVM and native engines, and without loadfile every worker
+      # that drew one of its tests would compile them again.
+      #
       # Coverage reports, deliberately without a threshold. A number to defend
       # invites tests written to move the number; what is wanted here is only
       # visibility into which modules nothing touches. Not in pytest.ini either,
       # so a local `pytest` stays fast.
       - name: tests
-        run: |
-          pytest -rs --cov=app --cov-report=term-missing:skip-covered
-          python ../scripts/backup_db_mutants.py --work "${RUNNER_TEMP}/backup-controls"
+        run: pytest -rs -n auto --dist loadfile --cov=app --cov-report=term-missing:skip-covered
+        working-directory: backend
+
+      - name: backup mutants
+        run: python ../scripts/backup_db_mutants.py --work "${RUNNER_TEMP}/backup-controls"
         working-directory: backend
 
   frontend:

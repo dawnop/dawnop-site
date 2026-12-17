@@ -23,9 +23,4 @@ runs:
         path: .dawn
         key: dawn-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.dawn-version', '.dawn-version.sha256', 'scripts/fetch-dawn*.sh') }}
 
-    - name: cache java-deps
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/coursier
-        key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
-        restore-keys: coursier-
+    - uses: ./.github/actions/java-deps-cache
