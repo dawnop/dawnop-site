@@ -134,7 +134,8 @@ if [ ! -f "$JAR" ]; then
     URL="https://github.com/$REPO/releases/download/$VERSION/$asset"
     # to .part first: an interrupted download must not leave a truncated jar that
     # every later run then treats as cached and fails on in some unrelated way.
-    if curl -fsSL --retry 3 -o "$JAR.part" "$URL"; then
+    # bounded: a dead proxy must fail in seconds, not hang the build silently
+    if curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$JAR.part" "$URL"; then
       ok="$asset"
       break
     fi
@@ -143,6 +144,8 @@ if [ ! -f "$JAR" ]; then
   if [ -z "$ok" ]; then
     echo "!!! could not download dawn-selfhost.jar or dawn.jar for $VERSION" >&2
     echo "    is $VERSION released? see https://github.com/$REPO/releases" >&2
+    echo "    otherwise check the network/proxy (connect timeout 20s, total 300s per attempt);" >&2
+    echo "    or copy an existing cache: cp -r <other checkout>/.dawn/$VERSION $CACHE/" >&2
     exit 1
   fi
   # verified before it is promoted into the cache, so a bad download cannot
