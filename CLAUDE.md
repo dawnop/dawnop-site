@@ -243,11 +243,11 @@ dawnop-site/
   （头 `X-Chat-Key`=浏览器本地 43 字符成员密钥，服务端只存 HMAC；标记 tag 每房间不同；慢速模式、重复拦截、链接上限与
   来源/房间/全站分层额度同一个即时事务）。全部响应 `Cache-Control: no-store`；未知房间与密码房同答 401。
   额度、保留期、每房条数、证据留存、令牌天数等全部是 `chat_settings` 里的可配置项（`repo_chat.LIMITS`），默认值见该文件；
-  只做服务端删除（软删留 `removed_body` 供站长看，公开 JSON 永不带出），没有举报、过滤词与举报表。
+  移除分两种：撤回（`/messages/recall`，公开端留“消息已撤回”占位）与删除（`/messages/delete`，列 `hidden_at`，历史页不再返回，增量读只给 `{id,seq,gone:true}` 让在线客户端摘掉）；两者都留 `removed_body` 供站长看，公开 JSON 永不带出，没有举报、过滤词与举报表。
   表由 `--migrate` 与 JVM 启动建（`board` 种子房间），`--cleanup-chat` 分批清理。长轮询的进程内唤醒 `ChatHub` 见
   `util/chat_hub.dawn`（JVM 实现在 app/jvm，native 不等待）；先挂号再查库、等待期间不占连接、写事务提交后才 `notify`。
   管理端 `/api/chat/admin/*`（`api/api_chat_admin.dawn` + `svc/chat_admin.dawn`，需鉴权）：房间增改删（只公开房间）、锁/解锁、清空、
-  站长发言（`kind=admin`，不受慢速与额度限制）、软删消息、按来源/成员封禁（可限时、可连带删近 24 小时消息）、设置 GET/PUT、统计。
+  站长发言（`kind=admin`，不受慢速与额度限制）、撤回/删除消息、按来源/成员封禁（可限时、可连带删近 24 小时消息）、设置 GET/PUT、统计。
   `scripts/check-chat.py` 测唤醒时延、丢唤醒竞态、等待名额与各档额度恰好放行 N 条，另含密码房的请出/换密码/加密码唤醒（1.5 秒内回 401）、请出后发帖竞争、入房第 1 档与第 5 档恰好放行 N 次、未知房间与错密码 403 逐字节相同；`chat-boundary-mutants`（2 个分片）钉住游标、公开 JSON、挂号顺序、慢速、封禁，以及入房令牌绑定、五档入房额度与退还、请出/换密码的唤醒，共 27 处。
 - 可视化组件：`GET /api/viz/{slug}`（公开）、`GET /api/viz`（需鉴权，全部）、
   `GET /api/viz/admin/{id}`（需鉴权，单行，编辑页取数）、`POST/PUT/DELETE /api/viz`（需鉴权）。
