@@ -3,7 +3,8 @@
 # physical deletion (retention, trimming) deliberately does not.
 use std/map
 use std/list
-use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map}
+use std/str
+use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map, bool_int}
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
 
@@ -279,9 +280,7 @@ pub fn room_json(r: Room, max_chars: Int, online: Option[Int]) -> Json = obj([
 ## What a listing shows of a password room: that it exists and nothing about its content.
 pub fn room_stub_json(r: Room) -> Json = obj([("slug", jstr(r.slug)), ("name", jstr(r.name)), ("kind", jstr(r.kind)), ("state", jstr(r.state))])
 
-## Message as the public sees it. A tombstone carries no text and the stored
-## original (removed_body) never appears here; `admin` adds it and the digests' short forms.
-pub fn message_json(m: Message, admin: Bool) -> Json = {
+fn message_pairs(m: Message, admin: Bool) -> List[(String, Json)] = {
   let deleted = m.deleted_at != None
   let base: List[(String, Json)] = [
     ("id", jint(m.id)), ("seq", jint(m.seq)), ("kind", jstr(m.kind)), ("nick", jstr(m.nick)), ("tag", jstr(m.tag)),
@@ -291,8 +290,12 @@ pub fn message_json(m: Message, admin: Bool) -> Json = {
   let extra: List[(String, Json)] = if admin {
     [("removed_body", jopt_str(m.removed_body))]
   } else { [] }
-  obj(base ++ gone ++ extra)
+  base ++ gone ++ extra
 }
+
+## Message as the public sees it. A tombstone carries no text and the stored
+## original (removed_body) never appears here; `admin` adds it.
+pub fn message_json(m: Message, admin: Bool) -> Json = obj(message_pairs(m, admin))
 
 # ---- retention ----
 
@@ -348,4 +351,119 @@ pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
   let _c = exec("delete from chat_budgets where day>0 and day<?", [PInt(now / 86400 - 1)])?
   let _s = recount_stored()?
   Ok(())
+}
+
+# ---- admin: rooms ----
+
+fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
+  None -> PNull }
+
+pub fn insert_room(slug: String, name: String, topic: String, listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, now: Int) -> Result[Int, String] !Db !io = {
+  let _n = exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,created_at,updated_at) values(?,?,?,'public',?,'open',?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(now), PInt(now)])?
+  last_id()
+}
+
+## Store the editable fields of a room and advance its cursor so pollers see the change.
+pub fn write_room(r: Room, now: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("update chat_rooms set name=?,topic=?,listed=?,state=?,slowmode_s=?,retention_days=?,max_messages=?,allow_links=?,sort_order=?,seq=seq+1,updated_at=? where id=?", [PStr(r.name), PStr(r.topic), PInt(bool_int(r.listed)), PStr(r.state), PInt(r.slowmode_s), opt_p(r.retention_days), opt_p(r.max_messages), PInt(bool_int(r.allow_links)), PInt(r.sort_order), PInt(now), PInt(r.id)])?
+  Ok(())
+}
+
+## Remove a room with its messages, room-scoped bans and counters.
+pub fn delete_room(id: Int, now: Int) -> Result[Unit, String] !Db !io = {
+  let _p = purge_room(id, None, now)?
+  let _r = exec("delete from chat_rooms where id=?", [PInt(id)])?
+  let _b = exec("delete from chat_bans where room_id=?", [PInt(id)])?
+  let _c = exec("delete from chat_budgets where source=?", [PStr("room:${id}")])?
+  Ok(())
+}
+
+## Per room: live messages, their bytes and messages posted since `since`.
+pub fn room_counts(since: Int) -> Result[Map[Int, (Int, Int, Int)], String] !Db !io = {
+  let rs = query("select room_id,coalesce(sum(deleted_at is null),0),coalesce(sum(case when deleted_at is null then length(cast(body as blob)) else 0 end),0),coalesce(sum(created_at>=?),0) from chat_messages group by room_id", [PInt(since)], [ColInt, ColInt, ColInt, ColInt])?
+  Ok(map.from(map(rs, r => (int_at(r, 0), (int_at(r, 1), int_at(r, 2), int_at(r, 3))))))
+}
+
+## A room as the admin sees it: the public fields plus everything configurable.
+pub fn room_admin_json(r: Room, counts: (Int, Int, Int), online: Option[Int]) -> Json = {
+  let (n, bytes, today) = counts
+  obj([
+    ("id", jint(r.id)), ("slug", jstr(r.slug)), ("name", jstr(r.name)), ("topic", jstr(r.topic)), ("kind", jstr(r.kind)),
+    ("has_password", jbool(r.pw_hash != None)), ("listed", jbool(r.listed)), ("state", jstr(r.state)),
+    ("slowmode_s", jint(r.slowmode_s)), ("retention_days", jopt_int(r.retention_days)), ("max_messages", jopt_int(r.max_messages)),
+    ("allow_links", jbool(r.allow_links)), ("seq", jint(r.seq)), ("last_msg_at", jopt_int(r.last_msg_at)), ("sort_order", jint(r.sort_order)),
+    ("created_at", jint(r.created_at)), ("updated_at", jint(r.updated_at)),
+    ("messages", jint(n)), ("bytes", jint(bytes)), ("today_messages", jint(today)), ("online", jopt_int(online)),
+  ])
+}
+
+# ---- admin: messages ----
+
+fn short(d: String) -> String = str.slice(d, 0, 8)
+
+## A message for the admin list: the public shape plus the kept original of a
+## deleted one, the room, and the digests' short forms (never the full digest).
+pub fn message_admin_json(m: Message, room_slug: String) -> Json =
+  obj(message_pairs(m, true) ++ [
+    ("room_id", jint(m.room_id)), ("room_slug", jstr(room_slug)), ("deleted_at", jopt_int(m.deleted_at)),
+    ("source_short", jstr(short(m.source_digest))), ("member_short", jstr(short(m.member_digest))),
+  ])
+
+const FILTER: String = " from chat_messages m join chat_rooms r on r.id=m.room_id where (?=0 or m.room_id=?) and (?='' or instr(m.body,?)>0 or instr(coalesce(m.removed_body,''),?)>0) and (?='' or m.source_digest like ?||'%') and (?='' or m.member_digest like ?||'%') and (?<0 or (m.deleted_at is not null)=?)"
+
+## One page of messages, newest first, filtered. `room` 0 = any room, `deleted` -1 = any.
+pub fn admin_page(room: Int, q: String, source: String, member: String, deleted: Int, page: Int, size: Int) -> Result[(Int, List[(Message, String)]), String] !Db !io = {
+  let filt: List[SqlV] = [PInt(room), PInt(room), PStr(q), PStr(q), PStr(q), PStr(source), PStr(source), PStr(member), PStr(member), PInt(deleted), PInt(deleted)]
+  let total = scalar_int("select count(*)" ++ FILTER, filt)?
+  let cols = ["m.id", "m.room_id", "m.seq", "m.kind", "m.nick", "m.tag", "m.body", "m.member_digest", "m.source_digest", "m.client_id", "m.created_at", "m.deleted_at", "m.deleted_by", "m.removed_body", "r.slug"]
+  let rs = query("select " ++ join(cols, ",") ++ FILTER ++ " order by m.id desc limit ? offset ?", filt ++ [PInt(size), PInt((page - 1) * size)], msg_cols() ++ [ColStr])?
+  Ok((total, map(rs, r => (msg_row(r), str_at(r, 14)))))
+}
+
+## Live messages of one source or member, in a room or everywhere, since `since`.
+pub fn recent_ids_of(scope: String, digest: String, room_id: Option[Int], since: Int) -> Result[List[Int], String] !Db !io = {
+  let col = if scope == "source" { "source_digest" } else { "member_digest" }
+  let rs = query("select id from chat_messages where " ++ col ++ "=? and kind='msg' and deleted_at is null and created_at>=? and (?=0 or room_id=?) order by id", [PStr(digest), PInt(since), PInt(unwrap_or(room_id, 0)), PInt(unwrap_or(room_id, 0))], [ColInt])?
+  Ok(map(rs, r => int_at(r, 0)))
+}
+
+# ---- admin: bans ----
+
+pub type Ban = { id: Int, scope: String, digest: String, room_id: Option[Int], room_slug: Option[String], reason: String, created_at: Int, expires_at: Option[Int] }
+
+pub fn insert_ban(scope: String, digest: String, room_id: Option[Int], reason: String, now: Int, expires_at: Option[Int]) -> Result[Int, String] !Db !io = {
+  let _n = exec("insert into chat_bans(scope,digest,room_id,reason,created_at,expires_at) values(?,?,?,?,?,?)", [PStr(scope), PStr(digest), opt_p(room_id), PStr(reason), PInt(now), opt_p(expires_at)])?
+  last_id()
+}
+
+pub fn delete_bans(ids: List[Int]) -> Result[Int, String] !Db !io = {
+  var n = 0
+  for id in ids { n = n + exec("delete from chat_bans where id=?", [PInt(id)])? }
+  Ok(n)
+}
+
+## Newest first, expired ones included (cleanup removes them later).
+pub fn bans() -> Result[List[Ban], String] !Db !io = {
+  let rs = query("select b.id,b.scope,b.digest,b.room_id,r.slug,b.reason,b.created_at,b.expires_at from chat_bans b left join chat_rooms r on r.id=b.room_id order by b.id desc limit 500", [], [ColInt, ColStr, ColStr, ColInt, ColStr, ColStr, ColInt, ColInt])?
+  Ok(map(rs, r => Ban { id = int_at(r, 0), scope = str_at(r, 1), digest = str_at(r, 2), room_id = opt_int_at(r, 3), room_slug = opt_str_at(r, 4), reason = str_at(r, 5), created_at = int_at(r, 6), expires_at = opt_int_at(r, 7) }))
+}
+
+pub fn ban_json(b: Ban, now: Int) -> Json = obj([
+  ("id", jint(b.id)), ("scope", jstr(b.scope)), ("digest_short", jstr(short(b.digest))), ("room_id", jopt_int(b.room_id)),
+  ("room_slug", jopt_str(b.room_slug)), ("reason", jstr(b.reason)), ("created_at", jint(b.created_at)),
+  ("expires_at", jopt_int(b.expires_at)), ("expired", jbool(match b.expires_at { Some(t) -> t <= now
+    None -> false })),
+])
+
+# ---- admin: stats ----
+
+pub type Stats = { rooms: Int, messages: Int, bytes: Int, today_messages: Int, bans_active: Int }
+
+pub fn stats(now: Int) -> Result[Stats, String] !Db !io = {
+  let rooms = scalar_int("select count(*) from chat_rooms", [])?
+  let messages = scalar_int("select count(*) from chat_messages where deleted_at is null", [])?
+  let today = scalar_int("select count(*) from chat_messages where created_at>=?", [PInt(now - now % 86400)])?
+  let bans = scalar_int("select count(*) from chat_bans where expires_at is null or expires_at>?", [PInt(now)])?
+  let bytes = stored_bytes()?
+  Ok(Stats { rooms = rooms, messages = messages, bytes = bytes, today_messages = today, bans_active = bans })
 }

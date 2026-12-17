@@ -1,0 +1,199 @@
+# Chat administration: room life cycle, deleting and banning, the admin's own
+# posts. Every write runs in one immediate transaction and returns the rooms it
+# changed, so the HTTP layer can wake their long polls strictly after the commit.
+# Expected refusals are Ok(Err(refusal)); Err(text) is a database failure.
+use std/str
+use db/sql.{Db, with_immediate_tx}
+use repo/repo_chat.{Room, setting}
+use repo/repo_chat
+use svc/chat.{Refusal, Posted}
+use svc/chat
+
+fn no(status: Int, message: String) -> Refusal = Refusal { status = status, message = message, retry = 0 }
+
+## The default room cannot be deleted, only locked or emptied.
+pub const DEFAULT_SLUG: String = "board"
+pub const MAX_NAME: Int = 40
+pub const MAX_TOPIC: Int = 200
+pub const MAX_REASON: Int = 200
+## What "recent" means when a ban also removes the offender's latest messages.
+pub const RECENT_S: Int = 86400
+## Longest ban in hours (ten years); 0 means permanent.
+pub const MAX_BAN_HOURS: Int = 87600
+pub const STAFF_NICK: String = "站长"
+
+fn slug_char(c: Char) -> Bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+
+## A slug is 3 to 40 of [a-z0-9-], not starting or ending with a hyphen.
+pub fn valid_slug(s: String) -> Bool = {
+  let cs = code_points(s)
+  len(cs) >= 3 && len(cs) <= 40 && fold(cs, true, (ok, c) => ok && slug_char(c)) && not str.starts_with(s, "-") && not str.ends_with(s, "-")
+}
+
+fn text_ok(s: String, max: Int, allow_empty: Bool) -> Bool = {
+  let n = len(code_points(s))
+  (allow_empty || n >= 1) && n <= max && chat.plain_line(s)
+}
+
+## None when every given field is acceptable, else the refusal.
+fn check_fields(name: String, topic: String, slowmode: Int, retention: Option[Int], max_messages: Option[Int]) -> Option[Refusal] =
+  if not text_ok(name, MAX_NAME, false) { Some(no(422, "房间名需 1 至 ${MAX_NAME} 字，不能含控制字符或不可见字符")) }
+  else if not text_ok(topic, MAX_TOPIC, true) { Some(no(422, "话题最多 ${MAX_TOPIC} 字，不能含控制字符或不可见字符")) }
+  else if slowmode < 0 || slowmode > 3600 { Some(no(422, "慢速模式需在 0 至 3600 秒")) }
+  else if (match retention { Some(d) -> d < 0 || d > 3650
+    None -> false }) { Some(no(422, "保留天数需在 0 至 3650，0 表示不限")) }
+  else if (match max_messages { Some(n) -> n < 0 || n > 1000000
+    None -> false }) { Some(no(422, "消息上限需在 0 至 1000000，0 表示不限")) }
+  else { None }
+
+fn distinct(ids: List[Int]) -> List[Int] = fold(ids, [], (acc, id) => if fold(acc, false, (hit, x) => hit || x == id) { acc } else { acc ++ [id] })
+
+# ---- rooms ----
+
+## Create a public room. Unset fields take the defaults: slow mode from the
+## `slowmode_public` setting, retention and cap inherited from the settings.
+pub fn create_room(slug: String, name: String, topic: String, listed: Option[Bool], slowmode: Option[Int], retention: Option[Int], max_messages: Option[Int], allow_links: Option[Bool], sort_order: Option[Int], now: Int) -> Result[Result[Room, Refusal], String] !Db !io = {
+  if not valid_slug(slug) { return Ok(Err(no(422, "slug 需 3 至 40 位小写字母、数字或连字符，且不以连字符开头或结尾"))) }
+  let n = str.trim(name)
+  let t = str.trim(topic)
+  with_immediate_tx(() => {
+    let conf = repo_chat.settings()?
+    let slow = unwrap_or(slowmode, setting(conf, "slowmode_public"))
+    match check_fields(n, t, slow, retention, max_messages) { Some(e) -> return Ok(Err(e))
+      None -> { } }
+    if repo_chat.room_by_slug(slug)? != None { return Ok(Err(no(409, "slug 已被使用"))) }
+    let id = repo_chat.insert_room(slug, n, t, unwrap_or(listed, true), slow, retention, max_messages, unwrap_or(allow_links, true), unwrap_or(sort_order, 0), now)?
+    match repo_chat.room_by_id(id)? {
+      Some(r) -> Ok(Ok(r))
+      None -> Err("created room vanished")
+    }
+  })
+}
+
+## Fields of a room edit; None leaves a field alone. For the two inheritable
+## numbers Some(None) hands the room back to the global setting.
+pub type RoomEdit = { name: Option[String], topic: Option[String], listed: Option[Bool], state: Option[String], slowmode_s: Option[Int], retention_days: Option[Option[Int]], max_messages: Option[Option[Int]], allow_links: Option[Bool], sort_order: Option[Int] }
+
+pub fn no_edit() -> RoomEdit = RoomEdit { name = None, topic = None, listed = None, state = None, slowmode_s = None, retention_days = None, max_messages = None, allow_links = None, sort_order = None }
+
+pub fn update_room(id: Int, e: RoomEdit, now: Int) -> Result[Result[Room, Refusal], String] !Db !io =
+  with_immediate_tx(() => {
+    let r = match repo_chat.room_by_id(id)? {
+      Some(r) -> r
+      None -> return Ok(Err(no(404, "房间不存在")))
+    }
+    let state = unwrap_or(e.state, r.state)
+    if not fold(repo_chat.ROOM_STATES, false, (hit, s) => hit || s == state) { return Ok(Err(no(422, "state 只能是 open 或 locked"))) }
+    let next = Room { ..r,
+      name = match e.name { Some(n) -> str.trim(n)
+        None -> r.name },
+      topic = match e.topic { Some(t) -> str.trim(t)
+        None -> r.topic },
+      listed = unwrap_or(e.listed, r.listed), state = state,
+      slowmode_s = unwrap_or(e.slowmode_s, r.slowmode_s),
+      retention_days = match e.retention_days { Some(v) -> v
+        None -> r.retention_days },
+      max_messages = match e.max_messages { Some(v) -> v
+        None -> r.max_messages },
+      allow_links = unwrap_or(e.allow_links, r.allow_links), sort_order = unwrap_or(e.sort_order, r.sort_order) }
+    match check_fields(next.name, next.topic, next.slowmode_s, next.retention_days, next.max_messages) { Some(x) -> return Ok(Err(x))
+      None -> { } }
+    repo_chat.write_room(next, now)?
+    match repo_chat.room_by_id(id)? {
+      Some(done) -> Ok(Ok(done))
+      None -> Err("edited room vanished")
+    }
+  })
+
+## Remove messages: all of them (readers are told to reload) or those older than `before_id`.
+pub fn purge(id: Int, before_id: Option[Int], now: Int) -> Result[Result[Int, Refusal], String] !Db !io =
+  with_immediate_tx(() => match repo_chat.room_by_id(id)? {
+    None -> Ok(Err(no(404, "房间不存在")))
+    Some(_r) -> Ok(Ok(repo_chat.purge_room(id, before_id, now)?))
+  })
+
+pub fn delete_room(id: Int, now: Int) -> Result[Result[Unit, Refusal], String] !Db !io =
+  with_immediate_tx(() => match repo_chat.room_by_id(id)? {
+    None -> Ok(Err(no(404, "房间不存在")))
+    Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能删除，可以锁定或清空"))) }
+    else {
+      repo_chat.delete_room(id, now)?
+      Ok(Ok(()))
+    }
+  })
+
+# ---- messages ----
+
+## The administrator speaks: kind 'admin', fixed nickname, no tag, exempt from
+## slow mode, budgets and locks, but bounded like any other text.
+pub fn admin_post(room_id: Int, body: String, now: Int) -> Result[Result[Posted, Refusal], String] !Db !io =
+  with_immediate_tx(() => {
+    let conf = repo_chat.settings()?
+    let room = match repo_chat.room_by_id(room_id)? {
+      Some(r) -> r
+      None -> return Ok(Err(no(404, "房间不存在")))
+    }
+    let text = match chat.validate_body(body, setting(conf, "max_chars"), repo_chat.setting(conf, "max_links"), true) { Ok(t) -> t
+      Err(e) -> return Ok(Err(e)) }
+    let m = repo_chat.insert_message(room.id, "admin", STAFF_NICK, "", text, "", "", "", now)?
+    let _t = repo_chat.trim_room(room, conf, now, 200)?
+    Ok(Ok(Posted { message = m, replay = false }))
+  })
+
+## Turn messages into tombstones. Returns how many were deleted and the rooms touched.
+pub fn delete_messages(ids: List[Int], now: Int) -> Result[(Int, List[Int]), String] !Db !io =
+  with_immediate_tx(() => {
+    var rooms: List[Int] = []
+    var n = 0
+    for id in distinct(ids) {
+      match repo_chat.soft_delete(id, "admin", now)? {
+        Some(m) -> {
+          n = n + 1
+          rooms = rooms ++ [m.room_id]
+        }
+        None -> { }
+      }
+    }
+    Ok((n, distinct(rooms)))
+  })
+
+# ---- bans ----
+
+## What a ban created from a message reports back.
+pub type Banned = { id: Int, deleted: Int, rooms: List[Int] }
+
+## Ban the source or the member behind a message, in its room or everywhere;
+## `hours` 0 is permanent. `delete_recent` also tombstones what they posted in the
+## last 24 hours within that scope. The digests come from the message, so the
+## admin never types or sees an address.
+pub fn ban_from_message(message_id: Int, scope: String, everywhere: Bool, hours: Int, reason: String, delete_recent: Bool, now: Int) -> Result[Result[Banned, Refusal], String] !Db !io = {
+  if scope != "source" && scope != "member" { return Ok(Err(no(422, "scope 只能是 source 或 member"))) }
+  if hours < 0 || hours > MAX_BAN_HOURS { return Ok(Err(no(422, "封禁时长需在 0 至 ${MAX_BAN_HOURS} 小时，0 表示永久"))) }
+  let why = str.trim(reason)
+  if len(code_points(why)) > MAX_REASON || not chat.plain_line(why) { return Ok(Err(no(422, "理由最多 ${MAX_REASON} 字，不能含控制字符"))) }
+  with_immediate_tx(() => {
+    let m = match repo_chat.message_by_id(message_id)? {
+      Some(m) -> m
+      None -> return Ok(Err(no(404, "消息不存在")))
+    }
+    let digest = if scope == "source" { m.source_digest } else { m.member_digest }
+    if digest == "" { return Ok(Err(no(422, "站长与系统消息不能封禁"))) }
+    let room: Option[Int] = if everywhere { None } else { Some(m.room_id) }
+    let until: Option[Int] = if hours == 0 { None } else { Some(now + hours * 3600) }
+    let id = repo_chat.insert_ban(scope, digest, room, why, now, until)?
+    var rooms: List[Int] = []
+    var n = 0
+    if delete_recent {
+      for mid in repo_chat.recent_ids_of(scope, digest, room, now - RECENT_S)? {
+        match repo_chat.soft_delete(mid, "admin", now)? {
+          Some(d) -> {
+            n = n + 1
+            rooms = rooms ++ [d.room_id]
+          }
+          None -> { }
+        }
+      }
+    }
+    Ok(Ok(Banned { id = id, deleted = n, rooms = distinct(rooms) }))
+  })
+}

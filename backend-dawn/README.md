@@ -9,7 +9,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
 与 `POST /api/fm/upload`（multipart 代理上传，`core/src/util/multipart.dawn`）**也已落地**。
 
 契约由 `scripts/golden/*.json` 钉住（`scripts/contract_run.py`，CI 每次 push 都跑）：
-播种固定 fixture → 起后端 → 每臂 478 条响应比对（read 58 / edge 158 / webdav 104 / qiniu 158）。
+播种固定 fixture → 起后端 → 每臂 598 条响应比对（read 58 / edge 278 / webdav 104 / qiniu 158）。
 `backend-dawn/scripts/dual-arm/run.sh` 构建 native，先跑四个负控，再跑独立 JVM/native
 两臂与另计的真实 simple FTS 路由。`contract_run.py` 默认仍为 JVM；`--arm both
 --native-binary /path/to/ELF` 使用同四套脚本、归一化与七个 skip。native 测试 listener
@@ -106,7 +106,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
   先用已有业务 schema 的隔离库和同一 DAWNOP_ENV 执行 --migrate，再喂请求到 stdin；此处无部署授权。
   fd teardown 在 flush 后半关闭写端，最多排空 8 MiB / 300 ms，随后退出，不会循环服务第二个交换。
   S10 在独立的 `native-entry` CI job 执行；原 native-acceptance 仍跑 S2/S4/S5/S6/S8/S9（现分三条并行腿）。
-  S8 的完整暂存 TTFB 限制继续适用；S11 的 478 双臂已接入 backend CI。
+  S8 的完整暂存 TTFB 限制继续适用；S11 的 598 双臂已接入 backend CI。
   S12 私有引擎 artifact、systemd 单元、0% 安装/撤回与离线验收命令见
   [`deploy/native-package.md`](deploy/native-package.md)；CI native-package 固定 Ubuntu 22.04。
   artifact 的 `--engine-info` 报实际私有 dlopen 路径、SQL 版本/source id，不打开业务库。
@@ -328,7 +328,7 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   拒绝返回 ForeignError 并经原 502 分类，S8 可直接使用描述中的 offset/length。`ResponseStream` 不透明包装 web9 BodySource，
   JVM 臂先用 input_source 转换，core stream_response 再交 web 泵；转交不读源，读错误保留到消费时。
   HEAD/无体状态、成功、失败/断连由 web bracket 关闭；非2xx拒绝由 close_stream 关闭。
-  response-stream 原七项一对一保留，再加错误被吞为 EOF 的第八项，共九组161变异。
+  response-stream 原七项一对一保留，再加错误被吞为 EOF 的第八项，共十组169变异。
   详见根目录 `docs/upstream-types-design.md`。
   FFI 门禁只约束显式 `InputStream` 源码名，不阻止 Java 返回类型由推断得到；响应侧另以
   `Stream`/`ResponseBody` 与 `streaming` 两个独立 seam 门禁阻止业务模块绕过 owner。扫描时忽略
@@ -554,8 +554,12 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
 - `api/api_chat.dawn`、`svc/chat.dawn`、`util/chat_token.dawn` — 公开读写（房间列表、房间、`messages` 历史与按 `seq` 增量、发消息）。
   成员密钥只认 `X-Chat-Key`（43 字符 base64url，不落库，只存 HMAC 摘要）；标记按房间派生；发消息在一个即时事务内按
   封禁、锁房、客户端重发、慢速、重复、来源分钟/日、房间分钟、全站分钟/日、存量依次判定并扣额，被拒不写任何东西。
-  未知房间与密码房同答 401（房间令牌属于下一期）。`wait` 参数暂只答短轮询（`waited:false`、`retry_ms:3000`）。
+  未知房间与密码房同答 401（房间令牌属于下一期）。`after` 加 `wait` 是长轮询：先取 ticket 再查库，等待不占连接，唤醒后合批 150 ms 再查一次；名额满、`max_waiters=0` 或 native 时立刻回 `waited:false`、`retry_ms:5000`。
   契约 43 条在 edge 套末尾（`scripts/contract_chat.py`；慢速模式的等待秒数只记范围，因为它取决于上一条落库的整秒）。
+- `api/api_chat_admin.dawn`、`svc/chat_admin.dawn` — 管理端（JWT）。写操作各在一个即时事务里，返回受影响的房间，由 HTTP 层在提交之后 `notify`，
+  于是长轮询里的读者在约 0.2 秒内看到删除墓碑、锁房、清空（`reset`）、改名、站长发言。站长发言 `kind=admin`、昵称「站长」、无标记、
+  不受锁房/慢速/额度限制；封禁从消息取摘要（管理员不接触原始地址），`delete_recent` 连带软删此人近 24 小时消息；`board` 不可删。
+  密码房留给后续，建房时带 `password` 回 422。`scripts/check-chat.py` 与 `scripts/chat-boundary-mutants/` 是对应的时序与变异体门禁。
 
 **监控（刀 12，S9 显式批次）**
 - `api/api_monitor.dawn` — `/api/monitor`，120s 聚合缓存、300s billing 缓存及实时 quota 注入。

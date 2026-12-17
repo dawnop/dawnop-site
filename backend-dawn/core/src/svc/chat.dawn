@@ -44,6 +44,9 @@ fn bidi_control(c: Char) -> Bool = (c >= '\u{202A}' && c <= '\u{202E}') || (c >=
 
 fn has_char(s: String, test: fn(Char) -> Bool) -> Bool = fold(code_points(s), false, (hit, c) => hit || test(c))
 
+## One line of text with no control, invisible or bidi characters (room names, reasons).
+pub fn plain_line(s: String) -> Bool = printable(s) && not has_char(s, zero_width) && not has_char(s, bidi_control)
+
 # The nickname with case, spaces and invisible characters removed, for the staff-name check.
 fn squashed(nick: String) -> String = {
   let seen = filter(code_points(str.to_lower(nick)), c => not zero_width(c) && not bidi_control(c) && c != ' ' && c != '\u{3000}')

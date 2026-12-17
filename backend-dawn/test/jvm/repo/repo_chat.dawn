@@ -135,7 +135,7 @@ test "changes_after is exclusive of the cursor and orders by seq" {
   assert len(must(with_jdbc(c, () => changes_after(b, 0, 2)))) == 2
 }
 
-test "deleting moves the message to a tombstone, advances seq and is visible to a poller" {
+test "deleting moves the message to a tombstone; advances seq and is visible to a poller" {
   let c = fresh()
   let b = board_id(c)
   let m1 = post(c, b, "m", "secret words", 1000)

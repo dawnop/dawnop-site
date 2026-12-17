@@ -1,0 +1,307 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use std/map
+use util/chat_token
+use db/sql.{scalar_int, exec, PInt, PStr}
+use json/value.{JObj, JStr}
+
+const SECRET: String = "unit-test-secret"
+const T0: Int = 1800000000
+const SRC_A: String = "v4:0a000001"
+const SRC_B: String = "v4:0a000002"
+
+fn db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  let _z = with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", []))
+  c
+}
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(e) -> panic(e) }
+
+fn key(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
+
+fn n(c: DbConn, sql: String) -> Int !io = must(with_jdbc(c, () => scalar_int(sql, [])))
+
+fn say(c: DbConn, source: String, member: Int, text: String, now: Int) -> Int !io =
+  match must(with_jdbc(c, () => chat.post(SECRET, source, "board", key(member), "路人", text, "", now))) { Ok(p) -> p.message.id
+    Err(e) -> panic("post refused ${e.status}") }
+
+fn refused[T](r: Result[T, Refusal]) -> Int = match r { Ok(_) -> 0
+  Err(e) -> e.status }
+
+fn made(c: DbConn, slug: String) -> Result[Room, Refusal] !io =
+  must(with_jdbc(c, () => create_room(slug, "房间", "话题", None, None, None, None, None, None, T0)))
+
+test "a room is created public with the configured defaults and a unique slug" {
+  let c = db()
+  match made(c, "dawn-lang") {
+    Ok(r) -> {
+      assert r.kind == "public"
+      assert r.slowmode_s == 3
+      assert r.listed
+      assert r.allow_links
+      assert r.state == "open"
+      assert r.retention_days == None
+      assert r.max_messages == None
+    }
+    Err(_) -> { assert false }
+  }
+  assert refused(made(c, "dawn-lang")) == 409
+  for bad in ["ab", "Has-Upper", "-lead", "trail-", "has space", "你好你好", str.repeat("a", 41)] {
+    assert refused(made(c, bad)) == 422
+  }
+  must(with_jdbc(c, () => repo_chat.save_setting("slowmode_public", 9)))
+  match made(c, "other") { Ok(r) -> { assert r.slowmode_s == 9 }
+    Err(_) -> { assert false } }
+}
+
+test "room fields are bounded and refuse invisible characters" {
+  let c = db()
+  let go = (name: String, topic: String, slow: Int, keep: Option[Int], cap: Option[Int]) => refused(must(with_jdbc(c, () => create_room("room-x", name, topic, None, Some(slow), keep, cap, None, None, T0))))
+  assert go("", "", 0, None, None) == 422
+  assert go(str.repeat("名", 41), "", 0, None, None) == 422
+  assert go("a\u{200B}b", "", 0, None, None) == 422
+  assert go("ok", str.repeat("题", 201), 0, None, None) == 422
+  assert go("ok", "line\nbreak", 0, None, None) == 422
+  assert go("ok", "", 3601, None, None) == 422
+  assert go("ok", "", -1, None, None) == 422
+  assert go("ok", "", 0, Some(3651), None) == 422
+  assert go("ok", "", 0, None, Some(1000001)) == 422
+  assert go("ok", "", 3600, Some(3650), Some(1000000)) == 0
+}
+
+test "an edit changes only what it names, advances the cursor, and hands numbers back to the settings on null" {
+  let c = db()
+  let r = match made(c, "edit-me") { Ok(r) -> r
+    Err(_) -> panic("create") }
+  let e1 = RoomEdit { ..no_edit(), name = Some("新名字"), slowmode_s = Some(11), retention_days = Some(Some(5)), max_messages = Some(Some(50)) }
+  let r1 = match must(with_jdbc(c, () => update_room(r.id, e1, T0 + 5))) { Ok(x) -> x
+    Err(_) -> panic("edit") }
+  assert r1.name == "新名字"
+  assert r1.topic == "话题"
+  assert r1.slowmode_s == 11
+  assert r1.retention_days == Some(5)
+  assert r1.max_messages == Some(50)
+  assert r1.seq == r.seq + 1
+  let e2 = RoomEdit { ..no_edit(), retention_days = Some(None) }
+  let r2 = match must(with_jdbc(c, () => update_room(r.id, e2, T0 + 6))) { Ok(x) -> x
+    Err(_) -> panic("edit") }
+  assert r2.retention_days == None
+  assert r2.max_messages == Some(50)
+  assert r2.seq == r.seq + 2
+  assert refused(must(with_jdbc(c, () => update_room(r.id, RoomEdit { ..no_edit(), state = Some("closed") }, T0)))) == 422
+  assert refused(must(with_jdbc(c, () => update_room(r.id, RoomEdit { ..no_edit(), slowmode_s = Some(4000) }, T0)))) == 422
+  assert refused(must(with_jdbc(c, () => update_room(9999, e1, T0)))) == 404
+  # a refused edit leaves the row and its cursor alone
+  let again = match must(with_jdbc(c, () => repo_chat.room_by_id(r.id))) { Some(x) -> x
+    None -> panic("gone") }
+  assert again.seq == r2.seq
+}
+
+test "locking and unlocking go through the edit and gate posting" {
+  let c = db()
+  let _a = say(c, SRC_A, 1, "before", T0)
+  let locked = must(with_jdbc(c, () => update_room(1, RoomEdit { ..no_edit(), state = Some("locked") }, T0 + 1)))
+  assert match locked { Ok(r) -> r.state == "locked"
+    Err(_) -> false }
+  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_A, "board", key(1), "路人", "after", "", T0 + 2)))) == 423
+  let _u = must(with_jdbc(c, () => update_room(1, RoomEdit { ..no_edit(), state = Some("open") }, T0 + 3)))
+  let _b = say(c, SRC_A, 1, "again", T0 + 4)
+  assert n(c, "select count(*) from chat_messages") == 2
+}
+
+test "the default room cannot be deleted but any other room goes with its messages; bans and counters" {
+  let c = db()
+  assert refused(must(with_jdbc(c, () => delete_room(1, T0)))) == 409
+  assert refused(must(with_jdbc(c, () => delete_room(9999, T0)))) == 404
+  let r = match made(c, "doomed") { Ok(r) -> r
+    Err(_) -> panic("create") }
+  let _m = must(with_jdbc(c, () => admin_post(r.id, "hello", T0)))
+  let _s = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at) values('source','d',?,?)", [PInt(r.id), PInt(T0)])))
+  let _g = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at) values('source','d',null,?)", [PInt(T0)])))
+  let _b = must(with_jdbc(c, () => exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(1,?,1,1,1,1)", [PStr("room:${r.id}")])))
+  let stored = must(with_jdbc(c, () => repo_chat.stored_bytes()))
+  assert stored == 5
+  assert match must(with_jdbc(c, () => delete_room(r.id, T0 + 1))) { Ok(_) -> true
+    Err(_) -> false }
+  assert n(c, "select count(*) from chat_rooms where slug='doomed'") == 0
+  assert n(c, "select count(*) from chat_messages where room_id=1000") == 0
+  assert n(c, "select count(*) from chat_bans") == 1
+  assert n(c, "select count(*) from chat_budgets where source like 'room:%'") == 0
+  assert must(with_jdbc(c, () => repo_chat.stored_bytes())) == 0
+}
+
+test "purging everything resets readers, purging before an id keeps newer messages" {
+  let c = db()
+  let a = say(c, SRC_A, 1, "one", T0)
+  let b = say(c, SRC_A, 2, "two", T0 + 1)
+  let _c = say(c, SRC_A, 3, "three", T0 + 2)
+  assert must(with_jdbc(c, () => purge(1, Some(b), T0 + 3))) == Ok(1)
+  assert n(c, "select count(*) from chat_messages") == 2
+  assert n(c, "select reset_seq from chat_rooms where id=1") == 0
+  assert must(with_jdbc(c, () => purge(1, None, T0 + 4))) == Ok(2)
+  assert n(c, "select count(*) from chat_messages") == 0
+  assert n(c, "select reset_seq from chat_rooms where id=1") == n(c, "select seq from chat_rooms where id=1")
+  assert refused(must(with_jdbc(c, () => purge(77, None, T0)))) == 404
+  assert a == 1
+}
+
+test "the administrator posts with the staff nick, no tag, past locks and slow mode, and counts as stored bytes" {
+  let c = db()
+  let _l = must(with_jdbc(c, () => update_room(1, RoomEdit { ..no_edit(), state = Some("locked"), slowmode_s = Some(3600) }, T0)))
+  for i in range(0, 3) {
+    match must(with_jdbc(c, () => admin_post(1, "公告 ${i}", T0 + i))) {
+      Ok(p) -> {
+        assert p.message.kind == "admin"
+        assert p.message.nick == "站长"
+        assert p.message.tag == ""
+        assert p.message.member_digest == ""
+      }
+      Err(_) -> { assert false }
+    }
+  }
+  assert refused(must(with_jdbc(c, () => admin_post(1, "  ", T0)))) == 422
+  assert refused(must(with_jdbc(c, () => admin_post(1, "x\u{202E}y", T0)))) == 422
+  assert refused(must(with_jdbc(c, () => admin_post(55, "x", T0)))) == 404
+  assert n(c, "select count(*) from chat_messages where kind='admin'") == 3
+  assert must(with_jdbc(c, () => repo_chat.stored_bytes())) > 0
+  # admin posts consume no visitor budget
+  assert n(c, "select count(*) from chat_budgets where day>0") == 0
+}
+
+test "deleting keeps the original for the admin only; for as long as evidence_days says" {
+  let c = db()
+  let id = say(c, SRC_A, 1, "secret words", T0)
+  let id2 = say(c, SRC_A, 2, "other", T0 + 1)
+  let seq0 = n(c, "select seq from chat_rooms where id=1")
+  let (count, rooms) = must(with_jdbc(c, () => delete_messages([id, id, 99999], T0 + 5)))
+  assert count == 1
+  assert rooms == [1]
+  assert n(c, "select seq from chat_rooms where id=1") == seq0 + 1
+  let m = match must(with_jdbc(c, () => repo_chat.message_by_id(id))) { Some(m) -> m
+    None -> panic("gone") }
+  assert m.removed_body == Some("secret words")
+  assert m.body == ""
+  assert m.deleted_by == Some("admin")
+  let shown = repo_chat.message_json(m, false)
+  let adm = repo_chat.message_json(m, true)
+  match (shown, adm) {
+    (JObj(p), JObj(a)) -> {
+      assert not map.has(p, "removed_body")
+      assert map.has(a, "removed_body")
+      assert map.get(p, "body") == Some(JStr(""))
+    }
+    _ -> { assert false }
+  }
+  # deleting twice does nothing more
+  let (again, _r) = must(with_jdbc(c, () => delete_messages([id], T0 + 6)))
+  assert again == 0
+  # with evidence_days 0 nothing is kept
+  must(with_jdbc(c, () => repo_chat.save_setting("evidence_days", 0)))
+  let _d = must(with_jdbc(c, () => delete_messages([id2], T0 + 7)))
+  assert n(c, "select count(*) from chat_messages where removed_body is not null") == 1
+}
+
+test "a ban from a message targets the source or the member; in the room or everywhere; and ends on time" {
+  let c = db()
+  let id = say(c, SRC_A, 1, "spam", T0)
+  let ban = (scope: String, everywhere: Bool, hours: Int) => must(with_jdbc(c, () => ban_from_message(id, scope, everywhere, hours, " why ", false, T0 + 1)))
+  assert match ban("member", false, 24) { Ok(b) -> b.deleted == 0
+    Err(_) -> false }
+  assert n(c, "select count(*) from chat_bans where scope='member' and room_id=1 and reason='why' and expires_at=" ++ to_string(T0 + 1 + 86400)) == 1
+  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_B, "board", key(1), "路人", "again", "", T0 + 2)))) == 403
+  # another member from the same source is not touched by a member ban
+  let _ok = say(c, SRC_A, 2, "fine", T0 + 3)
+  assert match ban("source", true, 0) { Ok(_) -> true
+    Err(_) -> false }
+  assert n(c, "select count(*) from chat_bans where scope='source' and room_id is null and expires_at is null") == 1
+  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_A, "board", key(2), "路人", "blocked", "", T0 + 4)))) == 403
+  # a lapsed ban no longer applies
+  assert match must(with_jdbc(c, () => chat.post(SECRET, SRC_B, "board", key(9), "路人", "hello", "", T0 + 5))) { Ok(_) -> true
+    Err(_) -> false }
+  assert refused(ban("nobody", false, 0)) == 422
+  assert refused(ban("source", false, -1)) == 422
+  assert refused(ban("source", false, 87601)) == 422
+  assert refused(must(with_jdbc(c, () => ban_from_message(424242, "source", false, 0, "", false, T0)))) == 404
+}
+
+test "delete_recent removes the offender's last day of messages in scope and no one else's" {
+  let c = db()
+  let _old = say(c, SRC_A, 1, "old", T0)
+  let late = T0 + 3 * 86400
+  let mine = say(c, SRC_A, 1, "mine 1", late)
+  let _m2 = say(c, SRC_A, 1, "mine 2", late + 1)
+  let _other = say(c, SRC_B, 2, "other person", late + 2)
+  match must(with_jdbc(c, () => ban_from_message(mine, "member", false, 0, "", true, late + 10))) {
+    Ok(b) -> {
+      assert b.deleted == 2
+      assert b.rooms == [1]
+    }
+    Err(_) -> { assert false }
+  }
+  assert n(c, "select count(*) from chat_messages where deleted_at is not null") == 2
+  assert n(c, "select count(*) from chat_messages where body='old'") == 1
+  assert n(c, "select count(*) from chat_messages where body='other person'") == 1
+}
+
+test "staff messages cannot be banned" {
+  let c = db()
+  let p = match must(with_jdbc(c, () => admin_post(1, "notice", T0))) { Ok(p) -> p
+    Err(_) -> panic("post") }
+  assert refused(must(with_jdbc(c, () => ban_from_message(p.message.id, "member", false, 0, "", false, T0)))) == 422
+  assert refused(must(with_jdbc(c, () => ban_from_message(p.message.id, "source", false, 0, "", false, T0)))) == 422
+}
+
+test "the admin message list filters by room, text, digest prefix and deletion, and shows kept originals" {
+  let c = db()
+  let r2 = match made(c, "second") { Ok(r) -> r
+    Err(_) -> panic("create") }
+  let a = say(c, SRC_A, 1, "alpha text", T0)
+  let _b = say(c, SRC_B, 2, "beta 50% off", T0 + 1)
+  let _p = must(with_jdbc(c, () => admin_post(r2.id, "from admin", T0 + 2)))
+  let _d = must(with_jdbc(c, () => delete_messages([a], T0 + 3)))
+  let page = (room: Int, q: String, src: String, mem: String, del: Int) => must(with_jdbc(c, () => repo_chat.admin_page(room, q, src, mem, del, 1, 20)))
+  let (all, rows) = page(0, "", "", "", -1)
+  assert all == 3
+  let ids = map(rows, r => {
+    let (m, _s) = r
+    m.id
+  })
+  assert ids[0] > ids[1]
+  let (in_board, _x) = page(1, "", "", "", -1)
+  assert in_board == 2
+  let (found, hit) = page(0, "alpha", "", "", -1)
+  assert found == 1
+  let (hm, hs) = hit[0]
+  assert hm.removed_body == Some("alpha text")
+  assert hs == "board"
+  # a percent sign is text, not a wildcard
+  let (pct, _y) = page(0, "50%", "", "", -1)
+  assert pct == 1
+  let (live, _z) = page(0, "", "", "", 0)
+  assert live == 2
+  let (gone, _w) = page(0, "", "", "", 1)
+  assert gone == 1
+  let digest = chat_token.source_digest(SECRET, SRC_B)
+  let (by_source, _v) = page(0, "", str.slice(digest, 0, 6), "", -1)
+  assert by_source == 1
+  let (none, _u) = page(0, "", "ffffffffffff", "", -1)
+  assert none == 0
+}
+
+test "counts per room cover live messages, their bytes and today's posts" {
+  let c = db()
+  let _a = say(c, SRC_A, 1, "abcde", T0)
+  let b = say(c, SRC_A, 2, "xyz", T0 + 5)
+  let _d = must(with_jdbc(c, () => delete_messages([b], T0 + 6)))
+  let counts = must(with_jdbc(c, () => repo_chat.room_counts(T0 + 1)))
+  match map.get(counts, 1) {
+    Some((live, bytes, today)) -> {
+      assert live == 1
+      assert bytes == 5
+      assert today == 1
+    }
+    None -> { assert false }
+  }
+}

@@ -19,10 +19,13 @@ from contract_golden import TRANSPORT_STATUS, transport_error
 
 KEY_A = "A" * 43
 KEY_B = "B" * 43
+KEY_C = "C" * 43
 IP_A = "203.0.113.7"
 IP_B = "203.0.113.8"
 HEADERS_KEPT = ("cache-control", "retry-after", "content-type")
-STAMPS = ("created_at", "last_msg_at")
+STAMPS = ("created_at", "last_msg_at", "updated_at", "deleted_at", "expires_at")
+# Only the JVM arm can count waiters; the native arm answers null.
+ARM_DEPENDENT = ("online", "waiters")
 
 
 def raw(base, method, path, headers=None, body=None, extra_pairs=()):
@@ -58,7 +61,13 @@ def scrub(value):
         return [scrub(v) for v in value]
     if isinstance(value, dict):
         return {
-            k: ("<ts>" if k in STAMPS and v is not None else scrub(v))
+            k: (
+                "<arm>"
+                if k in ARM_DEPENDENT
+                else "<ts>"
+                if k in STAMPS and v is not None
+                else scrub(v)
+            )
             for k, v in value.items()
         }
     return value
@@ -79,7 +88,7 @@ def post_headers(key=KEY_A, ip=IP_A):
     return {"X-Chat-Key": key, "X-Real-IP": ip}
 
 
-def chat_cases(g, base):
+def chat_cases(g, base, token):
     def record(name, method, path, headers=None, body=None, extra=(), slow=False):
         status, kept, text = raw(base, method, path, headers, body, extra)
         try:
@@ -299,3 +308,338 @@ def chat_cases(g, base):
         {"X-Real-IP": IP_A},
     )
     record("chat.messages.method_not_allowed", "PUT", msgs, post_headers(), {})
+
+    # ---- administration ----
+    admin = "/api/chat/admin"
+    auth = {"Authorization": f"Bearer {token}"}
+    for name, method, path in [
+        ("rooms", "GET", "/rooms"),
+        ("create", "POST", "/rooms"),
+        ("update", "PUT", "/rooms/1"),
+        ("lock", "POST", "/rooms/1/lock"),
+        ("purge", "POST", "/rooms/1/purge"),
+        ("delete_room", "POST", "/rooms/1/delete"),
+        ("say", "POST", "/rooms/1/messages"),
+        ("messages", "GET", "/messages"),
+        ("delete_messages", "POST", "/messages/delete"),
+        ("bans", "GET", "/bans"),
+        ("ban", "POST", "/bans"),
+        ("unban", "POST", "/bans/delete"),
+        ("settings", "GET", "/settings"),
+        ("settings_put", "PUT", "/settings"),
+        ("stats", "GET", "/stats"),
+    ]:
+        record(
+            f"chat.admin.noauth.{name}",
+            method,
+            admin + path,
+            None,
+            {} if method != "GET" else None,
+        )
+
+    # Board's 30 s slow mode would only get in the way below.
+    record(
+        "chat.admin.board.update", "PUT", admin + "/rooms/1", auth, {"slowmode_s": 0}
+    )
+    record("chat.admin.rooms.list", "GET", admin + "/rooms", auth)
+
+    # room life cycle
+    new_room = {
+        "slug": "dawn-lang",
+        "name": "  Dawn 语言  ",
+        "topic": "关于 dawn-lang 的闲聊",
+        "slowmode_s": 0,
+        "retention_days": 7,
+    }
+    status, made = record(
+        "chat.admin.room.create", "POST", admin + "/rooms", auth, new_room
+    )
+    room_id = made["id"] if status == 201 else 0
+    room = f"{admin}/rooms/{room_id}"
+    record("chat.admin.room.create_duplicate", "POST", admin + "/rooms", auth, new_room)
+    for name, body in [
+        ("bad_slug", {**new_room, "slug": "Bad Slug"}),
+        ("short_slug", {**new_room, "slug": "ab"}),
+        ("empty_name", {**new_room, "slug": "empty-name", "name": " "}),
+        ("zero_width_name", {**new_room, "slug": "zw-room", "name": "a\u200bb"}),
+        ("long_topic", {**new_room, "slug": "long-topic", "topic": "题" * 201}),
+        ("bad_slowmode", {**new_room, "slug": "slow-bad", "slowmode_s": 3601}),
+        ("bad_retention", {**new_room, "slug": "keep-bad", "retention_days": -1}),
+        ("password", {**new_room, "slug": "with-pw", "password": "secret123"}),
+        ("password_kind", {**new_room, "slug": "pw-kind", "kind": "password"}),
+        ("name_type", {**new_room, "slug": "name-type", "name": 5}),
+        ("no_slug", {"name": "x"}),
+    ]:
+        record(f"chat.admin.room.create_{name}", "POST", admin + "/rooms", auth, body)
+    record("chat.admin.room.create_not_json", "POST", admin + "/rooms", auth, b"{nope")
+    record("chat.rooms.list_with_new", "GET", "/api/chat/rooms")
+    record(
+        "chat.admin.room.update",
+        "PUT",
+        room,
+        auth,
+        {"name": "Dawn", "listed": False, "retention_days": None, "allow_links": False},
+    )
+    record("chat.rooms.list_unlisted", "GET", "/api/chat/rooms")
+    record("chat.room.new_unlisted", "GET", "/api/chat/rooms/dawn-lang")
+    record("chat.admin.room.update_state", "PUT", room, auth, {"state": "closed"})
+    record("chat.admin.room.update_empty_name", "PUT", room, auth, {"name": ""})
+    record("chat.admin.room.update_type", "PUT", room, auth, {"slowmode_s": "x"})
+    record("chat.admin.room.update_unknown", "PUT", admin + "/rooms/9999", auth, {})
+    record("chat.admin.room.update_bad_id", "PUT", admin + "/rooms/x", auth, {})
+
+    # visitors and the administrator in the new room
+    dl = "/api/chat/rooms/dawn-lang/messages"
+    record(
+        "chat.post.new_room_link_refused",
+        "POST",
+        dl,
+        post_headers(KEY_A, IP_A),
+        {"nick": "小明", "body": "see https://dawnop.com"},
+    )
+    record(
+        "chat.post.new_room",
+        "POST",
+        dl,
+        post_headers(KEY_A, IP_A),
+        {"nick": "小明", "body": "hello room"},
+    )
+    record("chat.admin.say", "POST", room + "/messages", auth, {"body": " 欢迎 "})
+    record("chat.admin.say_empty", "POST", room + "/messages", auth, {"body": " "})
+    record("chat.admin.say_type", "POST", room + "/messages", auth, {"body": 1})
+    record(
+        "chat.admin.say_unknown",
+        "POST",
+        admin + "/rooms/9999/messages",
+        auth,
+        {"body": "x"},
+    )
+    record("chat.messages.new_room", "GET", dl)
+
+    # locking
+    record("chat.admin.room.lock", "POST", room + "/lock", auth, {})
+    record(
+        "chat.post.locked_room",
+        "POST",
+        dl,
+        post_headers(KEY_B, IP_B),
+        {"nick": "小红", "body": "locked?"},
+    )
+    record(
+        "chat.admin.say_while_locked",
+        "POST",
+        room + "/messages",
+        auth,
+        {"body": "公告：房间已锁定"},
+    )
+    record("chat.messages.after_lock", "GET", dl + "?after=2&wait=0")
+    record("chat.admin.room.unlock", "POST", room + "/unlock", auth, {})
+    record("chat.admin.room.lock_unknown", "POST", admin + "/rooms/9999/lock", auth, {})
+
+    # the message list
+    ml = admin + "/messages"
+    record("chat.admin.messages.all", "GET", ml, auth)
+    record("chat.admin.messages.room", "GET", ml + "?room=dawn-lang", auth)
+    record("chat.admin.messages.text", "GET", ml + "?q=hello", auth)
+    record("chat.admin.messages.page", "GET", ml + "?size=2&page=2", auth)
+    record("chat.admin.messages.unknown_room", "GET", ml + "?room=nope", auth)
+    record("chat.admin.messages.bad_source", "GET", ml + "?source=XYZ", auth)
+    record("chat.admin.messages.long_query", "GET", ml + "?q=" + "a" * 121, auth)
+    record("chat.admin.messages.size_over", "GET", ml + "?size=101", auth)
+    record("chat.admin.messages.deleted_bad", "GET", ml + "?deleted=2", auth)
+
+    # deleting keeps the original for the admin only
+    record(
+        "chat.admin.messages.delete",
+        "POST",
+        ml + "/delete",
+        auth,
+        {"ids": [1, 1, 99999]},
+    )
+    record(
+        "chat.admin.messages.delete_again", "POST", ml + "/delete", auth, {"ids": [1]}
+    )
+    record(
+        "chat.admin.messages.delete_empty", "POST", ml + "/delete", auth, {"ids": []}
+    )
+    record(
+        "chat.admin.messages.delete_type", "POST", ml + "/delete", auth, {"ids": ["1"]}
+    )
+    record(
+        "chat.admin.messages.delete_many",
+        "POST",
+        ml + "/delete",
+        auth,
+        {"ids": list(range(1000, 1101))},
+    )
+    record("chat.messages.after_delete", "GET", msgs + "?after=2&wait=0")
+    record("chat.messages.recent_after_delete", "GET", msgs)
+    record("chat.admin.messages.deleted_only", "GET", ml + "?deleted=1", auth)
+
+    # bans
+    ban = admin + "/bans"
+    record(
+        "chat.admin.ban.member",
+        "POST",
+        ban,
+        auth,
+        {"message_id": 2, "scope": "member", "room": "this", "reason": " spam "},
+    )
+    record(
+        "chat.post.banned",
+        "POST",
+        msgs,
+        post_headers(KEY_B, IP_B),
+        {"nick": "小红", "body": "still here?"},
+    )
+    record(
+        "chat.post.banned_other_room",
+        "POST",
+        dl,
+        post_headers(KEY_B, IP_B),
+        {"nick": "小红", "body": "different room"},
+    )
+    record("chat.admin.bans.list", "GET", ban, auth)
+    record("chat.admin.bans.delete", "POST", ban + "/delete", auth, {"ids": [1]})
+    record("chat.admin.bans.delete_again", "POST", ban + "/delete", auth, {"ids": [1]})
+    record("chat.admin.bans.delete_empty", "POST", ban + "/delete", auth, {"ids": []})
+    record(
+        "chat.post.unbanned",
+        "POST",
+        msgs,
+        post_headers(KEY_B, IP_B),
+        {"nick": "小红", "body": "back again"},
+    )
+    record(
+        "chat.admin.ban.source_delete_recent",
+        "POST",
+        ban,
+        auth,
+        {
+            "message_id": 2,
+            "scope": "source",
+            "room": "all",
+            "delete_recent": True,
+        },
+    )
+    record(
+        "chat.post.banned_everywhere",
+        "POST",
+        dl,
+        post_headers(KEY_C, IP_B),
+        {"nick": "小蓝", "body": "same address"},
+    )
+    record("chat.messages.after_ban_delete", "GET", msgs)
+    for name, body in [
+        ("scope", {"message_id": 2, "scope": "ip"}),
+        ("room", {"message_id": 2, "scope": "source", "room": "some"}),
+        ("hours", {"message_id": 2, "scope": "source", "hours": 87601}),
+        ("hours_negative", {"message_id": 2, "scope": "source", "hours": -1}),
+        ("reason", {"message_id": 2, "scope": "source", "reason": "x" * 201}),
+        ("unknown_message", {"message_id": 99999, "scope": "source"}),
+        ("no_message", {"scope": "source"}),
+        ("message_type", {"message_id": "2", "scope": "source"}),
+    ]:
+        record(f"chat.admin.ban.bad_{name}", "POST", ban, auth, body)
+    status, said = record(
+        "chat.admin.say_for_ban", "POST", room + "/messages", auth, {"body": "staff"}
+    )
+    staff_id = said["message"]["id"] if status == 201 else 0
+    record(
+        "chat.admin.ban.staff_message",
+        "POST",
+        ban,
+        auth,
+        {"message_id": staff_id, "scope": "member"},
+    )
+
+    # purge and delete
+    record(
+        "chat.admin.room.purge_before", "POST", room + "/purge", auth, {"before_id": 5}
+    )
+    record(
+        "chat.admin.room.purge_type", "POST", room + "/purge", auth, {"before_id": "x"}
+    )
+    record("chat.admin.room.purge", "POST", room + "/purge", auth, {})
+    record("chat.messages.after_purge", "GET", dl + "?after=1&wait=0")
+    record(
+        "chat.admin.room.purge_unknown", "POST", admin + "/rooms/9999/purge", auth, {}
+    )
+    record(
+        "chat.admin.room.delete_default", "POST", admin + "/rooms/1/delete", auth, {}
+    )
+    record("chat.admin.room.delete", "POST", room + "/delete", auth, {})
+    record("chat.admin.room.delete_again", "POST", room + "/delete", auth, {})
+    record("chat.room.deleted", "GET", "/api/chat/rooms/dawn-lang")
+    record("chat.messages.deleted_room", "GET", dl + "?after=0&wait=5")
+
+    # settings
+    settings = admin + "/settings"
+    _, current = record("chat.admin.settings.get", "GET", settings, auth)
+    record("chat.admin.settings.put_same", "PUT", settings, auth, current)
+    record("chat.admin.settings.put_partial", "PUT", settings, auth, {"max_chars": 10})
+    record(
+        "chat.admin.settings.put_max_chars",
+        "PUT",
+        settings,
+        auth,
+        {**current, "max_chars": 10},
+    )
+    record(
+        "chat.post.max_chars_setting",
+        "POST",
+        msgs,
+        post_headers(KEY_C, IP_A),
+        {"nick": "小蓝", "body": "x" * 11},
+    )
+    record(
+        "chat.admin.settings.put_unknown",
+        "PUT",
+        settings,
+        auth,
+        {**current, "bogus": 1},
+    )
+    record(
+        "chat.admin.settings.put_range",
+        "PUT",
+        settings,
+        auth,
+        {**current, "max_chars": 0},
+    )
+    record(
+        "chat.admin.settings.put_range_high",
+        "PUT",
+        settings,
+        auth,
+        {**current, "source_minute": 121},
+    )
+    record(
+        "chat.admin.settings.put_type",
+        "PUT",
+        settings,
+        auth,
+        {**current, "max_chars": "5"},
+    )
+    record(
+        "chat.admin.settings.put_evidence_zero",
+        "PUT",
+        settings,
+        auth,
+        {**current, "evidence_days": 0},
+    )
+    # With waiting switched off a poll that would park is told to come back, on both arms.
+    record(
+        "chat.admin.settings.waiters_off",
+        "PUT",
+        settings,
+        auth,
+        {**current, "max_waiters": 0},
+    )
+    record(
+        "chat.messages.wait_switched_off",
+        "GET",
+        msgs + "?after=999&wait=5",
+        {"X-Real-IP": IP_A},
+    )
+    record("chat.admin.settings.restore", "PUT", settings, auth, current)
+    record("chat.admin.stats", "GET", admin + "/stats", auth)

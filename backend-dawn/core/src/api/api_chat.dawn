@@ -22,7 +22,7 @@ use svc/paste
 use repo/repo_chat.{Room}
 use repo/repo_chat
 
-fn db[T](a: Auth, body: fn() -> Result[T, String] !Db !io) -> Result[T, HttpError] !io = {
+pub fn db[T](a: Auth, body: fn() -> Result[T, String] !Db !io) -> Result[T, HttpError] !io = {
   let run: fn() -> Result[T, String] !Db !io = () => {
     body()
   }
@@ -37,7 +37,7 @@ fn db[T](a: Auth, body: fn() -> Result[T, String] !Db !io) -> Result[T, HttpErro
 
 fn no_store(e: HttpError) -> HttpError = HttpError { ..e, headers = e.headers ++ [("Cache-Control", "no-store")] }
 
-fn refusal(e: Refusal) -> HttpError =
+pub fn refusal(e: Refusal) -> HttpError =
   no_store(if e.retry > 0 { HttpError { ..http_error(e.status, e.message), headers = [("Retry-After", to_string(e.retry))] } } else { http_error(e.status, e.message) })
 
 fn plain(r: Response) -> Response = with_header(r, "Cache-Control", "no-store")
@@ -70,7 +70,7 @@ fn string(m: Map[String, Json], k: String, dflt: String) -> Result[String, HttpE
     _ -> Err(no_store(http_error(422, "${k} 必须是字符串")))
   }
 
-fn json_body(req: Request) -> Result[Map[String, Json], HttpError] !io =
+pub fn json_body(req: Request) -> Result[Map[String, Json], HttpError] !io =
   match body_text(req) {
     Ok(t) -> match body_obj(t) { Ok(m) -> Ok(m)
       Err(e) -> Err(no_store(http_error(422, e))) }

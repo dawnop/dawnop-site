@@ -166,7 +166,7 @@ test "a locked room refuses posts with 423 and a reopened one accepts them" {
   assert status_of(say(c, 1, "hi", T0)) == 201
 }
 
-test "bans: by member or source, per room or everywhere, and they lapse" {
+test "bans: by member or source; per room or everywhere; and they lapse" {
   let c = db()
   let _r2 = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values('other','O','public',1,1)", [])))
   let _b = must(with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", [])))
@@ -284,7 +284,7 @@ test "the stored-bytes ceiling refuses with 503 and a retry hint" {
   assert status_of(say(c, 2, "678", T0 + 62)) == 201
 }
 
-test "a refused post leaves messages, budgets and the stored counter exactly as they were" {
+test "a refused post leaves messages; budgets and the stored counter exactly as they were" {
   let c = db()
   set(c, "source_minute", 1)
   assert status_of(say(c, 1, "ok", T0)) == 201
