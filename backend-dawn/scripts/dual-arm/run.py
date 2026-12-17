@@ -287,7 +287,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path)
     parser.add_argument(
-        "--port", type=int, default=18001, help="first of the contract ports"
+        "--port",
+        type=int,
+        default=0,
+        help="first of three consecutive contract ports; 0 picks free ones",
     )
     args = parser.parse_args()
     work = (args.work or Path(tempfile.mkdtemp(prefix="dawnop-dual-arm-"))).resolve()

@@ -6,6 +6,9 @@ One command, no live database, no second backend, no credentials:
     python3 backend-dawn/scripts/contract_run.py            # verify
     python3 backend-dawn/scripts/contract_run.py --record   # JVM re-record only
     python3 backend-dawn/scripts/contract_run.py --arm both --native-binary /path/to/ELF
+    python3 backend-dawn/scripts/contract_run.py --self-test # occupied --port must fail
+
+Ports are free ones by default; an explicit --port that is taken is an error.
 
 It seeds the pinned fixture, boots backend-dawn.jar on a private port with a
 generated .env, logs in as the fixture admin, and runs contract_read,
@@ -38,6 +41,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -120,6 +124,32 @@ def env_file(
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def reserve_ports(first: int, count: int) -> list[int]:
+    """Return `count` loopback ports, failing if one is taken.
+
+    first == 0 picks free ports (all held open together so they are distinct).
+    A non-zero `first` is an explicit request for first..first+count-1, and a
+    port that is already bound is an error: a health probe cannot tell our
+    child from whatever else answers there, so a taken port must never be used.
+    """
+    holders = []
+    try:
+        for i in range(count):
+            h = socket.socket()
+            holders.append(h)
+            try:
+                h.bind(("127.0.0.1", first + i if first else 0))
+            except OSError as e:
+                raise SystemExit(
+                    f"port {first + i} is already in use ({e}); refusing to run "
+                    "against a server this script did not start"
+                ) from e
+        return [h.getsockname()[1] for h in holders]
+    finally:
+        for h in holders:
+            h.close()
+
+
 def wait_health(base: str, proc: subprocess.Popen, timeout=60) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -128,6 +158,12 @@ def wait_health(base: str, proc: subprocess.Popen, timeout=60) -> None:
         try:
             with OPENER.open(base + "/api/health", timeout=2) as r:
                 if r.status == 200:
+                    # The port was verified free before the child started; if the
+                    # child died meanwhile, whoever answered is not it.
+                    if proc.poll() is not None:
+                        raise SystemExit(
+                            f"backend exited with {proc.returncode} but {base} answers"
+                        )
                     return
         except Exception:  # noqa: BLE001 - not up yet
             time.sleep(0.3)
@@ -158,15 +194,16 @@ def run_arm(args, arm, work):
     # at startup: one that cannot reach a bucket (the historical contract), one
     # pointed at the fake. Each gets its own database so neither script's
     # mutations can reach the other's fixture.
-    fake_base = f"http://127.0.0.1:{args.port + 2}"
+    port_plain, port_qiniu, port_fake = reserve_ports(args.port, 3)
+    fake_base = f"http://127.0.0.1:{port_fake}"
     servers = {}
     if plain:
-        servers["plain"] = (work / "contract.db", work / "contract.env", args.port, "")
+        servers["plain"] = (work / "contract.db", work / "contract.env", port_plain, "")
     if "qiniu" in scripts:
         servers["qiniu"] = (
             work / "contract-qiniu.db",
             work / "contract-qiniu.env",
-            args.port + 1,
+            port_qiniu,
             fake_base,
         )
 
@@ -176,7 +213,7 @@ def run_arm(args, arm, work):
     child_environments = {}
     proof = {}
     rc = 0
-    fake = contract_qiniu_fake.serve(args.port + 2) if "qiniu" in scripts else None
+    fake = contract_qiniu_fake.serve(port_fake) if "qiniu" in scripts else None
     try:
         for tag, (db, envf, port, fake_for) in servers.items():
             env_file(envf, db, port, fake_for)
@@ -363,10 +400,59 @@ def run_arm(args, arm, work):
     }
 
 
+def self_test() -> int:
+    import http.server
+    import threading
+
+    hits = []
+
+    class Dummy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dummy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        r = subprocess.run(
+            [sys.executable, __file__, "--port", str(port), "--only", "read"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        srv.shutdown()
+    out = r.stdout + r.stderr
+    ok = r.returncode != 0 and "already in use" in out and not hits
+    print(
+        f"self-test {'PASS' if ok else 'FAIL'}: occupied port rc={r.returncode}, "
+        f"dummy hits={len(hits)}"
+    )
+    if not ok:
+        print(out)
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--record", action="store_true")
-    ap.add_argument("--port", type=int, default=18001)
+    ap.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="first of three consecutive ports; 0 (default) picks free ones",
+    )
+    ap.add_argument(
+        "--self-test",
+        action="store_true",
+        help="negative control: an occupied --port must fail, not be used",
+    )
     ap.add_argument("--jar", default=str(JAR))
     ap.add_argument(
         "--only", action="append", choices=["read", "edge", "webdav", "qiniu"]
@@ -375,6 +461,8 @@ def main():
     ap.add_argument("--native-binary", type=pathlib.Path)
     ap.add_argument("--work", type=pathlib.Path)
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
     if args.arm != "jvm" and (args.native_binary is None or args.record):
         ap.error("native requires --native-binary and cannot record goldens")
     arms = ["jvm", "native"] if args.arm == "both" else [args.arm]
