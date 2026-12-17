@@ -13,6 +13,7 @@ import {
   Odometer,
   Connection,
   CopyDocument,
+  ChatDotRound,
 } from '@element-plus/icons-vue'
 import { articlesApi, pagesApi } from '../../api'
 const stats = ref({})
@@ -27,12 +28,14 @@ const cards = [
 const publicLinks = [
   { label: '首页', to: '/', icon: House },
   { label: '剪贴板', to: '/paste', icon: CopyDocument },
+  { label: '聊天室', to: '/chat', icon: ChatDotRound },
   { label: '组网客户端', to: '/net', icon: Connection },
 ]
 const adminLinks = [
   { label: '写文章', to: '/admin/articles/new', icon: Edit },
   { label: '剪贴板', to: '/admin/pastes', icon: Document },
   { label: '组网', to: '/admin/net', icon: Connection },
+  { label: '聊天室', to: '/admin/chat', icon: ChatDotRound },
   { label: '上传链接', to: '/admin/drops', icon: Link },
   { label: '文件管理', to: '/admin/files', icon: FolderOpened },
   { label: '文章', to: '/admin/articles', icon: Document },
