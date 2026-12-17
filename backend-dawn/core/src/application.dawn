@@ -14,7 +14,7 @@ use api/api_fm
 use api/api_paste
 use api/api_chat
 use api/api_chat_admin
-use util/chat_hub.{ChatHub, no_wait_hub}
+use util/chat_hub.{ChatHub}
 use api/api_drop
 use api/api_net
 use util/tailcat.{TcConfig}
@@ -69,8 +69,6 @@ pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
     storage_quota = storage_quota, qiniu = qiniu }
   Application { port = port, origin = origin, auth = a, monitor = moncfg, tailcat = tc }
 }
-
-pub fn app_routes(app: Application, http: HttpCell) -> List[Route] = app_routes_with_download(app, http, None, no_wait_hub())
 
 pub fn app_routes_with_download(app: Application, http: HttpCell, download_origin: Option[String], hub: ChatHub) -> List[Route] = {
   let a = app.auth

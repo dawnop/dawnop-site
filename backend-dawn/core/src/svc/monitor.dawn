@@ -386,9 +386,6 @@ pub fn lighthouse_collect(started: Option[LighthousePending]) -> Json !io =
     }
   }
 
-pub fn lighthouse_block(secret_id: String, secret_key: String, region: String, instance: String) -> Json !Upstream !io =
-  lighthouse_collect(lighthouse_start(secret_id, secret_key, region, instance))
-
 # the Response body, or Err on an API-level Error (Code + Message)
 fn tc_resp(action: String, j: Json) -> Result[Json, String] = {
   let resp = field(j, "Response")
@@ -551,9 +548,6 @@ pub fn qiniu_collect(a: Auth, respack_cell: TtlCell, started: Option[QiniuPendin
     }
   }
 
-pub fn qiniu_block(a: Auth, respack_cell: TtlCell) -> Json !Upstream !io =
-  qiniu_collect(a, respack_cell, qiniu_start(a, respack_cell))
-
 fn kodo_start(a: Auth) -> Result[KodoPending, String] !Upstream !io = {
   let space = kodo_series_start(a.qiniu, "space", 30)?
   let count = kodo_series_start(a.qiniu, "count", 30)?
@@ -641,9 +635,6 @@ fn respack_collect(a: Auth, cell: TtlCell, started: Option[Result[PendingRespack
   }
 
 # ---- vault: alive probe + version ----
-
-pub fn vault_block(alive_url: String, public_url: String) -> Json !Upstream !io =
-  io.with_clock_real(() => vault_measured(alive_url, public_url))
 
 fn vault_measured(alive_url: String, public_url: String) -> Json !Upstream !io.Clock !io = {
   let base = if str.ends_with(alive_url, "/alive") {
