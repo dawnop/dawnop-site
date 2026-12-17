@@ -3340,7 +3340,8 @@
      "body": "欢迎",
      "created_at": "<ts>",
      "deleted": false,
-     "removed_body": null
+     "removed_body": null,
+     "hidden": false
     },
     "cursor": 3
    }
@@ -3488,7 +3489,8 @@
      "body": "公告：房间已锁定",
      "created_at": "<ts>",
      "deleted": false,
-     "removed_body": null
+     "removed_body": null,
+     "hidden": false
     },
     "cursor": 5
    }
@@ -3606,9 +3608,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "",
       "member_short": ""
      },
@@ -3622,9 +3626,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "",
       "member_short": ""
      },
@@ -3638,9 +3644,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "0a4d18ca",
       "member_short": "05a6e24b"
      },
@@ -3654,9 +3662,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 1,
       "room_slug": "board",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "e9bc8f65",
       "member_short": "a358060c"
      },
@@ -3670,9 +3680,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 1,
       "room_slug": "board",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "0a4d18ca",
       "member_short": "05a6e24b"
      }
@@ -3701,9 +3713,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "",
       "member_short": ""
      },
@@ -3717,9 +3731,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "",
       "member_short": ""
      },
@@ -3733,9 +3749,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "0a4d18ca",
       "member_short": "05a6e24b"
      }
@@ -3764,9 +3782,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "0a4d18ca",
       "member_short": "05a6e24b"
      }
@@ -3795,9 +3815,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 2,
       "room_slug": "dawn-lang",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "0a4d18ca",
       "member_short": "05a6e24b"
      },
@@ -3811,9 +3833,11 @@
       "created_at": "<ts>",
       "deleted": false,
       "removed_body": null,
+      "hidden": false,
       "room_id": 1,
       "room_slug": "board",
       "deleted_at": null,
+      "hidden_at": null,
       "source_short": "e9bc8f65",
       "member_short": "a358060c"
      }
@@ -3943,13 +3967,7 @@
      {
       "id": 1,
       "seq": 4,
-      "kind": "msg",
-      "nick": "小明",
-      "tag": "3e7q4d",
-      "body": "",
-      "created_at": "<ts>",
-      "deleted": true,
-      "deleted_by": "admin"
+      "gone": true
      }
     ],
     "cursor": 4,
@@ -3977,17 +3995,6 @@
    },
    "body": {
     "items": [
-     {
-      "id": 1,
-      "seq": 4,
-      "kind": "msg",
-      "nick": "小明",
-      "tag": "3e7q4d",
-      "body": "",
-      "created_at": "<ts>",
-      "deleted": true,
-      "deleted_by": "admin"
-     },
      {
       "id": 2,
       "seq": 2,
@@ -4037,9 +4044,466 @@
       "deleted": true,
       "deleted_by": "admin",
       "removed_body": "你好 https://dawnop.com",
+      "hidden": true,
       "room_id": 1,
       "room_slug": "board",
       "deleted_at": "<ts>",
+      "hidden_at": 1797526446,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.hidden_bad": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?hidden=2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "hidden：Input should be less than or equal to 1"
+   }
+  },
+  "chat.admin.messages.hidden_only": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?hidden=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 1,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 1,
+      "seq": 4,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin",
+      "removed_body": "你好 https://dawnop.com",
+      "hidden": true,
+      "room_id": 1,
+      "room_slug": "board",
+      "deleted_at": "<ts>",
+      "hidden_at": 1797526446,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.recall": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/recall",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "recalled": 1
+   }
+  },
+  "chat.admin.messages.recall_again": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/recall",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "recalled": 0
+   }
+  },
+  "chat.admin.messages.recall_empty": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/recall",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "每次撤回 1 至 100 条"
+   }
+  },
+  "chat.admin.messages.recall_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/recall",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "ids 必须是整数数组"
+   }
+  },
+  "chat.messages.recent_after_recall": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 3,
+      "seq": 7,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     },
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 7,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.messages.after_recall": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages?after=0&wait=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 3,
+      "seq": 7,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     }
+    ],
+    "cursor": 7,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.messages.recalled_only": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?deleted=1&hidden=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 1,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 3,
+      "seq": 7,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin",
+      "removed_body": "hello room",
+      "hidden": false,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": "<ts>",
+      "hidden_at": null,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.delete_recalled": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 1
+   }
+  },
+  "chat.admin.messages.recall_deleted": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/recall",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "recalled": 0
+   }
+  },
+  "chat.messages.recent_after_hide": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 8,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.messages.after_hide": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages?after=0&wait=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 3,
+      "seq": 8,
+      "gone": true
+     }
+    ],
+    "cursor": 8,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.messages.before_after_hide": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages?before=1000",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 8,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.messages.hidden_after": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?hidden=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 2,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 3,
+      "seq": 8,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin",
+      "removed_body": "hello room",
+      "hidden": true,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": "<ts>",
+      "hidden_at": 1797526446,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     },
+     {
+      "id": 1,
+      "seq": 4,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin",
+      "removed_body": "你好 https://dawnop.com",
+      "hidden": true,
+      "room_id": 1,
+      "room_slug": "board",
+      "deleted_at": "<ts>",
+      "hidden_at": 1797526446,
       "source_short": "0a4d18ca",
       "member_short": "05a6e24b"
      }
@@ -4081,7 +4545,7 @@
    "body": {
     "message": {
      "id": 6,
-     "seq": 7,
+     "seq": 9,
      "kind": "msg",
      "nick": "小红",
      "tag": "73pm9n",
@@ -4089,7 +4553,7 @@
      "created_at": "<ts>",
      "deleted": false
     },
-    "cursor": 7
+    "cursor": 9
    }
   },
   "chat.admin.bans.list": {
@@ -4203,41 +4667,7 @@
     "cache-control": "no-store"
    },
    "body": {
-    "items": [
-     {
-      "id": 1,
-      "seq": 4,
-      "kind": "msg",
-      "nick": "小明",
-      "tag": "3e7q4d",
-      "body": "",
-      "created_at": "<ts>",
-      "deleted": true,
-      "deleted_by": "admin"
-     },
-     {
-      "id": 2,
-      "seq": 6,
-      "kind": "msg",
-      "nick": "小红",
-      "tag": "zsdn6w",
-      "body": "",
-      "created_at": "<ts>",
-      "deleted": true,
-      "deleted_by": "admin"
-     },
-     {
-      "id": 7,
-      "seq": 7,
-      "kind": "msg",
-      "nick": "小红",
-      "tag": "zsdn6w",
-      "body": "",
-      "created_at": "<ts>",
-      "deleted": true,
-      "deleted_by": "admin"
-     }
-    ],
+    "items": [],
     "cursor": 7,
     "more": false,
     "more_before": false,
@@ -4356,16 +4786,17 @@
    "body": {
     "message": {
      "id": 8,
-     "seq": 9,
+     "seq": 11,
      "kind": "admin",
      "nick": "站长",
      "tag": "",
      "body": "staff",
      "created_at": "<ts>",
      "deleted": false,
-     "removed_body": null
+     "removed_body": null,
+     "hidden": false
     },
-    "cursor": 9
+    "cursor": 11
    }
   },
   "chat.admin.ban.staff_message": {
@@ -4423,7 +4854,7 @@
    },
    "body": {
     "items": [],
-    "cursor": 10,
+    "cursor": 12,
     "more": false,
     "more_before": false,
     "reset": true,
