@@ -8,16 +8,19 @@ runs:
   using: composite
   steps:
     # The whole coursier tree, so jars come with their parent POMs and the like.
-    # No restore-keys: a prefix hit could be an older entry that lacks the
-    # obsolete driver's closure. The script below proves completeness offline
-    # and repairs the cache if it is not. dawn.toml's [java-deps] is the source
+    # restore-keys lets a key change start from the nearest earlier v2 entry
+    # instead of a cold stampede. That entry may lack part of the closure; the
+    # script below proves completeness offline and fills any gap. The script
+    # itself is not a key input, so editing it does not invalidate the cache.
+    # dawn.toml's [java-deps] is the source
     # of truth for the shipped driver; its sha256 is pinned in app/jvm/dawn.lock
     # and checked by dawn on every build, cached or not.
     - name: cache java-deps
       uses: actions/cache@v4
       with:
         path: ~/.cache/coursier
-        key: coursier-v2-${{ hashFiles('backend-dawn/**/dawn.toml', 'scripts/ci-prefetch-java-deps.sh') }}
+        key: coursier-v2-${{ hashFiles('backend-dawn/**/dawn.toml') }}
+        restore-keys: coursier-v2-
 
     # The negative controls (jdbc-init, backup-engine) build against a real
     # obsolete sqlite-jdbc 3.36.0.3 that no dawn.toml names. Restored bytes are
