@@ -267,15 +267,15 @@ class Checks:
         self.fresh()
         _, posted, _ = self.post("192.0.2.20", 20, "to delete")
         target = posted["message"]["id"]
-        # a deletion arrives as a tombstone
+        # a deletion arrives as a body-less gone marker
         code, body, acted = self.parked_until(
             lambda: self.admin("POST", "/messages/delete", {"ids": [target]})
         )
         assert acted[0] == 200 and acted[1] == {"deleted": 1}, acted
         assert code == 200 and body["waited"] is True, body
         (item,) = body["items"]
-        assert item["id"] == target and item["deleted"] is True and item["body"] == ""
-        assert "removed_body" not in item, item
+        assert item == {"id": item["id"], "seq": item["seq"], "gone": True}, item
+        assert item["id"] == target, item
         # the administrator speaking
         code, body, acted = self.parked_until(
             lambda: self.admin("POST", "/rooms/1/messages", {"body": "公告"})
@@ -320,7 +320,7 @@ class Checks:
             )
         )
         assert acted[0] == 201 and acted[1]["deleted"] == 1, acted
-        assert [m["deleted"] for m in body["items"]] == [True], body
+        assert [m.get("gone") for m in body["items"]] == [True], body
         assert self.post("192.0.2.21", 22, "again")[0] == 403
         ban_id = acted[1]["id"]
         assert self.admin("POST", "/bans/delete", {"ids": [ban_id]})[1] == {
