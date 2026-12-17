@@ -66,6 +66,7 @@ export const chatAdmin = {
   say: async (id, body) => (await client.post(`/chat/admin/rooms/${id}/messages`, { body })).data,
   messages: async (params) => (await client.get('/chat/admin/messages', { params })).data,
   deleteMessages: async (ids) => (await client.post('/chat/admin/messages/delete', { ids })).data,
+  recallMessages: async (ids) => (await client.post('/chat/admin/messages/recall', { ids })).data,
   bans: async () => (await client.get('/chat/admin/bans')).data,
   ban: async (body) => (await client.post('/chat/admin/bans', body)).data,
   unban: async (ids) => (await client.post('/chat/admin/bans/delete', { ids })).data,

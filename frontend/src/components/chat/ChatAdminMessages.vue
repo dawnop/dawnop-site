@@ -7,7 +7,7 @@ import { fmtDateTime } from '../../utils/format'
 import { useIsMobile } from '../../composables/useIsMobile'
 import ListPager from '../ListPager.vue'
 
-// 消息标签页：筛选、批量删除、封禁。管理端列表不做实时，手动刷新加一个 10 秒自动刷新开关。
+// 消息标签页：筛选、撤回、删除（均可批量）、封禁。管理端列表不做实时，手动刷新加一个 10 秒自动刷新开关。
 defineProps({ rooms: { type: Array, default: () => [] } })
 const emit = defineEmits(['changed'])
 const isMobile = useIsMobile()
@@ -18,7 +18,7 @@ const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
 const selection = ref([])
-const f = ref({ room: '', q: '', source: '', member: '', deleted: 'all' })
+const f = ref({ room: '', q: '', source: '', member: '', state: 'all' })
 const auto = ref(false)
 let timer = 0
 
@@ -27,7 +27,10 @@ async function load() {
   try {
     const p = { page: page.value, size: SIZE }
     for (const k of ['room', 'q', 'source', 'member']) if (f.value[k]) p[k] = f.value[k].trim()
-    if (f.value.deleted !== 'all') p.deleted = f.value.deleted
+    const st = f.value.state
+    if (st === 'live') p.deleted = 0
+    else if (st === 'recalled') Object.assign(p, { deleted: 1, hidden: 0 })
+    else if (st === 'hidden') p.hidden = 1
     const r = await api.messages(p)
     items.value = r.items
     total.value = r.total
@@ -60,9 +63,28 @@ watch(auto, (on) => {
 })
 onBeforeUnmount(() => clearInterval(timer))
 
+async function recall(ids) {
+  if (!ids.length) return
+  const ok = await confirmDanger(
+    `撤回 ${ids.length} 条消息？访客端会显示“消息已撤回”。`,
+    '撤回消息',
+  )
+  if (!ok) return
+  try {
+    const { recalled } = await api.recallMessages(ids)
+    ElMessage.success(`已撤回 ${recalled} 条`)
+    emit('changed')
+    load()
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
 async function del(ids) {
   if (!ids.length) return
-  const ok = await confirmDanger(`删除 ${ids.length} 条消息？访客端会显示为已删除。`, '删除消息')
+  const ok = await confirmDanger(
+    `删除 ${ids.length} 条消息？访客端会直接消失，原文仅你可见。`,
+    '删除消息',
+  )
   if (!ok) return
   try {
     const { deleted } = await api.deleteMessages(ids)
@@ -135,10 +157,11 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
         @keyup.enter="filter"
         @clear="filter"
       />
-      <el-select v-model="f.deleted" aria-label="删除状态" @change="filter">
-        <el-option label="含已删" value="all" />
-        <el-option label="仅未删" :value="0" />
-        <el-option label="仅已删" :value="1" />
+      <el-select v-model="f.state" aria-label="状态" @change="filter">
+        <el-option label="全部状态" value="all" />
+        <el-option label="正常" value="live" />
+        <el-option label="已撤回" value="recalled" />
+        <el-option label="已删除" value="hidden" />
       </el-select>
       <el-button @click="filter">查询</el-button>
       <el-switch v-model="auto" active-text="10 秒自动刷新" />
@@ -166,7 +189,10 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
       </el-table-column>
       <el-table-column label="正文" min-width="220">
         <template #default="{ row }">
-          <el-tag v-if="row.deleted" type="info" size="small" disable-transitions>已删</el-tag>
+          <el-tag v-if="row.hidden" type="danger" size="small" disable-transitions>已删除</el-tag>
+          <el-tag v-else-if="row.deleted" type="info" size="small" disable-transitions
+            >已撤回</el-tag
+          >
           <span :class="{ 'cm-gone': row.deleted }">{{ shown(row) }}</span>
         </template>
       </el-table-column>
@@ -175,9 +201,12 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
           ><code>{{ row.source_short }}</code></template
         >
       </el-table-column>
-      <el-table-column label="操作" :width="isMobile ? 120 : 270" fixed="right">
+      <el-table-column label="操作" :width="isMobile ? 150 : 310" fixed="right">
         <template #default="{ row }">
-          <el-button link type="danger" :disabled="row.deleted" @click="del([row.id])"
+          <el-button link type="warning" :disabled="row.deleted" @click="recall([row.id])"
+            >撤回</el-button
+          >
+          <el-button link type="danger" :disabled="row.hidden" @click="del([row.id])"
             >删除</el-button
           >
           <template v-if="row.kind !== 'admin'">
@@ -190,6 +219,13 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
     </el-table>
 
     <div class="cm-foot">
+      <el-button
+        type="warning"
+        plain
+        :disabled="!selection.length"
+        @click="recall(selection.map((r) => r.id))"
+        >批量撤回{{ selection.length ? `（${selection.length}）` : '' }}</el-button
+      >
       <el-button
         type="danger"
         plain
@@ -239,7 +275,9 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
           <el-input v-model="ban.reason" maxlength="120" placeholder="只有站长能看到" />
         </el-form-item>
         <el-form-item label="清理消息">
-          <el-checkbox v-model="ban.delete_recent">同时删除此人近 24 小时的消息</el-checkbox>
+          <el-checkbox v-model="ban.delete_recent"
+            >同时删除此人近 24 小时的消息（访客端直接消失）</el-checkbox
+          >
         </el-form-item>
       </el-form>
       <template #footer>

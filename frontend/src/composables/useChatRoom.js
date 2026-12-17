@@ -89,6 +89,11 @@ export function useChatRoom(slug, hooks = {}) {
     let appended = 0
     let own = false
     for (const m of items) {
+      // A deleted message arrives as {id, seq, gone}: drop the row, never show or count it.
+      if (m.gone) {
+        byId.delete(m.id)
+        continue
+      }
       if (!byId.has(m.id) && m.id > top) {
         appended++
         if (m.kind === 'msg' && m.tag && m.tag === identity.tags[slug]) own = true
@@ -183,8 +188,9 @@ export function useChatRoom(slug, hooks = {}) {
           loaded.value = false
           continue
         }
-        if (r.gap && r.items.length) {
-          gapBeforeId.value = r.items[0].id
+        const firstShown = r.items.find((m) => !m.gone)
+        if (r.gap && firstShown) {
+          gapBeforeId.value = firstShown.id
         }
         const { appended, own } = merge(r.items)
         const idle = !r.items.length && r.cursor === cursor
