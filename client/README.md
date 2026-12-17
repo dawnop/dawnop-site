@@ -166,6 +166,10 @@ dawnnet connect tc...  --listen 127.0.0.1:2222
   `y`; with stdin not a terminal and no `--name` it exits with an error. Check
   the fingerprint against the one `dawnnet remote` printed on the controlled
   machine. Several remotes without `--name` list their names, as before.
+  Sessions sharing a name collapse to the one seen most recently, and
+  registering the same name again under a code replaces the previous session.
+  If the path is still relayed 10 s after connecting, `connect` prints a
+  one-time hint on stderr.
 
 - **Who is who.** The administrator's ssh keys (setting `net_authorized_keys`)
   decide who may log in. The holder of a join code is the controlled machine's
