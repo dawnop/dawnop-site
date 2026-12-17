@@ -4,6 +4,7 @@ use db/sql.{query, ColStr, ColInt, with_immediate_tx}
 use repo/repo_drop
 use repo/repo_net
 use repo/repo_paste
+use repo/repo_chat
 use repo/repo_fm
 use svc/dav_auth
 use util/clock.{system_s}
@@ -14,7 +15,8 @@ pub fn migrate(db: DbConfig) -> Result[Unit, String] !io =
     with_immediate_tx(dav_auth.ensure_schema)?
     repo_drop.ensure_schema()?
     with_immediate_tx(repo_net.ensure_schema)?
-    with_immediate_tx(repo_paste.ensure_schema)
+    with_immediate_tx(repo_paste.ensure_schema)?
+    with_immediate_tx(repo_chat.ensure_schema)
   })
 
 pub fn check_schema(db: DbConfig) -> Result[Unit, String] !io =
@@ -32,10 +34,36 @@ pub fn check_schema(db: DbConfig) -> Result[Unit, String] !io =
     let _ = query("select 1 from paste_budgets limit 0", [], [ColInt])?
     let _ = query("select 1 from paste_settings limit 0", [], [ColInt])?
     let _ = query("select 1 from paste_fts limit 0", [], [ColInt])?
+    let _ = query("select slug,kind,pw_hash,epoch,listed,state,retention_days,max_messages,seq,reset_seq from chat_rooms limit 0", [], [ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColInt, ColInt, ColInt, ColInt])?
+    let _ = query("select room_id,seq,kind,tag,member_digest,source_digest,client_id,deleted_at,removed_body from chat_messages limit 0", [], [ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColStr])?
+    let _ = query("select 1 from chat_bans limit 0", [], [ColInt])?
+    let _ = query("select 1 from chat_budgets limit 0", [], [ColInt])?
+    let _ = query("select 1 from chat_settings limit 0", [], [ColInt])?
     Ok(())
   })
 
 pub fn cleanup(db: DbConfig) -> Result[Int, String] !io = {
   let now = system_s()
   with_db(without_extension(db), () => with_immediate_tx(() => repo_paste.cleanup(now)))
+}
+
+# Rows removed per transaction, so a backlog never holds the writer for long.
+const CHAT_BATCH: Int = 500
+
+## Chat retention, in bounded transactions: trims each room to its retention and
+## message cap, expires kept originals, then drops spent bans and counters.
+## Returns how many rows were removed or cleared.
+pub fn cleanup_chat(db: DbConfig) -> Result[Int, String] !io = {
+  let now = system_s()
+  with_db(without_extension(db), () => {
+    var total = 0
+    var more = true
+    while more {
+      let n = with_immediate_tx(() => repo_chat.cleanup_step(now, CHAT_BATCH))?
+      total = total + n
+      more = n >= CHAT_BATCH
+    }
+    with_immediate_tx(() => repo_chat.cleanup_finish(now))?
+    Ok(total)
+  })
 }

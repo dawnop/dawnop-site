@@ -27,7 +27,7 @@ pub fn main() -> Unit !io = {
   let path = get_or(cfg, "DAWN_DB_PATH", "backend/dawnop.db")
   let ext = get_or(cfg, "DAWN_SIMPLE_EXT", "backend/extensions/libsimple")
   let mode = unwrap_or(get(args(), 0), "")
-  if mode != "" && mode != "--migrate" && mode != "--cleanup-pastes" && mode != "--backup" { panic("unknown command: ${mode}") }
+  if mode != "" && mode != "--migrate" && mode != "--cleanup-pastes" && mode != "--cleanup-chat" && mode != "--backup" { panic("unknown command: ${mode}") }
   if mode != "--migrate" {
     match io.with_fs_real(() => io.file_size(path)) { Ok(_) -> ()
       Err(e) -> panic("existing database required: ${e.message}") }
@@ -45,6 +45,8 @@ pub fn main() -> Unit !io = {
       io.eprintln("database migrations completed")
     } else if mode == "--cleanup-pastes" {
       io.eprintln("expired pastes removed: ${required(maintenance.cleanup(db))}")
+    } else if mode == "--cleanup-chat" {
+      io.eprintln("chat rows removed: ${required(maintenance.cleanup_chat(db))}")
     } else {
       required(maintenance.check_schema(db))
       serve_exchange(ExchangeConfig { max_body = DEFAULT_MAX_BODY, errors = fastapi_errors() },

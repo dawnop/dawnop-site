@@ -32,6 +32,10 @@ pub fn main() -> Unit !io = {
     io.eprintln("expired pastes removed: ${required(maintenance.cleanup(db))}")
     return ()
   }
+  if mode == "--cleanup-chat" {
+    io.eprintln("chat rows removed: ${required(maintenance.cleanup_chat(db))}")
+    return ()
+  }
   required(maintenance.migrate(db))
   if mode == "--migrate" { io.eprintln("database migrations completed")
     return () }

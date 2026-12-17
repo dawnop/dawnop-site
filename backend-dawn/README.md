@@ -549,6 +549,13 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   `app/jvm/src/util/chat_hub_jvm.dawn` 是 JVM 实现：每房间一个 `CompletableFuture`，`notify` 摘除并完成它，
   `get(ms)` 的超时、中断、取消经 `catch_fault` 一律变成「无信号」；等待者名额用 `AtomicInteger`。
   Java 互操作未遇阻碍，没有启用「每秒查库」退路。
+- `repo/repo_chat.dawn` — `chat_rooms`、`chat_messages`、`chat_bans`、`chat_budgets`、`chat_settings` 与 `board` 种子行
+  （`insert or ignore`，管理员改过的不被覆盖）；没有举报表。每次房间内容变化推进房间 `seq`（长轮询游标），
+  软删把原文搬到 `removed_body`（`evidence_days` 为 0 则不留）并推进 `seq`；物理删除（保留期、每房条数上限、清空旧消息）不推进。
+  全部额度、保留、慢速默认值、等待名额都在 `LIMITS`（键、默认、下限、上限），房间可覆盖保留天数与条数（空 = 用全局，0 = 不限）。
+  全站存量字节是 `chat_budgets` 里 (day 0, 'stored') 一行，清理时由全表求和校正。
+- `main --cleanup-chat`（两臂）— 分批（每事务 500 行）删过期与超额消息、清过期的原文留存，再删过期封禁与旧计数并校正存量。
+  `dawnop-paste-cleanup`/`dawnop-native-cleanup` 单元尚未加这一行，随后端接口上线时一并加。
 
 **监控（刀 12，S9 显式批次）**
 - `api/api_monitor.dawn` — `/api/monitor`，120s 聚合缓存、300s billing 缓存及实时 quota 注入。
