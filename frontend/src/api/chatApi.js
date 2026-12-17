@@ -33,6 +33,10 @@ export const getMessages = async (slug, params, { token, signal } = {}) =>
 export const postMessage = async (slug, body, { key, token } = {}) =>
   (await pub.post(`/rooms/${enc(slug)}/messages`, body, { headers: headers(key, token) })).data
 
+// 入房：成功回 {room_token, expires_at}；403 密码错或房间不存在，429/503 带 Retry-After。
+export const joinRoom = async (slug, password) =>
+  (await pub.post(`/rooms/${enc(slug)}/join`, { password })).data
+
 export function errorText(error) {
   const detail = error?.response?.data?.detail
   if (typeof detail === 'string') return detail
@@ -55,6 +59,9 @@ export const chatAdmin = {
     (await client.post(`/chat/admin/rooms/${id}/${locked ? 'lock' : 'unlock'}`)).data,
   purgeRoom: async (id, body = {}) =>
     (await client.post(`/chat/admin/rooms/${id}/purge`, body)).data,
+  setPassword: async (id, password) =>
+    (await client.post(`/chat/admin/rooms/${id}/password`, { password })).data,
+  evictRoom: async (id) => (await client.post(`/chat/admin/rooms/${id}/evict`)).data,
   deleteRoom: async (id) => (await client.post(`/chat/admin/rooms/${id}/delete`)).data,
   say: async (id, body) => (await client.post(`/chat/admin/rooms/${id}/messages`, { body })).data,
   messages: async (params) => (await client.get('/chat/admin/messages', { params })).data,

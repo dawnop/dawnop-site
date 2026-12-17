@@ -22,12 +22,34 @@ export function tokenKey(slug) {
 export function readToken(slug) {
   try {
     const v = JSON.parse(localStorage.getItem(tokenKey(slug)) || 'null')
-    if (v?.token && v.expires_at > Date.now() / 1000) return v.token
+    // 不在本地判过期：客户端时钟可能不准，一律交给服务端判（过期回 401）。
+    if (v?.token) return v.token
+  } catch {
+    /* 忽略 */
+  }
+  return memTokens.get(slug) || ''
+}
+// localStorage 不可用时令牌只放内存，关页即失
+const memTokens = new Map()
+export function saveToken(slug, token, expiresAt) {
+  memTokens.set(slug, token)
+  try {
+    localStorage.setItem(
+      tokenKey(slug),
+      JSON.stringify({ token, expires_at: expiresAt, room: slug }),
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+export function dropToken(slug) {
+  memTokens.delete(slug)
+  try {
     localStorage.removeItem(tokenKey(slug))
   } catch {
     /* 忽略 */
   }
-  return ''
 }
 
 const isCancel = (e) => e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError'
@@ -106,6 +128,9 @@ export function useChatRoom(slug, hooks = {}) {
   }
 
   function toGate() {
+    // 令牌已被服务端拒绝：删掉，门禁据 hadToken 提示「可能已更换或被请出」
+    hadToken.value = hadToken.value || !!readToken(slug)
+    dropToken(slug)
     gated.value = true
     status.value = 'gated'
     running = false
@@ -114,7 +139,6 @@ export function useChatRoom(slug, hooks = {}) {
 
   async function initial() {
     const token = readToken(slug)
-    hadToken.value = !!localStorage.getItem(tokenKey(slug))
     const r = await getMessages(slug, { limit: PAGE }, { token, signal: abort?.signal })
     clear()
     merge(r.items)
@@ -198,6 +222,7 @@ export function useChatRoom(slug, hooks = {}) {
   function start() {
     if (running) return
     running = true
+    hadToken.value = !!readToken(slug)
     generation++
     status.value = 'connecting'
     gated.value = false
@@ -207,6 +232,7 @@ export function useChatRoom(slug, hooks = {}) {
     }, 60000)
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('online', wake)
+    window.addEventListener('storage', onStorage)
   }
   function stop() {
     running = false
@@ -216,6 +242,11 @@ export function useChatRoom(slug, hooks = {}) {
     clearInterval(roomTimer)
     document.removeEventListener('visibilitychange', onVisible)
     window.removeEventListener('online', wake)
+    window.removeEventListener('storage', onStorage)
+  }
+  // 另一个标签页拿到了本房令牌：门禁中的本页直接重启
+  function onStorage(e) {
+    if (e.key === tokenKey(slug) && e.newValue && gated.value) restart()
   }
   function onVisible() {
     if (document.hidden) hiddenSince = Date.now()
