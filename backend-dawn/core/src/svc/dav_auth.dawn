@@ -2,7 +2,8 @@ use std/io
 # Shared WebDAV authentication. SQLite leases coordinate independent processes.
 use std/str
 use std/io.{Random, now_wall_ns, now, elapsed_ns, sleep_ns}
-use util/crypto.{hmac_sha256_hex, eq_const, random_token}
+use util/crypto.{hmac_sha256_hex, random_token}
+use util/hmac.{eq_const}
 use util/bcrypt.{checkpw}
 use util/cache
 use db/sql.{Db, PStr, PInt, ColInt, ColStr, query, execute, scalar_int, int_at, str_at, in_transaction, with_immediate_tx}

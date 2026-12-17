@@ -58,24 +58,6 @@ fn pad4(s: String) -> String =
     _ -> s # length % 4 == 1 is never valid base64; let the decoder report it
   }
 
-## Constant-time equality of two strings (signature comparison). It always
-## walks the longer input, so neither the position of the first difference nor
-## which input is shorter changes how much work is done.
-pub fn eq_const(a: String, b: String) -> Bool = {
-  let x = bytes.utf8(a)
-  let y = bytes.utf8(b)
-  let n = if len(x) > len(y) { len(x) } else { len(y) }
-  var diff = len(x) ^ len(y)
-  var i = 0
-  while i < n {
-    let p = if i < len(x) { bytes.at(x, i) } else { 0 }
-    let q = if i < len(y) { bytes.at(y, i) } else { 0 }
-    diff = diff | (p ^ q)
-    i = i + 1
-  }
-  diff == 0
-}
-
 ## A random version 4 UUID in its 36-char dashed form (upload ids, opaque keys).
 pub fn uuid() -> String !Random = {
   let h = uuid_hex()

@@ -42,3 +42,21 @@ pub fn mac_sha1(key: Bytes, msg: Bytes) -> Bytes = mac(sha1.digest, key, msg)
 
 fn hex_of(key: String, msg: String, f: fn(Bytes, Bytes) -> Bytes) -> String =
   bytes.to_hex(f(bytes.utf8(key), bytes.utf8(msg)))
+
+## Constant-time equality of two strings (signature comparison). It always
+## walks the longer input, so neither the position of the first difference nor
+## which input is shorter changes how much work is done.
+pub fn eq_const(a: String, b: String) -> Bool = {
+  let x = bytes.utf8(a)
+  let y = bytes.utf8(b)
+  let n = if len(x) > len(y) { len(x) } else { len(y) }
+  var diff = len(x) ^ len(y)
+  var i = 0
+  while i < n {
+    let p = if i < len(x) { bytes.at(x, i) } else { 0 }
+    let q = if i < len(y) { bytes.at(y, i) } else { 0 }
+    diff = diff | (p ^ q)
+    i = i + 1
+  }
+  diff == 0
+}
