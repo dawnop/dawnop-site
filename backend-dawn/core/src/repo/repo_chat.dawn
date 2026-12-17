@@ -246,6 +246,13 @@ pub fn soft_delete(id: Int, by: String, now: Int) -> Result[Option[Message], Str
 ## recalled message can still be deleted; a deleted one cannot be touched again.
 pub fn hide(id: Int, by: String, now: Int) -> Result[Option[Message], String] !Db !io = remove(id, by, true, now)
 
+## The public room JSON shows last_msg_at, so a deleted message must not keep it:
+## take it from the newest message that is still visible (null when none is).
+fn restamp_last(room_id: Int) -> Result[Unit, String] !Db !io = {
+  let _u = exec("update chat_rooms set last_msg_at=(select max(created_at) from chat_messages where room_id=? and hidden_at is null) where id=?", [PInt(room_id), PInt(room_id)])?
+  Ok(())
+}
+
 fn remove(id: Int, by: String, hidden: Bool, now: Int) -> Result[Option[Message], String] !Db !io = {
   match message_by_id(id)? {
     None -> Ok(None)
@@ -256,6 +263,7 @@ fn remove(id: Int, by: String, hidden: Bool, now: Int) -> Result[Option[Message]
       let hide_at: SqlV = if hidden { PInt(now) } else { PNull }
       if m.deleted_at != None {
         let _h = exec("update chat_messages set hidden_at=?,seq=? where id=?", [PInt(now), PInt(seq), PInt(id)])?
+        restamp_last(m.room_id)?
         return Ok(Some(Message { ..m, seq = seq, hidden_at = Some(now) }))
       }
       let conf = settings()?
@@ -264,6 +272,7 @@ fn remove(id: Int, by: String, hidden: Bool, now: Int) -> Result[Option[Message]
       let kept: SqlV = if keep { PStr(m.body) } else { PNull }
       let _u = exec("update chat_messages set removed_body=?,body='',deleted_at=?,deleted_by=?,hidden_at=?,seq=? where id=?", [kept, PInt(now), PStr(by), hide_at, PInt(seq), PInt(id)])?
       add_stored(0 - size)?
+      if hidden { restamp_last(m.room_id)? }
       Ok(Some(Message { ..m, body = "", seq = seq, deleted_at = Some(now), deleted_by = Some(by), removed_body = if keep { Some(m.body) } else { None }, hidden_at = if hidden { Some(now) } else { None } }))
     }
   }
