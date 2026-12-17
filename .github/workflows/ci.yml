@@ -185,6 +185,9 @@ jobs:
       - name: native core dependency closure and negative controls
         run: python3 backend-dawn/scripts/check_core.py --negative-controls
 
+      - name: white-box image source map self-test
+        run: python3 backend-dawn/scripts/test_project.py --self-test
+
       - name: Java FFI boundaries
         run: python3 backend-dawn/scripts/check-ffi-boundaries.py
 

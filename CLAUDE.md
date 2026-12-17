@@ -319,6 +319,7 @@ python3 backend-dawn/scripts/native-package/package.py build <release> --work <n
 backend-dawn/scripts/native-sqlite/run.sh # native handler、SQL 双臂、真实 FTS、BUSY、ASan/LSan
 java -jar backend-dawn/backend-dawn.jar # 跑起来（lib/ 须在 jar 旁边）
 python3 backend-dawn/scripts/test_project.py # 独立运行全量白盒单测
+python3 backend-dawn/scripts/test_project.py --check-only # 几秒跑白盒镜像的 dawn check（含未用 import），报错已映射回仓库路径与行号；--self-test 校验映射
 python3 scripts/backup_db_mutants.py --work /tmp/site-backup-controls # 备份两臂先红负控，目录须为空
 python3 backend-dawn/scripts/check_core.py --negative-controls # core native 门禁
 backend-dawn/scripts/clock-fs/run.sh       # Clock/Fs 双臂与真实源码负控
