@@ -288,7 +288,7 @@ fn change(c: DbConn, stmt: String) -> Unit !io = {
 fn status_or_ok(r: Result[Option[(Room, Page)], HttpError]) -> Int = match r { Ok(_) -> 200
   Err(e) -> e.status }
 
-test "a long poll that was parked is refused on the re-read when its token died meanwhile, and frees the slot" {
+test "a long poll that was parked is refused on the re-read when its token died meanwhile; and frees the slot" {
   for stmt in ["update chat_rooms set epoch=epoch+1 where id=2", "update chat_rooms set pw_hash='new-hash' where id=2"] {
     let c = mem()
     let r = pw_room(c)
@@ -380,7 +380,7 @@ test "opening a room and every re-read of it agree on who holds a valid token" {
   }
 }
 
-test "a password room is listed as a stub and never as the full room, whatever else is set" {
+test "a password room is listed as a stub and never as the full room; whatever else is set" {
   let c = mem()
   let r = pw_room(c)
   let listed = Room { ..r, listed = true, topic = "private talk" }

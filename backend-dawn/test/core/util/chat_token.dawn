@@ -86,7 +86,7 @@ test "a room token is good strictly before its expiry second" {
   assert not ok_at(t, 5001)
 }
 
-test "a room token is bound to the room, its creation, the password hash, the epoch and the server secret" {
+test "a room token is bound to the room; its creation; the password hash; the epoch and the server secret" {
   let t = mint(5000)
   assert ok_at(t, 100)
   # another room with the same password and epoch

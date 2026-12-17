@@ -4710,6 +4710,1120 @@
     "waiters": "<arm>",
     "bans_active": 1
    }
+  },
+  "chat.admin.noauth.password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/password",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.evict": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/evict",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.token": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/token",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.pw.create": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "has_password": true,
+    "pw_changed_at": "<ts>",
+    "epoch": 0,
+    "listed": false,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 0,
+    "last_msg_at": null,
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.pw.create_random_slug": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 3,
+    "slug": "<random-slug>",
+    "name": "无名",
+    "topic": "",
+    "kind": "password",
+    "has_password": true,
+    "pw_changed_at": "<ts>",
+    "epoch": 0,
+    "listed": false,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 0,
+    "last_msg_at": null,
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.pw.create_without_password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "密码房需要 password 字符串"
+   }
+  },
+  "chat.admin.pw.create_short_password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "密码需 6 至 128 个字符"
+   }
+  },
+  "chat.admin.pw.update_refuses_password": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "请使用修改密码接口"
+   }
+  },
+  "chat.admin.pw.rooms_list": {
+   "method": "GET",
+   "path": "/api/chat/admin/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "has_password": false,
+      "pw_changed_at": null,
+      "epoch": 0,
+      "listed": true,
+      "state": "open",
+      "slowmode_s": 0,
+      "retention_days": null,
+      "max_messages": null,
+      "allow_links": true,
+      "seq": 7,
+      "last_msg_at": "<ts>",
+      "sort_order": 0,
+      "created_at": "<ts>",
+      "updated_at": "<ts>",
+      "messages": 0,
+      "bytes": 0,
+      "today_messages": 3,
+      "online": "<arm>"
+     },
+     {
+      "id": 2,
+      "slug": "night-owls",
+      "name": "夜猫子",
+      "topic": "",
+      "kind": "password",
+      "has_password": true,
+      "pw_changed_at": "<ts>",
+      "epoch": 0,
+      "listed": false,
+      "state": "open",
+      "slowmode_s": 0,
+      "retention_days": null,
+      "max_messages": null,
+      "allow_links": true,
+      "seq": 0,
+      "last_msg_at": null,
+      "sort_order": 0,
+      "created_at": "<ts>",
+      "updated_at": "<ts>",
+      "messages": 0,
+      "bytes": 0,
+      "today_messages": 0,
+      "online": "<arm>"
+     },
+     {
+      "id": 3,
+      "slug": "<random-slug>",
+      "name": "无名",
+      "topic": "",
+      "kind": "password",
+      "has_password": true,
+      "pw_changed_at": "<ts>",
+      "epoch": 0,
+      "listed": false,
+      "state": "open",
+      "slowmode_s": 0,
+      "retention_days": null,
+      "max_messages": null,
+      "allow_links": true,
+      "seq": 0,
+      "last_msg_at": null,
+      "sort_order": 0,
+      "created_at": "<ts>",
+      "updated_at": "<ts>",
+      "messages": 0,
+      "bytes": 0,
+      "today_messages": 0,
+      "online": "<arm>"
+     }
+    ]
+   }
+  },
+  "chat.join.not_json": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "expected a string key in object at offset 1"
+   }
+  },
+  "chat.join.no_password": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "请提供密码"
+   }
+  },
+  "chat.join.password_type": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "请提供密码"
+   }
+  },
+  "chat.join.empty": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码长度无效"
+   }
+  },
+  "chat.join.too_long": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码长度无效"
+   }
+  },
+  "chat.join.bad_source": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "来源地址无效"
+   }
+  },
+  "chat.join.source_twice": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "来源地址只能出现一次"
+   }
+  },
+  "chat.join.method_not_allowed": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 405,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "Method Not Allowed"
+   }
+  },
+  "chat.join.unknown_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/no-such-pw-room/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.join.public_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.join.wrong_password": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.join.ok": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "room_token": "<room-token>",
+    "expires_at": "<ts>"
+   }
+  },
+  "chat.pw.room_no_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.room_bad_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.room_token_twice": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "X-Room-Token 只能出现一次"
+   }
+  },
+  "chat.pw.room_ok": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "state": "open",
+    "slowmode_s": 0,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": null,
+    "online": "<arm>"
+   }
+  },
+  "chat.pw.messages_no_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.messages_empty": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 0,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "夜猫子",
+     "topic": "",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.pw.post_no_token": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.post_bad_token": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.post_ok": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 9,
+     "seq": 1,
+     "kind": "msg",
+     "nick": "猫头鹰",
+     "tag": "6g872p",
+     "body": "夜里好",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 1
+   }
+  },
+  "chat.pw.messages_after_post": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 9,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "猫头鹰",
+      "tag": "6g872p",
+      "body": "夜里好",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 1,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "夜猫子",
+     "topic": "",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.pw.wait_no_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/messages?after=0&wait=5",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.wait_with_news": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/messages?after=0&wait=5",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 9,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "猫头鹰",
+      "tag": "6g872p",
+      "body": "夜里好",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 1,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "夜猫子",
+     "topic": "",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.pw.token_of_another_room": {
+   "method": "GET",
+   "path": "/api/chat/rooms/<random-slug>",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.rooms.list_password_unlisted": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": "<arm>"
+     }
+    ]
+   }
+  },
+  "chat.admin.pw.list_it": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/2",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "has_password": true,
+    "pw_changed_at": "<ts>",
+    "epoch": 0,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 2,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.rooms.list_password_stub": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": "<arm>"
+     },
+     {
+      "slug": "night-owls",
+      "name": "夜猫子",
+      "kind": "password",
+      "state": "open"
+     }
+    ]
+   }
+  },
+  "chat.admin.pw.change_short": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/password",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "密码需 6 至 128 个字符"
+   }
+  },
+  "chat.admin.pw.change_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/password",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "password 必须是字符串或 null"
+   }
+  },
+  "chat.admin.pw.change": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/password",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "has_password": true,
+    "pw_changed_at": "<ts>",
+    "epoch": 0,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 2,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.pw.room_after_change": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.join.old_password": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.join.new_password": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "room_token": "<room-token>",
+    "expires_at": "<ts>"
+   }
+  },
+  "chat.pw.room_new_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "state": "open",
+    "slowmode_s": 0,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": "<ts>",
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.pw.evict": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/evict",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true,
+    "epoch": 1
+   }
+  },
+  "chat.pw.room_after_evict": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.pw.post_after_evict": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.join.after_evict": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "room_token": "<room-token>",
+    "expires_at": "<ts>"
+   }
+  },
+  "chat.pw.room_after_rejoin": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "state": "open",
+    "slowmode_s": 0,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": "<ts>",
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.pw.evict_public": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/evict",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "公开房间没有入房凭证"
+   }
+  },
+  "chat.admin.pw.board_password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/password",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "默认房间不能设置密码"
+   }
+  },
+  "chat.admin.pw.unknown_room": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/9999/password",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.admin.pw.evict_unknown": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/9999/evict",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.admin.pw.clear": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/password",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "public",
+    "has_password": false,
+    "pw_changed_at": "<ts>",
+    "epoch": 1,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 2,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.pw.room_cleared_no_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "public",
+    "state": "open",
+    "slowmode_s": 0,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": "<ts>",
+    "online": "<arm>"
+   }
+  },
+  "chat.pw.messages_cleared_with_old_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 9,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "猫头鹰",
+      "tag": "6g872p",
+      "body": "夜里好",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "夜猫子",
+     "topic": "",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.join.cleared_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/night-owls/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.rooms.list_cleared": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": "<arm>"
+     },
+     {
+      "slug": "night-owls",
+      "name": "夜猫子",
+      "topic": "",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": "<arm>"
+     }
+    ]
+   }
+  },
+  "chat.admin.pw.set_again": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/password",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "has_password": true,
+    "pw_changed_at": "<ts>",
+    "epoch": 1,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 2,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.pw.room_set_again_old_token": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.admin.pw.delete_rooms": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/3/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
   }
  }
 }

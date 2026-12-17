@@ -23,11 +23,18 @@ KEY_C = "C" * 43
 IP_A = "203.0.113.7"
 IP_B = "203.0.113.8"
 HEADERS_KEPT = ("cache-control", "retry-after", "content-type")
-STAMPS = ("created_at", "last_msg_at", "updated_at", "deleted_at", "expires_at")
+STAMPS = (
+    "created_at",
+    "pw_changed_at",
+    "last_msg_at",
+    "updated_at",
+    "deleted_at",
+    "expires_at",
+)
 # Only the JVM arm can count waiters; the native arm answers null.
 ARM_DEPENDENT = ("online", "waiters")
 # A room created without a slug gets `r-` and eight Crockford base32 characters.
-RANDOM_SLUG = re.compile(r"r-[0-9A-HJKMNP-TV-Z]{8}")
+RANDOM_SLUG = re.compile(r"r-[0-9a-hjkmnp-tv-z]{8}")
 
 
 def raw(base, method, path, headers=None, body=None, extra_pairs=()):
@@ -116,7 +123,7 @@ def chat_cases(g, base, token):
             name,
             {
                 "method": method,
-                "path": path,
+                "path": RANDOM_SLUG.sub("<random-slug>", path),
                 "status": status,
                 "headers": kept,
                 "body": parsed,

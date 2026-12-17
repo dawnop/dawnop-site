@@ -565,8 +565,8 @@ jobs:
   # Shard counts are sized from that 52s, targeting ~10 minutes of mutants per
   # job on top of ~2-3 minutes of per-shard fixed cost (checkout, toolchain,
   # each harness's own base build and preflight, which every shard repeats
-  # because they are what makes its slice trustworthy). Total here is 16 jobs;
-  # with the seventeen others that is 33 on a full run, thirteen past the concurrent-job
+  # because they are what makes its slice trustworthy). Total here is 17 jobs;
+  # with the seventeen others that is 34 on a full run, fourteen past the concurrent-job
   # ceiling of 20 for this account. Adding a shard past that does not fail, it
   # queues — but it also stops buying wall clock, so re-measure before growing
   # this list. (2026-12-16: fm-ancestor went 9 to 6 shards and webdav-destination
@@ -611,10 +611,11 @@ jobs:
   # at all. That is at the ~10 minute target rather than under it, so the next
   # mutant added here wants a shard with it.
   #
-  # chat-boundary-mutants (2026-12-17) is unsharded and takes a job of its own
-  # (16 jobs in this matrix): 8 mutants at roughly 1 minute each is about 10
-  # minutes with the fixed cost, level with the biggest shards, so it does not
-  # extend the critical path. Its name cannot join another harness's shard.
+  # chat-boundary-mutants (2026-12-17) started unsharded with 8 mutants (about 10
+  # minutes with the fixed cost). The password rooms of P2 took it to 27, about 24
+  # minutes alone, so it runs as two shards of 13 and 14 (about 12 minutes each, level
+  # with the biggest fm-ancestor shard): 17 jobs in this matrix, 34 on a full run.
+  # Its name cannot join another harness's shard.
   #
   # fail-fast is off on purpose: one red harness should not cancel the others,
   # or a run tells you about the first failure only and hides the rest.
@@ -641,7 +642,8 @@ jobs:
           - {harness: webdav-destination-mutants, shard: 0, shards: 2}
           - {harness: webdav-destination-mutants, shard: 1, shards: 2}
           - {harness: auth-header-mutants, shard: 0, shards: 1}
-          - {harness: chat-boundary-mutants, shard: 0, shards: 1}
+          - {harness: chat-boundary-mutants, shard: 0, shards: 2}
+          - {harness: chat-boundary-mutants, shard: 1, shards: 2}
           - {harness: cpu-sampling-mutants, shard: 0, shards: 1}
           - {harness: db-connection-boundary-mutants, shard: 0, shards: 1}
           - {harness: http-body-boundary-mutants, shard: 0, shards: 1}

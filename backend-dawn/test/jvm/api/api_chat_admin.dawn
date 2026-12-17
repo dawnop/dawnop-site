@@ -61,7 +61,7 @@ fn mk(c: DbConn, slug: String) -> Int !io = {
 fn status_of[T](r: Result[T, HttpError]) -> Int = match r { Ok(_) -> 0
   Err(e) -> e.status }
 
-test "setting a password notifies once, after the commit" {
+test "setting a password notifies once; after the commit" {
   let c = mem()
   let log = log_db()
   let id = mk(c, "open-room")
@@ -82,7 +82,7 @@ test "removing a password notifies once and shows a public room" {
   assert events(log) == ["${id}:password:0:true", "${id}:public:0:false"]
 }
 
-test "evicting notifies once, after the epoch moved, and a second evict moves it once more" {
+test "evicting notifies once; after the epoch moved; and a second evict moves it once more" {
   let c = mem()
   let log = log_db()
   let id = mk(c, "open-room")

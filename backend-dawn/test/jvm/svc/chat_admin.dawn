@@ -457,7 +457,7 @@ test "evict bumps the epoch exactly once per call and only for password rooms" {
   assert room_of(c, 1).epoch == 0
 }
 
-test "the administrator token follows the setting, the epoch and the password like any other" {
+test "the administrator token follows the setting; the epoch and the password like any other" {
   let c = db()
   let r = made_pw(c, "secret-room", "hunter22")
   must(with_jdbc(c, () => repo_chat.save_setting("room_token_days", 2)))
