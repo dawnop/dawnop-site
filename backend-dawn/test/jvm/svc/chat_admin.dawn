@@ -488,6 +488,7 @@ test "a duplicate slug of a password room is refused and leaves one row" {
   let _r = made_pw(c, "secret-room", "hunter22")
   assert refused(must(with_jdbc(c, () => create_room("secret-room", "x", "", pw("hunter22", 1), None, None, None, None, None, None, T0)))) == 409
   assert n(c, "select count(*) from chat_rooms where slug='secret-room'") == 1
+}
 
 test "recall keeps the message in public history; delete after recall hides it; each is counted once" {
   let c = db()
