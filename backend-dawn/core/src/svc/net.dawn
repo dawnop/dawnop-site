@@ -28,7 +28,7 @@ use db/sql.{Db, with_immediate_tx}
 use db/runtime.{with_db}
 use svc/auth.{Auth}
 use repo/repo_net.{NetToken, NetDevice, NetRemote, NetRemoteRow, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use, insert_device, device_by_id, list_devices, delete_device,
-  insert_remote, purge_remotes, touch_remote, delete_remote_of, live_remotes, list_remotes, delete_remote }
+  insert_remote, supersede_remotes, purge_remotes, touch_remote, delete_remote_of, live_remotes, list_remotes, delete_remote }
 use repo/repo_settings.{setting_int, setting_text}
 use std/io
 use std/io.{Random, random_bytes, eprintln}
@@ -485,7 +485,8 @@ pub fn remote_keys(a: Auth, raw_token: String) -> Result[List[String], NetErr] !
 ## POST /api/net/remote/register: publish an address under the code. Spends one
 ## use. Answers the session and the ssh keys the remote must trust. Nothing
 ## external runs here, so one short immediate transaction re-judges the code,
-## charges the use and writes the row.
+## charges the use, supersedes any session of this code under the same name
+## and writes the row.
 pub fn register_remote(a: Auth, raw_token: String, raw_name: String, raw_address: String, raw_host_key: String) -> Result[(NetRemote, List[String]), NetErr] !Random !io.Clock !io = {
   let t = with_db(a.db, () => known_token(raw_token))?
   let name = match device_name(raw_name) {
@@ -518,6 +519,7 @@ fn register_tx(token_id: Int, remote_id: String, name: String, address: String, 
             Ok(Err(Gone("加入码的次数已用尽")))
           } else {
             let _p = purge_remotes(now - PURGE_AFTER_S)?
+            let _s = supersede_remotes(token_id, name)?
             Ok(Ok(insert_remote(remote_id, token_id, name, address, host_key, now, remote_expiry(t.expires_at, now))?))
           }
         }

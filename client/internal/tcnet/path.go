@@ -74,18 +74,53 @@ func (r *Remote) Paths() []Path {
 	return out
 }
 
+// RelayHintAfter is how long every route must stay relayed before the hint.
+const RelayHintAfter = 10 * time.Second
+
+// RelayHint is the one line printed when no direct path comes up.
+const RelayHint = "relay (direct connection not established; likely symmetric NAT on one side; throughput limited by relay)"
+
+// relayWatch decides when to print RelayHint: once per stretch in which every
+// route has been relayed for RelayHintAfter. A direct path resets it.
+type relayWatch struct {
+	since time.Time
+	shown bool
+}
+
+// observe reports whether the hint is due at now, given the current routes.
+func (w *relayWatch) observe(now time.Time, ps []Path) bool {
+	for _, p := range ps {
+		if p.Direct() {
+			*w = relayWatch{}
+			return false
+		}
+	}
+	if w.since.IsZero() {
+		w.since = now
+	}
+	if w.shown || now.Sub(w.since) < RelayHintAfter {
+		return false
+	}
+	w.shown = true
+	return true
+}
+
 // Watch calls probe every interval and passes emit a line whenever the set of
 // routes changes, and also every refresh (so the round trip time stays
 // current). It returns when ctx ends. probe errors are skipped.
 func Watch(ctx context.Context, interval, refresh time.Duration, probe func(context.Context) ([]Path, error), emit func(string)) {
 	var last string
 	var lastEmit time.Time
+	var rw relayWatch
 	tick := func() {
 		pctx, cancel := context.WithTimeout(ctx, interval)
 		defer cancel()
 		ps, err := probe(pctx)
 		if err != nil || len(ps) == 0 {
 			return
+		}
+		if rw.observe(time.Now(), ps) {
+			defer emit(RelayHint)
 		}
 		var sig, line []string
 		for _, p := range ps {
