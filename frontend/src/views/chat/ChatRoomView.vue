@@ -266,7 +266,12 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <PasswordGate v-if="chat.gated.value" :had-token="chat.hadToken.value" />
+    <PasswordGate
+      v-if="chat.gated.value"
+      :slug="slug"
+      :had-token="chat.hadToken.value"
+      @joined="chat.restart()"
+    />
 
     <template v-else>
       <div v-if="chat.status.value === 'retrying'" class="room-bar" role="alert">
