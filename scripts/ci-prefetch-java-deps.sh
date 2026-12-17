@@ -33,29 +33,52 @@ resolve() {
   echo 'pub fn main() -> Unit !io = println("ok")' >"$dir/src/main.dawn"
   if [ "$mode" = offline ]; then
     COURSIER_MODE=offline "$dawn" build "$dir" -o "$dir/out/p.jar" >"$dir/log" 2>&1
+  elif [ "$mode" = mirror ]; then
+    COURSIER_REPOSITORIES="$mirror_repo" "$dawn" build "$dir" -o "$dir/out/p.jar" >"$dir/log" 2>&1
   else
     "$dawn" build "$dir" -o "$dir/out/p.jar" >"$dir/log" 2>&1
   fi
 }
 
+# Maven Central rate-limits GitHub runner IPs (HTTP 429), hard when every job
+# starts cold. After a few failed attempts the fetch goes to a mirror instead.
+# Coursier keeps a cache directory per host, so the mirror's files are copied
+# under repo1.maven.org's directory; that lets the offline recheck and every
+# later build (which use the default repositories) find them. A mirror is
+# acceptable because it only supplies bytes: the shipped driver's sha256 is
+# pinned in app/jvm/dawn.lock and checked by dawn on every build, coursier
+# verifies the published checksums, and the obsolete jar is compared to its
+# pin at the end of this script.
+mirror_repo="https://maven-central.storage-download.googleapis.com/maven2|central"
+cache_root="${COURSIER_CACHE:-$HOME/.cache/coursier/v1}/https"
+adopt_mirror() {
+  local from="$cache_root/maven-central.storage-download.googleapis.com/maven2"
+  [ -d "$from" ] || return 0
+  mkdir -p "$cache_root/repo1.maven.org/maven2"
+  cp -a "$from/." "$cache_root/repo1.maven.org/maven2/"
+}
+
 prefetch() {
-  local name="$1" coord="$2" delay=5 attempt
+  local name="$1" coord="$2" delay=5 attempt mode
   if resolve "$name" "$coord" offline; then
     echo "cached $coord resolves offline"
     return 0
   fi
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if resolve "$name" "$coord" online; then
+    mode=online
+    [ "$attempt" -le "${PREFETCH_CENTRAL_ATTEMPTS:-2}" ] || mode=mirror
+    if resolve "$name" "$coord" "$mode"; then
+      [ "$mode" != mirror ] || adopt_mirror
       # The cache must now hold the whole closure, not just the jar.
       if ! resolve "$name" "$coord" offline; then
         tail -3 "$work/$name-offline/log" >&2
         echo "$coord is not fully cached after download" >&2
         return 1
       fi
-      echo "prefetched $coord (attempt $attempt)"
+      echo "prefetched $coord (attempt $attempt, $mode)"
       return 0
     fi
-    tail -3 "$work/$name-online/log" >&2
+    tail -3 "$work/$name-$mode/log" >&2
     echo "prefetch of $coord failed (attempt $attempt); retrying in ${delay}s" >&2
     # Jitter, because a cold key makes every parallel job ask at once.
     sleep $((delay + RANDOM % 15))
@@ -67,3 +90,8 @@ prefetch() {
 
 prefetch current "$cur"
 prefetch obsolete "org.xerial:sqlite-jdbc:3.36.0.3"
+
+# Same pin the cache action checks on restore; a fetch may have come from a mirror.
+old="$cache_root/repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.36.0.3/sqlite-jdbc-3.36.0.3.jar"
+echo "af3a3376391e186a0fed63ecd414b72a882bf452667b490a0be3abf85b637d3f  $old" | sha256sum -c --quiet - ||
+  { echo "sqlite-jdbc-3.36.0.3.jar does not match its pin" >&2; exit 1; }
