@@ -57,6 +57,18 @@ test "invisible and bidi characters cannot hide in a nickname or impersonate sta
   assert validate_nick("小\u{00A0}明") == Ok("小\u{00A0}明")
 }
 
+test "staff names are matched after every format character and filler is dropped" {
+  for fmt in ["\u{00AD}", "\u{200E}", "\u{200F}", "\u{061C}", "\u{180E}", "\u{2062}", "\u{FE0F}", "\u{3164}", "\u{FFA0}", "\u{E0041}", "\u{110BD}", "\u{0600}"] {
+    for staff in ["站" ++ fmt ++ "长", "ad" ++ fmt ++ "min", fmt ++ "系统" ++ fmt, "r" ++ fmt ++ "o" ++ fmt ++ "ot"] {
+      match validate_nick(staff) { Err(e) -> { assert e.status == 422 }
+        Ok(_) -> { assert false } }
+    }
+  }
+  assert validate_nick("admin\u{3164}s") == Ok("admin\u{3164}s")
+  assert validate_nick("\u{2764}\u{FE0F}") == Ok("\u{2764}\u{FE0F}")
+  assert validate_nick("Bj\u{F6}rk \u{00E9}t\u{00E9}") == Ok("Bj\u{F6}rk \u{00E9}t\u{00E9}")
+}
+
 test "bidi controls are refused in message bodies while joiners in emoji stay" {
   for bad in ["a\u{202E}b", "x\u{2067}y", "\u{202A}z"] {
     match validate_body(bad, 1000, 3, true) { Err(e) -> { assert e.status == 422 }

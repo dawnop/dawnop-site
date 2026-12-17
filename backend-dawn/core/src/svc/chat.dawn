@@ -47,9 +47,22 @@ fn has_char(s: String, test: fn(Char) -> Bool) -> Bool = fold(code_points(s), fa
 ## One line of text with no control, invisible or bidi characters (room names, reasons).
 pub fn plain_line(s: String) -> Bool = printable(s) && not has_char(s, zero_width) && not has_char(s, bidi_control)
 
+## Characters that render as nothing or only steer neighbouring text: every Unicode
+## format character (general category Cf), the variation selectors, and the Hangul
+## fillers. The standard library has no category lookup, so the Cf blocks are listed
+## (Unicode 16). Used only to compare names, never to reject a nickname by itself.
+fn invisible(c: Char) -> Bool =
+  c == '\u{00AD}' || (c >= '\u{0600}' && c <= '\u{0605}') || c == '\u{061C}' || c == '\u{06DD}' || c == '\u{070F}'
+    || (c >= '\u{0890}' && c <= '\u{0891}') || c == '\u{08E2}' || c == '\u{115F}' || c == '\u{1160}' || c == '\u{180E}'
+    || (c >= '\u{200B}' && c <= '\u{200F}') || (c >= '\u{202A}' && c <= '\u{202E}') || (c >= '\u{2060}' && c <= '\u{2064}')
+    || (c >= '\u{2066}' && c <= '\u{206F}') || c == '\u{3164}' || (c >= '\u{FE00}' && c <= '\u{FE0F}') || c == '\u{FEFF}'
+    || c == '\u{FFA0}' || (c >= '\u{FFF9}' && c <= '\u{FFFB}') || c == '\u{110BD}' || c == '\u{110CD}'
+    || (c >= '\u{13430}' && c <= '\u{1343F}') || (c >= '\u{1BCA0}' && c <= '\u{1BCA3}') || (c >= '\u{1D173}' && c <= '\u{1D17A}')
+    || c == '\u{E0001}' || (c >= '\u{E0020}' && c <= '\u{E007F}') || (c >= '\u{E0100}' && c <= '\u{E01EF}')
+
 # The nickname with case, spaces and invisible characters removed, for the staff-name check.
 fn squashed(nick: String) -> String = {
-  let seen = filter(code_points(str.to_lower(nick)), c => not zero_width(c) && not bidi_control(c) && c != ' ' && c != '\u{3000}')
+  let seen = filter(code_points(str.to_lower(nick)), c => not invisible(c) && c != ' ' && c != '\u{3000}')
   join(map(seen, c => str.from_char(c)), "")
 }
 
