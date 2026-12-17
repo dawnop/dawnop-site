@@ -620,3 +620,35 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
    应是 `sha256sum` 格式而不是 `index.html`；再从 `https://cdn.dawnop.com/dawnnet/0.2.0/` 逐个下载，
    与 SHA256SUMS 核对，`/net` 页五行下载与校验值都应出现。
 5. nginx 为 `/api/net/remote/` 配独立限流 zone（见上节）；该配置在私有运维笔记里。
+
+---
+
+## 七、聊天室（`/api/chat`）
+
+聊天室是 Dawn 后端的一组路由，没有 FastAPI 对应物：回滚到 FastAPI 或旧 jar 后 `/api/chat/*` 回 404，
+前端自己显示「暂不可用」。表由 `--migrate` 建（五张 `chat_*` 表，并插入 `board` 留言板）。
+
+### 后端与单元
+
+- 先部署 jar（JVM 启动时 `maintenance.migrate` 建表），再发 native 包：native 的 `check_schema` 要求聊天表已存在。
+- 两个 cleanup 单元（`dawnop-paste-cleanup.service`、`dawnop-native-cleanup.service`）各有第二行
+  `ExecStart=... --cleanup-chat`，在清剪贴板之后按每房保留期与条数上限清聊天消息、过期封禁与已删原文。
+  单元装在 `/etc/systemd/system`，drift 脚本不比对它们，所以更新后要手动拷贝并 `systemctl daemon-reload`，
+  再 `systemctl start dawnop-paste-cleanup` 看一次日志。
+- native 臂**不承接**聊天：nginx 白名单只有精确路径（`/api/health` 等），`/api/chat/*` 落在默认的 JVM
+  `location /api/`。不要把它加进 native 白名单（native 的 hub 不等待，会退化为短轮询）。
+- 运维开关：设置 `max_waiters=0` 关长轮询（全部退化为短轮询）；后台把房间全部锁定则只读。
+
+### nginx（私有运维笔记里）
+
+- **长轮询**：公开读最多挂 `max_wait_s`（默认 25，上限 60）秒，`proxy_read_timeout` 必须明显更大（通用
+  snippet 的 120 s 够用；不要在聊天 location 里再写一次，会重复定义）。响应是完整 JSON，`proxy_buffering off`
+  沿用 snippet 即可，不需要 SSE 那套。
+- **限流**：写（POST）按 IP 30 r/m、读（GET，含长轮询）120 r/m，各一个 `limit_req_zone`（用 `map` 按方法
+  置空 key，同一 location 里两个 zone 互不消耗）；另加每 IP 并发 `limit_conn` 8。超限回 429，带 `Retry-After`。
+- **location 结构**：`^~ /api/chat/admin/` 单独一条且不限流；公开的 `/api/chat/` 挂限流。同登录与 drop 的教训：
+  **不要把 `limit_req` 挂到 `location /api/`**，也不要让管理端吃公开限流。
+- 每个 `proxy_pass ...:8001` 的 location 都会被 `rollback-to-fastapi.sh` 的 sed 翻到 :8000，聊天的几条同样；
+  回滚后这些路径在 FastAPI 上是 404，无害。
+- SPA 路由：`/chat`、`/chat/<slug>` 与后台 `/admin/chat` 要回 `index.html`（加进对应的路由正则，
+  并更新 `check-site-routes.py` 的用例）。
