@@ -335,8 +335,12 @@ test "a session ends with its code or after twelve hours, whichever is first" {
   assert remote_expiry(FAR, 100) == 100 + REMOTE_TTL_S
 }
 
+fn publish_as(c: DbConn, token_id: Int, remote_id: String, name: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !io =
+  with_jdbc(c, () => with_immediate_tx(() => register_tx(token_id, remote_id, name, ADDR, HK, now)))
+
+# Each session gets its own name unless a test says otherwise.
 fn publish(c: DbConn, token_id: Int, remote_id: String, now: Int) -> Result[Result[NetRemote, Refusal], String] !io =
-  with_jdbc(c, () => with_immediate_tx(() => register_tx(token_id, remote_id, "pe", ADDR, HK, now)))
+  publish_as(c, token_id, remote_id, "pe-${remote_id}", now)
 
 fn is_ok_remote(r: Result[Result[NetRemote, Refusal], String]) -> Bool =
   match r {
@@ -371,6 +375,18 @@ test "publishing under a spent, revoked or expired code writes nothing" {
   assert publish(c, 1, "r-e", 100) == Ok(Err(Gone("加入码已被吊销")))
   assert count(c, "select count(*) from net_remotes") == 1
   assert count(c, "select used from net_tokens where id = 1") == 0
+}
+
+test "a new session under the same code and name supersedes the old one" {
+  let c = net_db()
+  issue(c, 5, 5000)
+  assert is_ok_remote(publish_as(c, 1, "r-a", "win", 1000))
+  assert is_ok_remote(publish_as(c, 1, "r-b", "win", 1010))
+  assert is_ok_remote(publish_as(c, 1, "r-c", "mac", 1011))
+  assert count(c, "select count(*) from net_remotes where remote_id = 'r-c'") == 1
+  assert count(c, "select count(*) from net_remotes where remote_id = 'r-a'") == 0
+  assert count(c, "select count(*) from net_remotes where remote_id = 'r-b'") == 1
+  assert with_jdbc(c, () => touch_remote("r-a", 1, 1020)) == Ok(false)
 }
 
 fn live_ids(c: DbConn, now: Int) -> List[String] !io =

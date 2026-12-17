@@ -237,7 +237,7 @@ dawnop-site/
   不扣次数；用尽的码仍可 lookup，吊销/过期的回 410）。管理端 `GET /api/net/remotes`（不含地址）、
   `POST /api/net/remotes/close`（强制关闭 = 删行）。配置键 `TAILCAT_DERP_HOST/PORT/CERT_PIN/STUN_PORT`，缺
   主机或端口则这组端点 503；不依赖 EasyTier，签发码的三个管理端点在二者任一已配置时可用。会话最长 12 小时且
-  不超过码的过期。后台 `/admin/net` 有「远程会话」卡片。e2e：`client/e2e/remote-r1.sh`（CI 的 `remote-e2e`）。
+  不超过码的过期。同码同名的新注册会在同一事务里顶替旧会话（旧端下次心跳得 410 退出），`connect` 遇重名取最近心跳者并提示。后台 `/admin/net` 有「远程会话」卡片。e2e：`client/e2e/remote-r1.sh`（CI 的 `remote-e2e`）。
   部署与 nginx 限流见 `deploy/README.md`。
 - 全局设置：`GET/PUT /api/settings`（需鉴权）→ key-value 存 `settings` 表与 DEFAULTS 合并；
   项目包括后台分页/密度、上传/下载并发、存储配额(GB, 用量条展示)、文本预览大小上限(KiB)、

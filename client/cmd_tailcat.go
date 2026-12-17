@@ -317,6 +317,24 @@ func displayCode(code string) string {
 // question only when --name was given and matches. Otherwise an interactive
 // terminal gets the name and host key fingerprint and has to answer y, and a
 // non-interactive run is refused.
+func newestPerName(in []joinapi.Session, stderr io.Writer) []joinapi.Session {
+	var out []joinapi.Session
+	idx := map[string]int{}
+	for _, s := range in {
+		i, ok := idx[s.Name]
+		if !ok {
+			idx[s.Name] = len(out)
+			out = append(out, s)
+			continue
+		}
+		if s.LastSeen > out[i].LastSeen {
+			out[i] = s
+		}
+		fmt.Fprintf(stderr, "several remotes are named %q; using the one seen most recently\n", s.Name)
+	}
+	return out
+}
+
 func pickSession(items []joinapi.Session, name string, in io.Reader, interactive bool, stdout, stderr io.Writer) (joinapi.Session, error) {
 	var match []joinapi.Session
 	for _, s := range items {
@@ -324,6 +342,9 @@ func pickSession(items []joinapi.Session, name string, in io.Reader, interactive
 			match = append(match, s)
 		}
 	}
+	// Sessions sharing a name (a killed remote not yet timed out) collapse to
+	// the one seen last.
+	match = newestPerName(match, stderr)
 	switch {
 	case len(match) == 1 && name != "":
 		return match[0], nil

@@ -40,6 +40,11 @@ func TestPickSession(t *testing.T) {
 		errb.Reset()
 		return pickSession(items, name, strings.NewReader(input), tty, &out, &errb)
 	}
+	// Duplicate names: the most recently seen wins, and it is said so.
+	dup := []joinapi.Session{{Name: "w", Address: "old", LastSeen: 5}, {Name: "w", Address: "new", LastSeen: 9}, {Name: "w", Address: "older", LastSeen: 1}}
+	if s, err := pick(dup, "w", "", false); err != nil || s.Address != "new" || !strings.Contains(errb.String(), "most recently") {
+		t.Errorf("duplicate names: %+v %v %q", s, err, errb.String())
+	}
 	// A matching --name is enough, with or without a terminal.
 	if s, err := pick(one, "a", "", false); err != nil || s.Address != "tc1" {
 		t.Errorf("single by name: %+v %v", s, err)

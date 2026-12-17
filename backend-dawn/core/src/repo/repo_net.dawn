@@ -216,6 +216,13 @@ pub fn delete_remote_of(remote_id: String, token_id: Int) -> Result[Bool, String
   Ok(n > 0)
 }
 
+## Delete every session of this token published under this name, so a fresh
+## registration supersedes the old one (whose next heartbeat then finds nothing).
+pub fn supersede_remotes(token_id: Int, name: String) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("net remote supersede")?
+  exec("delete from net_remotes where token_id = ? and name = ?", [PInt(token_id), PStr(name)])
+}
+
 ## The sessions of one token that have not expired and whose last heartbeat is
 ## at or after `alive_since`, newest first.
 pub fn live_remotes(token_id: Int, now: Int, alive_since: Int) -> Result[List[NetRemote], String] !Db !io = {

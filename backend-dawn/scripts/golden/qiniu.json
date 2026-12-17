@@ -3466,6 +3466,20 @@
   "net.remote.admin.force-close.bad-id": {
    "status": 422
   },
+  "net.remote.register.supersedes-same-name": {
+   "old_heartbeat": {
+    "status": 410,
+    "body": {
+     "detail": "远程会话已结束"
+    }
+   },
+   "new_heartbeat": 200,
+   "other_name_heartbeat": 200,
+   "lookup_names": [
+    "mac",
+    "win"
+   ]
+  },
   "net.remote.session-expiry": {
    "heartbeat": {
     "status": 410,

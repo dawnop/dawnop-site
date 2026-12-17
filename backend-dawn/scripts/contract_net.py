@@ -830,6 +830,34 @@ def run(g, base, token, db_path, cli):  # noqa: C901 - a case list
     st, body = admin("POST", "/api/net/remotes/close", {"id": "1"})
     g.case("net.remote.admin.force-close.bad-id", {"status": st})
 
+    print("\n== net remote: a same-name registration supersedes the old session ==")
+    _, t_sup = issue(max_uses=3)
+    st, out, _ = publish(t_sup["token"], "win")
+    old_id = out["remote_id"]
+    st, out, _ = publish(t_sup["token"], "win")
+    new_id = out["remote_id"]
+    st, out, _ = publish(t_sup["token"], "mac")
+    mac_id = out["remote_id"]
+    st_old, body_old, _ = remote_call(
+        "POST", "/api/net/remote/heartbeat", t_sup["token"], {"remote_id": old_id}
+    )
+    st_new, _, _ = remote_call(
+        "POST", "/api/net/remote/heartbeat", t_sup["token"], {"remote_id": new_id}
+    )
+    st_mac, _, _ = remote_call(
+        "POST", "/api/net/remote/heartbeat", t_sup["token"], {"remote_id": mac_id}
+    )
+    st_lk, out_lk, _ = remote_call("GET", "/api/net/remote/lookup", t_sup["token"])
+    g.case(
+        "net.remote.register.supersedes-same-name",
+        {
+            "old_heartbeat": {"status": st_old, "body": body_old},
+            "new_heartbeat": st_new,
+            "other_name_heartbeat": st_mac,
+            "lookup_names": sorted(i["name"] for i in out_lk.get("items", [])),
+        },
+    )
+
     print("\n== net remote: expiry and revocation end sessions ==")
     _, t_end = issue(max_uses=3)
     _, t_end_b = issue(max_uses=1)
