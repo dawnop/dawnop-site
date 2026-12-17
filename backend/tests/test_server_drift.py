@@ -222,7 +222,7 @@ def test_both_cleanup_units_also_clean_chat_after_pastes():
     """两个 cleanup 单元都要在清剪贴板之后再跑一次 --cleanup-chat（聊天保留期靠它）。"""
     for name in ["dawnop-paste-cleanup.service", "dawnop-native-cleanup.service"]:
         text = (REPO / "backend-dawn/deploy" / name).read_text()
-        starts = [l for l in text.splitlines() if l.startswith("ExecStart=")]
+        starts = [x for x in text.splitlines() if x.startswith("ExecStart=")]
         assert len(starts) == 2, name
         assert starts[0].endswith(" --cleanup-pastes"), name
         assert starts[1].endswith(" --cleanup-chat"), name
