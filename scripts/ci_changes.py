@@ -6,7 +6,7 @@ burned the same 148 minutes of runner time as a compiler bump. This maps the
 changed paths of a pull request to four booleans that the workflow reads:
 
     dawn    backend-dawn and everything its jobs build or compare against
-    py      python-backend (frozen FastAPI, ruff over every .py, backup tests)
+    py      python-backend, backup-mutants (frozen FastAPI, ruff over every .py, backup tests)
     fe      frontend
     client  dawnnet (Go)
 

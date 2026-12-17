@@ -410,7 +410,7 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer；三条腿并行）、
   `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**15 个并行分片**，
   跑九个变异体 harness 共 161 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
-  `python-backend`（**钉 Python 3.10**，对齐生产 + ruff）、`frontend`（lint/format/build）。
+  `python-backend`（**钉 Python 3.10**，对齐生产 + ruff，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python-backend 的末步）、`frontend`（lint/format/build）。
   `client`（Go 客户端 `dawnnet`：fetch 钉版 EasyTier → gofmt/vet/test → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
   任一红都别合。
@@ -422,9 +422,9 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的
   > `mutants.strategy.matrix`，harness 侧的 `--shard I/N` 在 `backend-dawn/scripts/mutant-shard.sh`。
-  > 15 个分片加上另外**十五个** job（changes / secrets / backend / native-entry / download-transport×2 /
-  > native-acceptance×3 / native-package / download-metadata / python-backend / frontend / client /
-  > mutants-complete）是 30（按 ci.yml 实数，全量运行时），并发上限 20，多十个。再加不会失败，但会排队，
+  > 15 个分片加上另外**十七个** job（changes / secrets / backend / native-entry / download-transport×2 /
+  > native-acceptance×3 / native-package / download-metadata / python-backend / backup-mutants / frontend / client /
+  > remote-e2e / mutants-complete）是 32（按 ci.yml 实数，全量运行时），并发上限 20，多十二个。再加不会失败，但会排队，
   > 也就不再省墙钟时间。上限的具体数字与这笔账记在 ci.yml 里，改分片数以那儿为准。
   > **这个数以前一直少算一个**（`mutants-complete` 没被数进去，两处都写「另外四个」），
   > 2026-08-15 按 GitHub API 逐次核实后改正：`30c7e79` 21、`52879b2` 22、`8c0046b` 23。
