@@ -4,6 +4,9 @@
 httpx
 pytest
 pytest-cov
+# Parallel test run in CI (-n auto --dist loadfile). Pinned like ruff: a plugin
+# that changes scheduling is not something to float.
+pytest-xdist==3.9.0
 
 # Pinned exactly, unlike everything else here: a linter is the one dependency
 # whose *new releases* turn CI red on a commit that changed nothing — a new

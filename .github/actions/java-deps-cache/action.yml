@@ -1,0 +1,41 @@
+name: java-deps cache
+description: >-
+  Caches the coursier directory that `dawn build|test` resolves Maven artifacts
+  into, so a warm run makes no request to Maven Central (which answers CI with
+  HTTP 429 now and then). Run it after actions/checkout.
+
+runs:
+  using: composite
+  steps:
+    # dawn.toml's [java-deps] is the single source of truth for the shipped
+    # driver's version; its sha256 is pinned in app/jvm/dawn.lock and checked
+    # by dawn on every build, cached or not.
+    - name: cache java-deps
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/coursier
+        key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
+        restore-keys: coursier-
+
+    # The negative controls (jdbc-init, backup-engine) build against a real
+    # obsolete sqlite-jdbc 3.36.0.3 that no dawn.toml names, so the key above
+    # cannot see it, and whichever job saved the key first decides whether the
+    # shared cache holds it. It gets its own entry; the directory is only saved
+    # by a job that actually downloaded it (an empty path is not saved).
+    - name: cache the obsolete sqlite-jdbc used by negative controls
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/coursier/v1/https/repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.36.0.3
+        key: coursier-old-sqlite-jdbc-3.36.0.3-v1
+
+    # Restored bytes are checked against a pin before anything uses them; a
+    # mismatch drops the file so it is fetched (and checksum-verified) afresh.
+    - name: verify the cached obsolete driver
+      shell: bash
+      run: |
+        jar=~/.cache/coursier/v1/https/repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.36.0.3/sqlite-jdbc-3.36.0.3.jar
+        want=af3a3376391e186a0fed63ecd414b72a882bf452667b490a0be3abf85b637d3f
+        if [ -f "$jar" ] && ! echo "$want  $jar" | sha256sum -c --quiet -; then
+          echo "::warning::cached sqlite-jdbc-3.36.0.3.jar does not match its pin; discarding"
+          rm -rf "$(dirname "$jar")"
+        fi
