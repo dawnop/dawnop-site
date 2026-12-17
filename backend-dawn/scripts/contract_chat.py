@@ -29,6 +29,7 @@ STAMPS = (
     "last_msg_at",
     "updated_at",
     "deleted_at",
+    "hidden_at",
     "expires_at",
 )
 # Only the JVM arm can count waiters; the native arm answers null.
