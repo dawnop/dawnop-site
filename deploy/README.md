@@ -641,7 +641,7 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
 
 ### nginx（私有运维笔记里）
 
-- **长轮询**：公开读最多挂 `max_wait_s`（默认 25，上限 60）秒，`proxy_read_timeout` 必须明显更大（通用
+- **长轮询**：公开读最多挂 `min(wait, max_wait_s)` 秒（请求参数 `wait` 硬上限 25，设置值超过 25 也不生效；再加 150 ms 合并等待），`proxy_read_timeout` 必须明显更大（通用
   snippet 的 120 s 够用；不要在聊天 location 里再写一次，会重复定义）。响应是完整 JSON，`proxy_buffering off`
   沿用 snippet 即可，不需要 SSE 那套。
 - **限流**：写（POST）按 IP 30 r/m、读（GET，含长轮询）120 r/m，各一个 `limit_req_zone`（用 `map` 按方法
