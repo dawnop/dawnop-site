@@ -4,7 +4,9 @@
 # to link the same person across rooms.
 use std/str
 use std/char
-use util/crypto.{hmac_sha256_hex}
+use std/bytes
+use util/crypto.{hmac_sha256_hex, sha256_hex, eq_const}
+use util/bcrypt
 
 ## A member key is 32 random bytes as base64url without padding: exactly 43 characters.
 pub const KEY_LEN: Int = 43
@@ -53,3 +55,62 @@ pub fn tag(secret: String, room_id: Int, digest: String) -> String = {
   let mac = hmac_sha256_hex(hmac_sha256_hex(secret, "chat-tag-v1"), "${room_id}:${digest}")
   base32_6(hex_to_int(str.slice(mac, 0, 8)) / 4)
 }
+
+# ---- password rooms ----
+#
+# A room password is stored as bcrypt over sha256("chat-password-v1:" ++ password):
+# the recipe of util/paste_unlock (bcrypt reads only 72 bytes, the API allows 128
+# characters) under its own domain prefix, so a paste hash never verifies here.
+# The throttle in svc/chat.join_room, not the cost, is what stops guessing, and the two
+# are tied together: every admitted guess costs one bcrypt (about 37 ms native, 55 ms
+# on the JVM at cost 10). Recheck the join_hash_global_minute ceiling before
+# changing PW_COST.
+
+## bcrypt work factor of a room password.
+pub const PW_COST: Int = 10
+## Length bounds of a password in characters.
+pub const PW_MIN_LEN: Int = 6
+pub const PW_MAX_LEN: Int = 128
+## A room token is `<exp>.<mac>`; nothing longer than this can be one.
+pub const TOKEN_MAX_BYTES: Int = 100
+
+fn password_key(plain: String) -> String !io = sha256_hex("chat-password-v1:" ++ plain)
+
+## The stored hash of `plain` under a 16-byte random `salt`.
+pub fn hash_password(plain: String, salt: Bytes) -> String !io = bcrypt.hash_with_salt(password_key(plain), salt, PW_COST)
+
+## Does `plain` match the stored `hashed`? False for anything that is not a well-formed hash.
+pub fn check_password(plain: String, hashed: String) -> Bool !io = bcrypt.checkpw(password_key(plain), hashed)
+
+## bcrypt cost 10 of a throwaway password: what a guess at no room is checked against.
+pub const DUMMY_HASH: String = "\$2a\$10\$W0ffbEPzZUz3a0DqbAyvLehFcAPK49FV/T.OEKNtzBHTKrlkZSLDy"
+
+# The MAC binds a token to one room row: the id (a token is no good in another
+# room), created_at (a deleted room's id can be reused), a fingerprint of the
+# password hash (a new password is a new hash with a new salt) and the epoch
+# (bumped to evict everybody), plus the expiry itself.
+fn room_mac(secret: String, room_id: Int, created_at: Int, pw_hash: Option[String], epoch: Int, exp: Int) -> String !io = {
+  let key = hmac_sha256_hex(secret, "chat-room-token-v1")
+  let fingerprint = str.slice(sha256_hex(unwrap_or(pw_hash, "")), 0, 16)
+  hmac_sha256_hex(key, "${room_id}:${created_at}:${fingerprint}:${epoch}:${exp}")
+}
+
+## A token for the room row (id, created_at, pw_hash, epoch) valid until `exp` (unix seconds).
+pub fn mint_room(secret: String, room_id: Int, created_at: Int, pw_hash: Option[String], epoch: Int, exp: Int) -> String !io =
+  "${exp}." ++ room_mac(secret, room_id, created_at, pw_hash, epoch, exp)
+
+## Is `token` an unexpired token minted for exactly this room row? Only meaningful
+## for a password room; callers do not ask about public rooms. A token is good
+## strictly before its expiry second.
+pub fn room_token_ok(secret: String, room_id: Int, created_at: Int, pw_hash: Option[String], epoch: Int, token: String, now: Int) -> Bool !io =
+  if token == "" || len(bytes.utf8(token)) > TOKEN_MAX_BYTES { false }
+  else {
+    match str.split(token, ".") {
+      [e, sig] -> match parse_int(e) {
+        # Only the canonical spelling of the expiry: no "+", no leading zeros.
+        Some(exp) -> "${exp}" == e && exp > now && eq_const(sig, room_mac(secret, room_id, created_at, pw_hash, epoch, exp))
+        None -> false
+      }
+      _ -> false
+    }
+  }

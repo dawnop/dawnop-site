@@ -1,4 +1,6 @@
-use db/jdbc.{DbConn, open, with_jdbc}
+use db/jdbc.{DbConn, open, with_jdbc, db_connection}
+use db/runtime.{DbConfig, DbOps}
+use qiniu/creds.{Qiniu}
 use db/sql.{exec, PInt, PStr, ColStr, str_at}
 use db/sql
 
@@ -252,4 +254,128 @@ test "a room deleted while parked ends the poll as gone and still frees the wait
     _ -> { assert false }
   }
   assert events(log) == ["ticket", "read", "enter", "wait", "leave", "pause150", "read"]
+}
+
+# ---- room tokens ----
+
+const SECRET: String = "unit-test-secret"
+const NOW: Int = 1800000000
+const FAR: Int = 9000000000
+
+# Room 2: a password room (room 1 is the seeded public board).
+fn pw_room(c: DbConn) -> Room !io = {
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,pw_hash,pw_changed_at,created_at,updated_at) values('secret','S','password','stub-hash',1,1000,1000)", [])))
+  match must(with_jdbc(c, () => repo_chat.room_by_id(2))) { Some(r) -> r
+    None -> panic("no room") }
+}
+
+fn token_of(r: Room, exp: Int) -> String !io = chat_token.mint_room(SECRET, r.id, r.created_at, r.pw_hash, r.epoch, exp)
+
+fn guarded(c: DbConn, log: DbConn, token: String, room_id: Int, after: Int) -> fn() -> Result[Option[(Room, Page)], HttpError] !io =
+  guarded_read(SECRET, token, () => NOW, () => {
+    note(log, "read")
+    match with_jdbc(c, () => load_page(room_id, 50, 0, after, true)) { Ok(v) -> Ok(v)
+      Err(e) -> Err(http_error(500, e)) }
+  })
+
+fn has(xs: List[String], x: String) -> Bool = fold(xs, false, (h, y) => h || y == x)
+
+fn change(c: DbConn, stmt: String) -> Unit !io = {
+  let _n = must(with_jdbc(c, () => exec(stmt, [])))
+  ()
+}
+
+fn status_or_ok(r: Result[Option[(Room, Page)], HttpError]) -> Int = match r { Ok(_) -> 200
+  Err(e) -> e.status }
+
+test "a long poll that was parked is refused on the re-read when its token died meanwhile, and frees the slot" {
+  for stmt in ["update chat_rooms set epoch=epoch+1 where id=2", "update chat_rooms set pw_hash='new-hash' where id=2"] {
+    let c = mem()
+    let r = pw_room(c)
+    let log = spy_log()
+    let hub = spy_hub(log, true, true, () => change(c, stmt))
+    let got = poll(hub, "src", r.id, 0, 5000, 300, 6, guarded(c, log, token_of(r, FAR), r.id, 0), no_pause(log))
+    match got {
+      Err(e) -> { assert e.status == 401 }
+      Ok(_) -> { assert false }
+    }
+    # the waiter left before the second read, so the slot is free
+    assert has(events(log), "enter") && has(events(log), "leave")
+  }
+}
+
+test "a long poll whose token stays good re-reads and answers as before" {
+  let c = mem()
+  let r = pw_room(c)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => change(c, "update chat_rooms set seq=1, topic='moved' where id=2"))
+  match poll(hub, "src", r.id, 0, 5000, 300, 6, guarded(c, log, token_of(r, FAR), r.id, 0), no_pause(log)) {
+    Ok(Some(g)) -> {
+      assert g.waited
+      assert g.room.topic == "moved"
+    }
+    _ -> { assert false }
+  }
+}
+
+test "a public room that gains a password while a poll is parked refuses a caller without a token" {
+  let c = mem()
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => change(c, "update chat_rooms set kind='password', pw_hash='h' where id=1"))
+  match poll(hub, "src", 1, 0, 5000, 300, 6, guarded(c, log, "", 1, 0), no_pause(log)) {
+    Err(e) -> { assert e.status == 401 }
+    Ok(_) -> { assert false }
+  }
+  assert has(events(log), "enter") && has(events(log), "leave")
+}
+
+test "a read of a password room without a valid token is refused at the first read and never parks" {
+  let c = mem()
+  let r = pw_room(c)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => ())
+  match poll(hub, "src", r.id, 0, 5000, 300, 6, guarded(c, log, "", r.id, 0), no_pause(log)) {
+    Err(e) -> { assert e.status == 401 }
+    Ok(_) -> { assert false }
+  }
+  assert not has(events(log), "enter") && not has(events(log), "wait")
+}
+
+fn auth_of(c: DbConn) -> Auth = Auth {
+  db = DbConfig { path = "", ext = "", connect = (_p, _e) => DbOps { ..db_connection(c), close = () => () } },
+  secret = SECRET,
+  expire_min = 1,
+  storage_quota = 1,
+  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "" },
+}
+
+fn opens(a: Auth, slug: String, token: String) -> Bool !io = match open_room(a, slug, token) { Ok(_) -> true
+  Err(_) -> false }
+
+test "opening a room and every re-read of it agree on who holds a valid token" {
+  let c = mem()
+  let r = pw_room(c)
+  let log = spy_log()
+  let a = auth_of(c)
+  let other = Room { ..r, id = 99 }
+  let tokens = [("good", token_of(r, FAR), true), ("none", "", false), ("garbage", "1.2", false), ("expired", token_of(r, 1000), false),
+    ("other room", token_of(other, FAR), false), ("old epoch", chat_token.mint_room(SECRET, r.id, r.created_at, r.pw_hash, r.epoch + 1, FAR), false),
+    ("old hash", chat_token.mint_room(SECRET, r.id, r.created_at, Some("old"), r.epoch, FAR), false)]
+  for (name, token, want) in tokens {
+    assert opens(a, "secret", token) == want
+    assert (status_or_ok(guarded(c, log, token, r.id, 0)()) == 200) == want
+    assert chat.admitted_to(SECRET, r, token, NOW) == want
+  }
+  # a public room and an unknown one: tokens are beside the point
+  assert opens(a, "board", "")
+  assert opens(a, "board", "garbage")
+  assert not opens(a, "no-such-room", token_of(r, FAR))
+  # the refusal is one and the same
+  match (open_room(a, "secret", ""), open_room(a, "no-such-room", "")) {
+    (Err(x), Err(y)) -> {
+      assert x.status == 401
+      assert x == y
+    }
+    _ -> { assert false }
+  }
 }

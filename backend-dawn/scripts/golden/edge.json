@@ -4525,7 +4525,15 @@
     "max_waiters_per_source": 6,
     "max_wait_s": 25,
     "self_delete_minutes": 10,
-    "guest_create": 0
+    "guest_create": 0,
+    "listed_password": 0,
+    "join_room_source_minute": 5,
+    "join_room_source_day": 20,
+    "join_source_minute": 20,
+    "join_source_day": 200,
+    "join_room_fail_hour": 20,
+    "join_fail_global_minute": 600,
+    "join_hash_global_minute": 1200
    }
   },
   "chat.admin.settings.put_same": {
