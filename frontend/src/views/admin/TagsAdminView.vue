@@ -168,9 +168,9 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="标签页" :width="colW['标签页'] || 220" show-overflow-tooltip>
           <template #default="{ row }">
-            <a :href="`/tag/${row.slug}`" target="_blank" rel="noopener" class="slug-link">
+            <router-link :to="`/tag/${row.slug}`" class="slug-link">
               /tag/{{ row.slug }}
-            </a>
+            </router-link>
           </template>
         </el-table-column>
         <el-table-column prop="count" label="文章数" :width="colW.count || 120" sortable>
@@ -196,8 +196,8 @@ onMounted(load)
         <div v-for="row in filtered" :key="row.id" class="m-tag">
           <div class="m-tag-info">
             <span class="tag-name"><span class="hash">#</span>{{ row.name }}</span>
-            <a :href="`/tag/${row.slug}`" target="_blank" rel="noopener" class="slug-link"
-              >/tag/{{ row.slug }}</a
+            <router-link :to="`/tag/${row.slug}`" class="slug-link"
+              >/tag/{{ row.slug }}</router-link
             >
             <span :class="row.count === 0 ? 'orphan' : 'muted'" class="m-count"
               >{{ row.count }} 篇</span
