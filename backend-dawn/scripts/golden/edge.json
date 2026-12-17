@@ -2874,6 +2874,8 @@
     "topic": "留下你想说的话",
     "kind": "public",
     "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
     "listed": true,
     "state": "open",
     "slowmode_s": 0,
@@ -2907,6 +2909,8 @@
       "topic": "留下你想说的话",
       "kind": "public",
       "has_password": false,
+      "pw_changed_at": null,
+      "epoch": 0,
       "listed": true,
       "state": "open",
       "slowmode_s": 0,
@@ -2940,6 +2944,8 @@
     "topic": "关于 dawn-lang 的闲聊",
     "kind": "public",
     "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
     "listed": true,
     "state": "open",
     "slowmode_s": 0,
@@ -3061,7 +3067,7 @@
     "content-type": "application/json; charset=utf-8"
    },
    "body": {
-    "detail": "暂不支持密码房"
+    "detail": "设置密码需要 kind 为 password"
    }
   },
   "chat.admin.room.create_password_kind": {
@@ -3072,7 +3078,7 @@
     "content-type": "application/json; charset=utf-8"
    },
    "body": {
-    "detail": "暂只能创建公开房间"
+    "detail": "密码房需要 password 字符串"
    }
   },
   "chat.admin.room.create_name_type": {
@@ -3160,6 +3166,8 @@
     "topic": "关于 dawn-lang 的闲聊",
     "kind": "public",
     "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
     "listed": false,
     "state": "open",
     "slowmode_s": 0,
@@ -3432,6 +3440,8 @@
     "topic": "关于 dawn-lang 的闲聊",
     "kind": "public",
     "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
     "listed": false,
     "state": "locked",
     "slowmode_s": 0,
@@ -3543,6 +3553,8 @@
     "topic": "关于 dawn-lang 的闲聊",
     "kind": "public",
     "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
     "listed": false,
     "state": "open",
     "slowmode_s": 0,

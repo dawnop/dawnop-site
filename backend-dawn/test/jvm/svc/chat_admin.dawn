@@ -1,5 +1,6 @@
 use db/jdbc.{DbConn, open, with_jdbc}
 use std/map
+use std/bytes
 use util/chat_token
 use db/sql.{scalar_int, exec, PInt, PStr}
 use json/value.{JObj, JStr}
@@ -31,7 +32,7 @@ fn refused[T](r: Result[T, Refusal]) -> Int = match r { Ok(_) -> 0
   Err(e) -> e.status }
 
 fn made(c: DbConn, slug: String) -> Result[Room, Refusal] !io =
-  must(with_jdbc(c, () => create_room(slug, "房间", "话题", None, None, None, None, None, None, T0)))
+  must(with_jdbc(c, () => create_room(slug, "房间", "话题", None, None, None, None, None, None, None, T0)))
 
 test "a room is created public with the configured defaults and a unique slug" {
   let c = db()
@@ -58,7 +59,7 @@ test "a room is created public with the configured defaults and a unique slug" {
 
 test "room fields are bounded and refuse invisible characters" {
   let c = db()
-  let go = (name: String, topic: String, slow: Int, keep: Option[Int], cap: Option[Int]) => refused(must(with_jdbc(c, () => create_room("room-x", name, topic, None, Some(slow), keep, cap, None, None, T0))))
+  let go = (name: String, topic: String, slow: Int, keep: Option[Int], cap: Option[Int]) => refused(must(with_jdbc(c, () => create_room("room-x", name, topic, None, None, Some(slow), keep, cap, None, None, T0))))
   assert go("", "", 0, None, None) == 422
   assert go(str.repeat("名", 41), "", 0, None, None) == 422
   assert go("a\u{200B}b", "", 0, None, None) == 422
@@ -297,11 +298,184 @@ test "counts per room cover live messages, their bytes and today's posts" {
   let _d = must(with_jdbc(c, () => delete_messages([b], T0 + 6)))
   let counts = must(with_jdbc(c, () => repo_chat.room_counts(T0 + 1)))
   match map.get(counts, 1) {
-    Some((live, bytes, today)) -> {
+    Some((live, nbytes, today)) -> {
       assert live == 1
-      assert bytes == 5
+      assert nbytes == 5
       assert today == 1
     }
     None -> { assert false }
   }
+}
+
+# ---- password rooms ----
+
+fn salt(seed: Int) -> Bytes = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, (seed + i) & 255)))
+
+fn pw(plain: String, seed: Int) -> Option[String] !io = Some(chat_token.hash_password(plain, salt(seed)))
+
+fn room_of(c: DbConn, id: Int) -> Room !io = match must(with_jdbc(c, () => repo_chat.room_by_id(id))) { Some(r) -> r
+  None -> panic("no room") }
+
+fn made_pw(c: DbConn, slug: String, plain: String) -> Room !io =
+  match must(with_jdbc(c, () => create_room(slug, "密", "", pw(plain, 1), None, None, None, None, None, None, T0))) { Ok(r) -> r
+    Err(e) -> panic("refused ${e.status}") }
+
+fn token_for(r: Room) -> String !io = chat_token.mint_room(SECRET, r.id, r.created_at, r.pw_hash, r.epoch, T0 + 1000)
+
+fn token_ok(r: Room, token: String) -> Bool !io = chat_token.room_token_ok(SECRET, r.id, r.created_at, r.pw_hash, r.epoch, token, T0)
+
+test "a password room is created private with its own defaults and never exposes the hash" {
+  let c = db()
+  let r = made_pw(c, "secret-room", "hunter22")
+  assert r.kind == "password"
+  assert r.pw_hash != None
+  assert r.pw_changed_at == Some(T0)
+  assert r.epoch == 0
+  assert not r.listed
+  assert r.slowmode_s == 0
+  must(with_jdbc(c, () => repo_chat.save_setting("listed_password", 1)))
+  must(with_jdbc(c, () => repo_chat.save_setting("slowmode_password", 7)))
+  let r2 = made_pw(c, "second-room", "hunter22")
+  assert r2.listed
+  assert r2.slowmode_s == 7
+  match must(with_jdbc(c, () => create_room("third-room", "x", "", pw("hunter22", 1), Some(false), Some(2), None, None, None, None, T0))) {
+    Ok(r3) -> {
+      assert not r3.listed
+      assert r3.slowmode_s == 2
+    }
+    Err(_) -> { assert false }
+  }
+  let j = "${repo_chat.room_admin_json(r, (0, 0, 0), None)}"
+  assert not str.contains(j, "pw_hash")
+  assert not str.contains(j, "$2a$")
+  assert str.contains(j, "has_password")
+  assert str.contains(j, "pw_changed_at")
+}
+
+test "generated slugs are valid, start with r- and differ with the random input" {
+  let a = random_slug("0123456789")
+  assert valid_slug(a)
+  assert str.starts_with(a, "r-")
+  assert len(code_points(a)) == 10
+  assert random_slug("0123456789") == a
+  assert random_slug("9876543210") != a
+  assert valid_slug(random_slug("ffffffffff"))
+  assert valid_slug(random_slug("0000000000"))
+}
+
+test "passwords are 6 to 128 characters" {
+  assert not valid_password("")
+  assert not valid_password("12345")
+  assert valid_password("123456")
+  assert valid_password(str.repeat("密", 128))
+  assert not valid_password(str.repeat("密", 129))
+}
+
+test "changing the password evicts every token without touching the epoch" {
+  let c = db()
+  let r = made_pw(c, "secret-room", "hunter22")
+  let old = token_for(r)
+  assert token_ok(r, old)
+  match must(with_jdbc(c, () => set_password(r.id, pw("another-pw", 2), T0 + 5))) {
+    Ok(n) -> {
+      assert n.epoch == 0
+      assert n.kind == "password"
+      assert n.pw_changed_at == Some(T0 + 5)
+      assert n.pw_hash != r.pw_hash
+      assert not token_ok(n, old)
+      assert token_ok(n, token_for(n))
+    }
+    Err(_) -> { assert false }
+  }
+}
+
+test "removing the password returns the room to public semantics and a later password is a fresh start" {
+  let c = db()
+  let r = made_pw(c, "secret-room", "hunter22")
+  match must(with_jdbc(c, () => set_password(r.id, None, T0 + 5))) {
+    Ok(n) -> {
+      assert n.kind == "public"
+      assert n.pw_hash == None
+      assert chat.admitted_to(SECRET, n, "", T0)
+      assert refused(must(with_jdbc(c, () => evict(r.id, T0 + 6)))) == 409
+      assert refused(must(with_jdbc(c, () => admin_token(SECRET, r.id, T0 + 6)))) == 409
+    }
+    Err(_) -> { assert false }
+  }
+  let old = token_for(r)
+  match must(with_jdbc(c, () => set_password(r.id, pw("hunter22", 3), T0 + 9))) {
+    Ok(n) -> {
+      assert n.kind == "password"
+      assert not chat.admitted_to(SECRET, n, "", T0)
+      assert not token_ok(n, old)
+    }
+    Err(_) -> { assert false }
+  }
+}
+
+test "a public room gains a password and the default room cannot" {
+  let c = db()
+  match made(c, "open-room") {
+    Ok(r) -> {
+      assert chat.admitted_to(SECRET, r, "", T0)
+      match must(with_jdbc(c, () => set_password(r.id, pw("hunter22", 1), T0 + 1))) {
+        Ok(n) -> {
+          assert n.kind == "password"
+          assert not chat.admitted_to(SECRET, n, "", T0)
+        }
+        Err(_) -> { assert false }
+      }
+    }
+    Err(_) -> { assert false }
+  }
+  assert refused(must(with_jdbc(c, () => set_password(1, pw("hunter22", 1), T0)))) == 409
+  assert refused(must(with_jdbc(c, () => set_password(999, pw("hunter22", 1), T0)))) == 404
+  assert room_of(c, 1).kind == "public"
+  assert room_of(c, 1).pw_hash == None
+}
+
+test "evict bumps the epoch exactly once per call and only for password rooms" {
+  let c = db()
+  let r = made_pw(c, "secret-room", "hunter22")
+  let old = token_for(r)
+  match must(with_jdbc(c, () => evict(r.id, T0 + 1))) {
+    Ok(e) -> { assert e == 1 }
+    Err(_) -> { assert false }
+  }
+  let n = room_of(c, r.id)
+  assert n.epoch == 1
+  assert n.pw_hash == r.pw_hash
+  assert n.seq == r.seq
+  assert not token_ok(n, old)
+  assert token_ok(n, token_for(n))
+  match must(with_jdbc(c, () => evict(r.id, T0 + 2))) {
+    Ok(e) -> { assert e == 2 }
+    Err(_) -> { assert false }
+  }
+  assert refused(must(with_jdbc(c, () => evict(1, T0)))) == 409
+  assert refused(must(with_jdbc(c, () => evict(999, T0)))) == 404
+  assert room_of(c, 1).epoch == 0
+}
+
+test "the administrator token follows the setting, the epoch and the password like any other" {
+  let c = db()
+  let r = made_pw(c, "secret-room", "hunter22")
+  must(with_jdbc(c, () => repo_chat.save_setting("room_token_days", 2)))
+  match must(with_jdbc(c, () => admin_token(SECRET, r.id, T0))) {
+    Ok(j) -> {
+      assert j.expires_at == T0 + 2 * 86400
+      assert token_ok(r, j.token)
+      let _e = must(with_jdbc(c, () => evict(r.id, T0)))
+      assert not token_ok(room_of(c, r.id), j.token)
+    }
+    Err(_) -> { assert false }
+  }
+  assert refused(must(with_jdbc(c, () => admin_token(SECRET, 999, T0)))) == 404
+}
+
+test "a duplicate slug of a password room is refused and leaves one row" {
+  let c = db()
+  let _r = made_pw(c, "secret-room", "hunter22")
+  assert refused(must(with_jdbc(c, () => create_room("secret-room", "x", "", pw("hunter22", 1), None, None, None, None, None, None, T0)))) == 409
+  assert n(c, "select count(*) from chat_rooms where slug='secret-room'") == 1
 }

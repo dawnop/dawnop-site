@@ -6,8 +6,9 @@ use std/str
 use db/sql.{Db, with_immediate_tx}
 use repo/repo_chat.{Room, setting}
 use repo/repo_chat
-use svc/chat.{Refusal, Posted}
+use svc/chat.{Refusal, Posted, Joined}
 use svc/chat
+use util/chat_token
 
 fn no(status: Int, message: String) -> Refusal = Refusal { status = status, message = message, retry = 0 }
 
@@ -50,24 +51,81 @@ fn distinct(ids: List[Int]) -> List[Int] = fold(ids, [], (acc, id) => if fold(ac
 
 # ---- rooms ----
 
-## Create a public room. Unset fields take the defaults: slow mode from the
-## `slowmode_public` setting, retention and cap inherited from the settings.
-pub fn create_room(slug: String, name: String, topic: String, listed: Option[Bool], slowmode: Option[Int], retention: Option[Int], max_messages: Option[Int], allow_links: Option[Bool], sort_order: Option[Int], now: Int) -> Result[Result[Room, Refusal], String] !Db !io = {
+## Is `p` an acceptable room password: 6 to 128 characters (an empty or short one is refused).
+pub fn valid_password(p: String) -> Bool = {
+  let n = len(code_points(p))
+  n >= chat_token.PW_MIN_LEN && n <= chat_token.PW_MAX_LEN
+}
+
+## A generated slug: "r-" and eight Crockford base32 characters from ten random hex digits.
+pub fn random_slug(hex10: String) -> String = "r-" ++ chat_token.slug_tail(hex10)
+
+## Create a room. `pw_hash` is Some for a password room (hashed by the caller, outside the
+## transaction) and then the defaults come from `listed_password` and `slowmode_password`;
+## otherwise from `slowmode_public` (public rooms default to listed). Retention and cap are
+## inherited from the settings when unset.
+pub fn create_room(slug: String, name: String, topic: String, pw_hash: Option[String], listed: Option[Bool], slowmode: Option[Int], retention: Option[Int], max_messages: Option[Int], allow_links: Option[Bool], sort_order: Option[Int], now: Int) -> Result[Result[Room, Refusal], String] !Db !io = {
   if not valid_slug(slug) { return Ok(Err(no(422, "slug 需 3 至 40 位小写字母、数字或连字符，且不以连字符开头或结尾"))) }
   let n = str.trim(name)
   let t = str.trim(topic)
   with_immediate_tx(() => {
     let conf = repo_chat.settings()?
-    let slow = unwrap_or(slowmode, setting(conf, "slowmode_public"))
+    let private = pw_hash != None
+    let slow = unwrap_or(slowmode, setting(conf, if private { "slowmode_password" } else { "slowmode_public" }))
+    let show = unwrap_or(listed, if private { setting(conf, "listed_password") == 1 } else { true })
     match check_fields(n, t, slow, retention, max_messages) { Some(e) -> return Ok(Err(e))
       None -> { } }
     if repo_chat.room_by_slug(slug)? != None { return Ok(Err(no(409, "slug 已被使用"))) }
-    let id = repo_chat.insert_room(slug, n, t, unwrap_or(listed, true), slow, retention, max_messages, unwrap_or(allow_links, true), unwrap_or(sort_order, 0), now)?
+    let id = repo_chat.insert_room(slug, n, t, if private { "password" } else { "public" }, pw_hash, if private { Some(now) } else { None }, show, slow, retention, max_messages, unwrap_or(allow_links, true), unwrap_or(sort_order, 0), now)?
     match repo_chat.room_by_id(id)? {
       Some(r) -> Ok(Ok(r))
       None -> Err("created room vanished")
     }
   })
+}
+
+## Set or change (Some) or remove (None) a room password. A new hash carries a new salt, so
+## the fingerprint inside every outstanding token changes: changing the password evicts
+## everybody without touching the epoch. Removing it returns the room to public semantics.
+pub fn set_password(id: Int, pw_hash: Option[String], now: Int) -> Result[Result[Room, Refusal], String] !Db !io =
+  with_immediate_tx(() => match repo_chat.room_by_id(id)? {
+    None -> Ok(Err(no(404, "房间不存在")))
+    Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能设置密码"))) }
+    else {
+      repo_chat.set_password(id, pw_hash, now)?
+      match repo_chat.room_by_id(id)? {
+        Some(done) -> Ok(Ok(done))
+        None -> Err("room vanished")
+      }
+    }
+  })
+
+## Evict everybody: bump the epoch once. Only password rooms have credentials to revoke.
+pub fn evict(id: Int, now: Int) -> Result[Result[Int, Refusal], String] !Db !io =
+  with_immediate_tx(() => match repo_chat.room_by_id(id)? {
+    None -> Ok(Err(no(404, "房间不存在")))
+    Some(r) -> if r.kind != "password" { Ok(Err(no(409, "公开房间没有入房凭证"))) }
+    else {
+      repo_chat.bump_epoch(id, now)?
+      match repo_chat.room_by_id(id)? {
+        Some(done) -> Ok(Ok(done.epoch))
+        None -> Err("room vanished")
+      }
+    }
+  })
+
+## A room token for the administrator, without the password. Same MAC, so it dies with
+## the epoch and the password like any other.
+pub fn admin_token(secret: String, id: Int, now: Int) -> Result[Result[Joined, Refusal], String] !Db !io = {
+  let conf = repo_chat.settings()?
+  match repo_chat.room_by_id(id)? {
+    None -> Ok(Err(no(404, "房间不存在")))
+    Some(r) -> if r.kind != "password" { Ok(Err(no(409, "公开房间没有入房凭证"))) }
+    else {
+      let exp = now + setting(conf, "room_token_days") * 86400
+      Ok(Ok(Joined { token = chat_token.mint_room(secret, r.id, r.created_at, r.pw_hash, r.epoch, exp), expires_at = exp }))
+    }
+  }
 }
 
 ## Fields of a room edit; None leaves a field alone. For the two inheritable

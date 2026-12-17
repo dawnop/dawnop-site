@@ -49,6 +49,19 @@ fn base32_6(n: Int) -> String = {
   out
 }
 
+## Eight Crockford base32 characters from ten hex digits (40 bits); the tail of a generated room slug.
+pub fn slug_tail(hex10: String) -> String = {
+  var left = hex_to_int(str.slice(hex10, 0, 10))
+  var out = ""
+  var i = 0
+  while i < 8 {
+    out = str.slice(ALPHABET, left % 32, left % 32 + 1) ++ out
+    left = left / 32
+    i = i + 1
+  }
+  out
+}
+
 ## The six-character tag of a member in one room: 30 bits of an HMAC that
 ## depends on the server secret, so it cannot be searched for offline.
 pub fn tag(secret: String, room_id: Int, digest: String) -> String = {

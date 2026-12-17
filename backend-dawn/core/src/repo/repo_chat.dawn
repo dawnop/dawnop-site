@@ -371,9 +371,28 @@ pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
 fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
   None -> PNull }
 
-pub fn insert_room(slug: String, name: String, topic: String, listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, now: Int) -> Result[Int, String] !Db !io = {
-  let _n = exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,created_at,updated_at) values(?,?,?,'public',?,'open',?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(now), PInt(now)])?
+pub fn insert_room(slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, now: Int) -> Result[Int, String] !Db !io = {
+  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,created_at,updated_at) values(?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), opt_s(pw_hash), opt_p(pw_changed_at), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(now), PInt(now)])?
   last_id()
+}
+
+fn opt_s(v: Option[String]) -> SqlV = match v { Some(s) -> PStr(s)
+  None -> PNull }
+
+## Set (Some) or clear (None) the password. Setting makes the room a password room; clearing makes
+## it public again. The cursor is deliberately left alone: pollers learn of it from the token recheck.
+pub fn set_password(id: Int, pw_hash: Option[String], now: Int) -> Result[Unit, String] !Db !io = {
+  let _n = match pw_hash {
+    Some(h) -> exec("update chat_rooms set kind='password',pw_hash=?,pw_changed_at=?,updated_at=? where id=?", [PStr(h), PInt(now), PInt(now), PInt(id)])?
+    None -> exec("update chat_rooms set kind='public',pw_hash=null,updated_at=? where id=?", [PInt(now), PInt(id)])?
+  }
+  Ok(())
+}
+
+## Invalidate every room token of the room at once; the cursor stays put as above.
+pub fn bump_epoch(id: Int, now: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("update chat_rooms set epoch=epoch+1,updated_at=? where id=?", [PInt(now), PInt(id)])?
+  Ok(())
 }
 
 ## Store the editable fields of a room and advance its cursor so pollers see the change.
@@ -402,7 +421,7 @@ pub fn room_admin_json(r: Room, counts: (Int, Int, Int), online: Option[Int]) ->
   let (n, bytes, today) = counts
   obj([
     ("id", jint(r.id)), ("slug", jstr(r.slug)), ("name", jstr(r.name)), ("topic", jstr(r.topic)), ("kind", jstr(r.kind)),
-    ("has_password", jbool(r.pw_hash != None)), ("listed", jbool(r.listed)), ("state", jstr(r.state)),
+    ("has_password", jbool(r.pw_hash != None)), ("pw_changed_at", jopt_int(r.pw_changed_at)), ("epoch", jint(r.epoch)), ("listed", jbool(r.listed)), ("state", jstr(r.state)),
     ("slowmode_s", jint(r.slowmode_s)), ("retention_days", jopt_int(r.retention_days)), ("max_messages", jopt_int(r.max_messages)),
     ("allow_links", jbool(r.allow_links)), ("seq", jint(r.seq)), ("last_msg_at", jopt_int(r.last_msg_at)), ("sort_order", jint(r.sort_order)),
     ("created_at", jint(r.created_at)), ("updated_at", jint(r.updated_at)),
