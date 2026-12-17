@@ -263,9 +263,10 @@ fn messages_list(a: Auth) -> Handler = req => guarded(a, req, () => {
   let member = unwrap_or(query(req, "member"), "")
   if not hex_prefix(source) || not hex_prefix(member) { return Err(bad("来源与成员需是摘要前缀（十六进制）")) }
   let deleted = query_int_bounded(req, "deleted", -1, -1, 1, fmt = fastapi_errors())?
+  let hidden = query_int_bounded(req, "hidden", -1, -1, 1, fmt = fastapi_errors())?
   let page = query_int_bounded(req, "page", 1, 1, 1000000, fmt = fastapi_errors())?
   let size = query_int_bounded(req, "size", 20, 1, 100, fmt = fastapi_errors())?
-  let found = db(a, () => message_page(slug, q, source, member, deleted, page, size))?
+  let found = db(a, () => message_page(slug, q, source, member, deleted, hidden, page, size))?
   match found {
     None -> Err(http_error(404, "房间不存在"))
     Some((total, rows)) -> Ok(json_ok(paginated(total, page, size, map(rows, row => {
@@ -284,10 +285,10 @@ fn room_filter(slug: String) -> Result[Option[Int], String] !Db !io =
     }
   }
 
-fn message_page(slug: String, q: String, source: String, member: String, deleted: Int, page: Int, size: Int) -> Result[Option[(Int, List[(repo_chat.Message, String)])], String] !Db !io =
+fn message_page(slug: String, q: String, source: String, member: String, deleted: Int, hidden: Int, page: Int, size: Int) -> Result[Option[(Int, List[(repo_chat.Message, String)])], String] !Db !io =
   match room_filter(slug)? {
     None -> Ok(None)
-    Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, page, size)?))
+    Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, hidden, page, size)?))
   }
 
 fn messages_deleted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
@@ -299,6 +300,17 @@ fn messages_deleted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, (
   wake(hub, rooms)
   note("delete ids=${csv(ids)} deleted=${n}")
   Ok(json_ok(obj([("deleted", jint(n))])))
+})
+
+fn messages_recalled(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+  let m = json_body(req)?
+  let ids = match map.get(m, "ids") { Some(JArr(xs)) -> int_list(xs)?
+    _ -> return Err(bad("ids 必须是数组")) }
+  if len(ids) < 1 || len(ids) > 100 { return Err(bad("每次撤回 1 至 100 条")) }
+  let (n, rooms) = db(a, () => chat_admin.recall_messages(ids, system_s()))?
+  wake(hub, rooms)
+  note("recall ids=${csv(ids)} recalled=${n}")
+  Ok(json_ok(obj([("recalled", jint(n))])))
 })
 
 # ---- bans ----
@@ -399,6 +411,7 @@ pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
   body_limit(route_post("/api/chat/admin/rooms/{id}/messages", say(a, hub)), 16384),
   route_get("/api/chat/admin/messages", messages_list(a)),
   body_limit(route_post("/api/chat/admin/messages/delete", messages_deleted(a, hub)), 4096),
+  body_limit(route_post("/api/chat/admin/messages/recall", messages_recalled(a, hub)), 4096),
   route_get("/api/chat/admin/bans", bans_list(a)),
   body_limit(route_post("/api/chat/admin/bans", ban_created(a, hub)), 4096),
   body_limit(route_post("/api/chat/admin/bans/delete", bans_deleted(a)), 4096),

@@ -3,6 +3,7 @@ use db/runtime.{DbConfig, DbOps}
 use qiniu/creds.{Qiniu}
 use db/sql.{exec, PInt, PStr, ColStr, str_at}
 use db/sql
+use util/jsonx.{obj, jint, jbool}
 
 fn mem() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
@@ -117,6 +118,42 @@ test "tombstones travel through an incremental read" {
   assert p.items[0].id == 2
   assert p.items[0].deleted_at == Some(5000)
   assert p.cursor == r2.seq
+}
+
+test "a deleted message is gone from the first page and older pages, and arrives as a body-less marker incrementally" {
+  let c = mem()
+  let r = fill(c, 6)
+  let _d = must(with_jdbc(c, () => repo_chat.hide(3, "admin", 5000)))
+  let r2 = match must(with_jdbc(c, () => repo_chat.room_by_id(1))) { Some(x) -> x
+    None -> panic("no room") }
+  let first = page(c, r2, 3, 0, 0, false)
+  assert bodies(first) == ["m4", "m5", "m6"]
+  let older = page(c, r2, 3, first.items[0].id, 0, false)
+  assert bodies(older) == ["m1", "m2"]
+  assert not older.more_before
+  let latest = page(c, r2, 50, 0, 0, false)
+  assert len(latest.items) == 5
+  let inc = page(c, r2, 50, 0, r.seq, true)
+  assert len(inc.items) == 1
+  assert inc.items[0].id == 3
+  assert inc.cursor == r2.seq
+  assert repo_chat.message_json(inc.items[0], false) == obj([("id", jint(3)), ("seq", jint(r2.seq)), ("gone", jbool(true))])
+}
+
+test "a delete committed while a poll is parked wakes it and the answer carries the marker" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => {
+    let _d = must(with_jdbc(c, () => repo_chat.hide(2, "admin", 5000)))
+    ()
+  })
+  let g = run_poll(hub, c, log, 3, 5000, 300)
+  assert g.waited
+  assert len(g.page.items) == 1
+  assert g.page.items[0].id == 2
+  assert g.page.items[0].hidden_at == Some(5000)
+  assert g.page.cursor == 4
 }
 
 # ---- long polling: the order of ticket, read, wait and read is the contract ----

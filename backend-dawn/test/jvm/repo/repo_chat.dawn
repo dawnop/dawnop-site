@@ -337,3 +337,94 @@ test "cleanup_finish drops expired bans and spent counters and recounts stored b
   assert count(c, "select count(*) from chat_budgets where source='a'") == 1
   assert stored(c) == 5
 }
+
+test "hide removes a message from history and older pages and leaves a gone marker for pollers" {
+  let c = fresh()
+  let b = board_id(c)
+  let m1 = post(c, b, "m", "first", 1000)
+  let m2 = post(c, b, "m", "secret words", 1001)
+  let m3 = post(c, b, "m", "third", 1002)
+  let cursor = m3.seq
+  match must(with_jdbc(c, () => hide(m2.id, "admin", 1100))) {
+    Some(t) -> {
+      assert t.hidden_at == Some(1100)
+      assert t.removed_body == Some("secret words")
+      assert t.seq == cursor + 1
+    }
+    None -> { assert false }
+  }
+  assert map(must(with_jdbc(c, () => recent(b, 10))), m => m.id) == [m1.id, m3.id]
+  assert map(must(with_jdbc(c, () => before(b, m3.id + 1, 10))), m => m.id) == [m1.id, m3.id]
+  assert must(with_jdbc(c, () => has_older(b, m3.id)))
+  assert not must(with_jdbc(c, () => has_older(b, m1.id)))
+  let seen = must(with_jdbc(c, () => changes_after(b, cursor, 10)))
+  assert len(seen) == 1
+  assert seen[0].id == m2.id
+  match message_json(seen[0], false) {
+    JObj(o) -> {
+      assert map.get(o, "gone") == Some(jbool(true))
+      assert len(map.keys(o)) == 3
+      assert not map.has(o, "body")
+      assert not map.has(o, "nick")
+      assert not map.has(o, "tag")
+      assert not map.has(o, "removed_body")
+      assert not map.has(o, "created_at")
+    }
+    _ -> { assert false }
+  }
+  match message_json(seen[0], true) {
+    JObj(o) -> {
+      assert map.get(o, "hidden") == Some(jbool(true))
+      assert map.get(o, "removed_body") == Some(jstr("secret words"))
+    }
+    _ -> { assert false }
+  }
+  assert must(with_jdbc(c, () => hide(m2.id, "admin", 1200))) == None
+  assert must(with_jdbc(c, () => soft_delete(m2.id, "admin", 1200))) == None
+}
+
+test "a recalled message stays in history; deleting it afterwards hides it and moves the cursor again" {
+  let c = fresh()
+  let b = board_id(c)
+  let m1 = post(c, b, "m", "words", 1000)
+  let _r = must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100)))
+  let shown = must(with_jdbc(c, () => recent(b, 10)))
+  assert map(shown, m => m.id) == [m1.id]
+  match message_json(shown[0], false) {
+    JObj(o) -> {
+      assert map.get(o, "deleted") == Some(jbool(true))
+      assert not map.has(o, "gone")
+    }
+    _ -> { assert false }
+  }
+  let seq1 = count(c, "select seq from chat_rooms where id=1")
+  match must(with_jdbc(c, () => hide(m1.id, "admin", 1200))) {
+    Some(t) -> {
+      assert t.seq == seq1 + 1
+      assert t.removed_body == Some("words")
+      assert t.deleted_at == Some(1100)
+    }
+    None -> { assert false }
+  }
+  assert len(must(with_jdbc(c, () => recent(b, 10)))) == 0
+  assert stored(c) == 0
+}
+
+test "hiding with evidence_days 0 keeps no original" {
+  let c = fresh()
+  let b = board_id(c)
+  put_setting(c, "evidence_days", 0)
+  let m1 = post(c, b, "m", "gone for good", 1000)
+  match must(with_jdbc(c, () => hide(m1.id, "admin", 1100))) {
+    Some(t) -> { assert t.removed_body == None }
+    None -> { assert false }
+  }
+}
+
+test "schema upgrade adds hidden_at to an older chat_messages table once" {
+  let c = open("jdbc:sqlite::memory:")
+  let _t = must(with_jdbc(c, () => exec("create table chat_messages (id integer primary key autoincrement, room_id integer not null, seq integer not null, kind text not null, nick text not null, tag text not null, body text not null, member_digest text not null, source_digest text not null, client_id text not null default '', created_at integer not null, deleted_at integer, deleted_by text, removed_body text)", [])))
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert count(c, "select count(*) from pragma_table_info('chat_messages') where name='hidden_at'") == 1
+}

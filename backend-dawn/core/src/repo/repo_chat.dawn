@@ -10,7 +10,7 @@ use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
 
 pub type Room = { id: Int, slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], epoch: Int, listed: Bool, state: String, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, seq: Int, reset_seq: Int, last_msg_at: Option[Int], sort_order: Int, created_at: Int, updated_at: Int }
 
-pub type Message = { id: Int, room_id: Int, seq: Int, kind: String, nick: String, tag: String, body: String, member_digest: String, source_digest: String, client_id: String, created_at: Int, deleted_at: Option[Int], deleted_by: Option[String], removed_body: Option[String] }
+pub type Message = { id: Int, room_id: Int, seq: Int, kind: String, nick: String, tag: String, body: String, member_digest: String, source_digest: String, client_id: String, created_at: Int, deleted_at: Option[Int], deleted_by: Option[String], removed_body: Option[String], hidden_at: Option[Int] }
 
 pub const KINDS: List[String] = ["msg", "admin", "system"]
 pub const ROOM_KINDS: List[String] = ["public", "password"]
@@ -64,12 +64,12 @@ pub const LIMITS: List[(String, Int, Int, Int)] = [
 const ROOM_COLS: String = "id,slug,name,topic,kind,pw_hash,pw_changed_at,epoch,listed,state,slowmode_s,retention_days,max_messages,allow_links,seq,reset_seq,last_msg_at,sort_order,created_at,updated_at"
 fn room_cols() -> List[Col] = [ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt]
 
-const MSG_COLS: String = "id,room_id,seq,kind,nick,tag,body,member_digest,source_digest,client_id,created_at,deleted_at,deleted_by,removed_body"
-fn msg_cols() -> List[Col] = [ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColStr]
+const MSG_COLS: String = "id,room_id,seq,kind,nick,tag,body,member_digest,source_digest,client_id,created_at,deleted_at,deleted_by,removed_body,hidden_at"
+fn msg_cols() -> List[Col] = [ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColStr, ColInt]
 
 const TABLES: List[String] = [
   "create table if not exists chat_rooms (id integer primary key, slug text not null unique, name text not null, topic text not null default '', kind text not null, pw_hash text, pw_changed_at integer, epoch integer not null default 0, listed integer not null default 1, state text not null default 'open', slowmode_s integer not null default 3, retention_days integer, max_messages integer, allow_links integer not null default 1, seq integer not null default 0, reset_seq integer not null default 0, last_msg_at integer, sort_order integer not null default 0, created_at integer not null, updated_at integer not null)",
-  "create table if not exists chat_messages (id integer primary key autoincrement, room_id integer not null, seq integer not null, kind text not null, nick text not null, tag text not null, body text not null, member_digest text not null, source_digest text not null, client_id text not null default '', created_at integer not null, deleted_at integer, deleted_by text, removed_body text)",
+  "create table if not exists chat_messages (id integer primary key autoincrement, room_id integer not null, seq integer not null, kind text not null, nick text not null, tag text not null, body text not null, member_digest text not null, source_digest text not null, client_id text not null default '', created_at integer not null, deleted_at integer, deleted_by text, removed_body text, hidden_at integer)",
   "create index if not exists chat_messages_room_id on chat_messages(room_id, id)",
   "create index if not exists chat_messages_room_seq on chat_messages(room_id, seq)",
   "create index if not exists chat_messages_created on chat_messages(created_at)",
@@ -87,6 +87,9 @@ const BOARD: String = "insert or ignore into chat_rooms(slug,name,topic,kind,lis
 
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   for ddl in TABLES { execute(ddl, [])? }
+  # Additive upgrade: databases created before "delete" was split from "recall" lack hidden_at.
+  let has_hidden = scalar_int("select count(*) from pragma_table_info('chat_messages') where name='hidden_at'", [])?
+  if has_hidden == 0 { execute("alter table chat_messages add column hidden_at integer", [])? }
   execute(BOARD, [])?
   Ok(())
 }
@@ -123,7 +126,7 @@ pub fn save_setting(key: String, value: Int) -> Result[Unit, String] !Db !io = {
 
 fn room_row(r: List[Cell]) -> Room = Room { id = int_at(r, 0), slug = str_at(r, 1), name = str_at(r, 2), topic = str_at(r, 3), kind = str_at(r, 4), pw_hash = opt_str_at(r, 5), pw_changed_at = opt_int_at(r, 6), epoch = int_at(r, 7), listed = bool_at(r, 8), state = str_at(r, 9), slowmode_s = int_at(r, 10), retention_days = opt_int_at(r, 11), max_messages = opt_int_at(r, 12), allow_links = bool_at(r, 13), seq = int_at(r, 14), reset_seq = int_at(r, 15), last_msg_at = opt_int_at(r, 16), sort_order = int_at(r, 17), created_at = int_at(r, 18), updated_at = int_at(r, 19) }
 
-fn msg_row(r: List[Cell]) -> Message = Message { id = int_at(r, 0), room_id = int_at(r, 1), seq = int_at(r, 2), kind = str_at(r, 3), nick = str_at(r, 4), tag = str_at(r, 5), body = str_at(r, 6), member_digest = str_at(r, 7), source_digest = str_at(r, 8), client_id = str_at(r, 9), created_at = int_at(r, 10), deleted_at = opt_int_at(r, 11), deleted_by = opt_str_at(r, 12), removed_body = opt_str_at(r, 13) }
+fn msg_row(r: List[Cell]) -> Message = Message { id = int_at(r, 0), room_id = int_at(r, 1), seq = int_at(r, 2), kind = str_at(r, 3), nick = str_at(r, 4), tag = str_at(r, 5), body = str_at(r, 6), member_digest = str_at(r, 7), source_digest = str_at(r, 8), client_id = str_at(r, 9), created_at = int_at(r, 10), deleted_at = opt_int_at(r, 11), deleted_by = opt_str_at(r, 12), removed_body = opt_str_at(r, 13), hidden_at = opt_int_at(r, 14) }
 
 pub fn room_by_slug(slug: String) -> Result[Option[Room], String] !Db !io = {
   let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where slug=?", [PStr(slug)], room_cols())?
@@ -185,7 +188,7 @@ pub fn insert_message(room_id: Int, kind: String, nick: String, tag: String, bod
   let id = last_id()?
   let n = scalar_int("select length(cast(body as blob)) from chat_messages where id=?", [PInt(id)])?
   add_stored(n)?
-  Ok(Message { id = id, room_id = room_id, seq = seq, kind = kind, nick = nick, tag = tag, body = body, member_digest = member_digest, source_digest = source_digest, client_id = client_id, created_at = now, deleted_at = None, deleted_by = None, removed_body = None })
+  Ok(Message { id = id, room_id = room_id, seq = seq, kind = kind, nick = nick, tag = tag, body = body, member_digest = member_digest, source_digest = source_digest, client_id = client_id, created_at = now, deleted_at = None, deleted_by = None, removed_body = None, hidden_at = None })
 }
 
 pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io = {
@@ -209,22 +212,22 @@ pub fn last_post(room_id: Int, member_digest: String) -> Result[Option[(Int, Str
 
 ## Latest `limit` messages, oldest first.
 pub fn recent(room_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols())?
+  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols())?
   Ok(list.reverse(map(rs, msg_row)))
 }
 
 ## Up to `limit` messages older than `before_id`, oldest first.
 pub fn before(room_id: Int, before_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and id<? order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols())?
+  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and id<? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols())?
   Ok(list.reverse(map(rs, msg_row)))
 }
 
 pub fn has_older(room_id: Int, id: Int) -> Result[Bool, String] !Db !io = {
-  let n = scalar_int("select exists(select 1 from chat_messages where room_id=? and id<? limit 1)", [PInt(room_id), PInt(id)])?
+  let n = scalar_int("select exists(select 1 from chat_messages where room_id=? and id<? and hidden_at is null limit 1)", [PInt(room_id), PInt(id)])?
   Ok(n > 0)
 }
 
-## Messages (new or turned into tombstones) whose seq is past the cursor, in seq order.
+## Messages (new, recalled or deleted) whose seq is past the cursor, in seq order.
 pub fn changes_after(room_id: Int, after_seq: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
   let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and seq>? order by seq,id limit ?", [PInt(room_id), PInt(after_seq), PInt(limit)], msg_cols())?
   Ok(map(rs, msg_row))
@@ -233,22 +236,35 @@ pub fn changes_after(room_id: Int, after_seq: Int, limit: Int) -> Result[List[Me
 pub fn count_changes_after(room_id: Int, after_seq: Int) -> Result[Int, String] !Db !io =
   scalar_int("select count(*) from chat_messages where room_id=? and seq>?", [PInt(room_id), PInt(after_seq)])
 
-## Turn a message into a tombstone and advance the room cursor so pollers see it.
-## `by` is 'admin' or 'self'. The original text is kept for `evidence_days`
-## (0 keeps nothing). None when the message is gone or already deleted.
-pub fn soft_delete(id: Int, by: String, now: Int) -> Result[Option[Message], String] !Db !io = {
+## Recall: turn a message into a tombstone and advance the room cursor so pollers
+## see it. `by` is 'admin' or 'self'. The original text is kept for `evidence_days`
+## (0 keeps nothing). None when the message is gone or already recalled or deleted.
+pub fn soft_delete(id: Int, by: String, now: Int) -> Result[Option[Message], String] !Db !io = remove(id, by, false, now)
+
+## Delete: like a recall, and the row also leaves public history. Readers that
+## already hold it get a body-less gone marker through the incremental read. A
+## recalled message can still be deleted; a deleted one cannot be touched again.
+pub fn hide(id: Int, by: String, now: Int) -> Result[Option[Message], String] !Db !io = remove(id, by, true, now)
+
+fn remove(id: Int, by: String, hidden: Bool, now: Int) -> Result[Option[Message], String] !Db !io = {
   match message_by_id(id)? {
     None -> Ok(None)
     Some(m) -> {
-      if m.deleted_at != None { return Ok(None) }
+      if m.hidden_at != None { return Ok(None) }
+      if m.deleted_at != None && not hidden { return Ok(None) }
+      let seq = bump_seq(m.room_id, now, false)?
+      let hide_at: SqlV = if hidden { PInt(now) } else { PNull }
+      if m.deleted_at != None {
+        let _h = exec("update chat_messages set hidden_at=?,seq=? where id=?", [PInt(now), PInt(seq), PInt(id)])?
+        return Ok(Some(Message { ..m, seq = seq, hidden_at = Some(now) }))
+      }
       let conf = settings()?
       let keep = setting(conf, "evidence_days") > 0
-      let seq = bump_seq(m.room_id, now, false)?
       let size = scalar_int("select length(cast(body as blob)) from chat_messages where id=?", [PInt(id)])?
       let kept: SqlV = if keep { PStr(m.body) } else { PNull }
-      let _u = exec("update chat_messages set removed_body=?,body='',deleted_at=?,deleted_by=?,seq=? where id=?", [kept, PInt(now), PStr(by), PInt(seq), PInt(id)])?
+      let _u = exec("update chat_messages set removed_body=?,body='',deleted_at=?,deleted_by=?,hidden_at=?,seq=? where id=?", [kept, PInt(now), PStr(by), hide_at, PInt(seq), PInt(id)])?
       add_stored(0 - size)?
-      Ok(Some(Message { ..m, body = "", seq = seq, deleted_at = Some(now), deleted_by = Some(by), removed_body = if keep { Some(m.body) } else { None } }))
+      Ok(Some(Message { ..m, body = "", seq = seq, deleted_at = Some(now), deleted_by = Some(by), removed_body = if keep { Some(m.body) } else { None }, hidden_at = if hidden { Some(now) } else { None } }))
     }
   }
 }
@@ -301,14 +317,18 @@ fn message_pairs(m: Message, admin: Bool) -> List[(String, Json)] = {
   ]
   let gone: List[(String, Json)] = if deleted { [("deleted_by", jstr(unwrap_or(m.deleted_by, "admin")))] } else { [] }
   let extra: List[(String, Json)] = if admin {
-    [("removed_body", jopt_str(m.removed_body))]
+    [("removed_body", jopt_str(m.removed_body)), ("hidden", jbool(m.hidden_at != None))]
   } else { [] }
   base ++ gone ++ extra
 }
 
 ## Message as the public sees it. A tombstone carries no text and the stored
 ## original (removed_body) never appears here; `admin` adds it.
-pub fn message_json(m: Message, admin: Bool) -> Json = obj(message_pairs(m, admin))
+## A deleted message reaches the public only as `{id, seq, gone: true}`, so a client
+## already showing it can drop it; nick, tag, time and text never leave the server.
+pub fn message_json(m: Message, admin: Bool) -> Json =
+  if m.hidden_at != None && not admin { obj([("id", jint(m.id)), ("seq", jint(m.seq)), ("gone", jbool(true))]) }
+  else { obj(message_pairs(m, admin)) }
 
 # ---- retention ----
 
@@ -437,19 +457,20 @@ fn short(d: String) -> String = str.slice(d, 0, 8)
 ## deleted one, the room, and the digests' short forms (never the full digest).
 pub fn message_admin_json(m: Message, room_slug: String) -> Json =
   obj(message_pairs(m, true) ++ [
-    ("room_id", jint(m.room_id)), ("room_slug", jstr(room_slug)), ("deleted_at", jopt_int(m.deleted_at)),
+    ("room_id", jint(m.room_id)), ("room_slug", jstr(room_slug)), ("deleted_at", jopt_int(m.deleted_at)), ("hidden_at", jopt_int(m.hidden_at)),
     ("source_short", jstr(short(m.source_digest))), ("member_short", jstr(short(m.member_digest))),
   ])
 
-const FILTER: String = " from chat_messages m join chat_rooms r on r.id=m.room_id where (?=0 or m.room_id=?) and (?='' or instr(m.body,?)>0 or instr(coalesce(m.removed_body,''),?)>0) and (?='' or m.source_digest like ?||'%') and (?='' or m.member_digest like ?||'%') and (?<0 or (m.deleted_at is not null)=?)"
+const FILTER: String = " from chat_messages m join chat_rooms r on r.id=m.room_id where (?=0 or m.room_id=?) and (?='' or instr(m.body,?)>0 or instr(coalesce(m.removed_body,''),?)>0) and (?='' or m.source_digest like ?||'%') and (?='' or m.member_digest like ?||'%') and (?<0 or (m.deleted_at is not null)=?) and (?<0 or (m.hidden_at is not null)=?)"
 
-## One page of messages, newest first, filtered. `room` 0 = any room, `deleted` -1 = any.
-pub fn admin_page(room: Int, q: String, source: String, member: String, deleted: Int, page: Int, size: Int) -> Result[(Int, List[(Message, String)]), String] !Db !io = {
-  let filt: List[SqlV] = [PInt(room), PInt(room), PStr(q), PStr(q), PStr(q), PStr(source), PStr(source), PStr(member), PStr(member), PInt(deleted), PInt(deleted)]
+## One page of messages, newest first, filtered. `room` 0 = any room; `deleted` (recalled or deleted) and
+## `hidden` (deleted only) are -1 = any, 0, 1.
+pub fn admin_page(room: Int, q: String, source: String, member: String, deleted: Int, hidden: Int, page: Int, size: Int) -> Result[(Int, List[(Message, String)]), String] !Db !io = {
+  let filt: List[SqlV] = [PInt(room), PInt(room), PStr(q), PStr(q), PStr(q), PStr(source), PStr(source), PStr(member), PStr(member), PInt(deleted), PInt(deleted), PInt(hidden), PInt(hidden)]
   let total = scalar_int("select count(*)" ++ FILTER, filt)?
-  let cols = ["m.id", "m.room_id", "m.seq", "m.kind", "m.nick", "m.tag", "m.body", "m.member_digest", "m.source_digest", "m.client_id", "m.created_at", "m.deleted_at", "m.deleted_by", "m.removed_body", "r.slug"]
+  let cols = ["m.id", "m.room_id", "m.seq", "m.kind", "m.nick", "m.tag", "m.body", "m.member_digest", "m.source_digest", "m.client_id", "m.created_at", "m.deleted_at", "m.deleted_by", "m.removed_body", "m.hidden_at", "r.slug"]
   let rs = query("select " ++ join(cols, ",") ++ FILTER ++ " order by m.id desc limit ? offset ?", filt ++ [PInt(size), PInt((page - 1) * size)], msg_cols() ++ [ColStr])?
-  Ok((total, map(rs, r => (msg_row(r), str_at(r, 14)))))
+  Ok((total, map(rs, r => (msg_row(r), str_at(r, 15)))))
 }
 
 ## Live messages of one source or member, in a room or everywhere, since `since`.
