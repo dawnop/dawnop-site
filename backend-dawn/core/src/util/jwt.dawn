@@ -5,7 +5,8 @@ use std/io
 # match, only the algorithm and secret.
 use std/str
 use std/map
-use util/crypto.{hmac_sha256_b64url_nopad, b64url_encode_nopad, b64url_decode, eq_const}
+use util/crypto.{hmac_sha256_b64url_nopad, b64url_encode_nopad, b64url_decode}
+use util/hmac.{eq_const}
 use util/clock.{now_s}
 use json/value.{JObj, JNum, JInt, JStr}
 use util/jsonread.{parse_text}

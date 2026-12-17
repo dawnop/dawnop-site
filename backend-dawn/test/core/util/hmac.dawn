@@ -14,3 +14,12 @@ test "hmac-sha1 vectors (RFC 2202 cases 2 and 6)" {
   assert bytes.to_hex(mac_sha1(long_key, bytes.utf8("Test Using Larger Than Block-Size Key - Hash Key First"))) ==
     "aa4ae5e15272d00e95705637ce8a3b55ed402112"
 }
+
+test "constant-time equality" {
+  assert eq_const("same", "same")
+  assert not eq_const("same", "diff")
+  assert not eq_const("same", "sam")
+  assert not eq_const("sam", "same")
+  assert eq_const("", "")
+  assert not eq_const("a", "")
+}

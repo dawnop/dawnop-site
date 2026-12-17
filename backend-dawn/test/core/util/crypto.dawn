@@ -32,14 +32,6 @@ test "base64url round-trips, unpadded and multibyte" {
   }
 }
 
-test "constant-time equality" {
-  assert eq_const("same", "same")
-  assert not eq_const("same", "diff")
-  assert not eq_const("same", "sam")
-  assert not eq_const("sam", "same")
-  assert eq_const("", "")
-}
-
 # A handler that hands out 0, 1, 2, ... so the bytes a test sees are known.
 fn counting[T](body: fn() -> T !Random) -> T = {
   with handle Random {

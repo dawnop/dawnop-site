@@ -11,7 +11,8 @@
 # with the paste (the id is gone), with a re-created paste of the same id (new
 # created_at) and with any change of password (new hash).
 use std/str
-use util/crypto.{hmac_sha256_hex, sha256_hex, eq_const}
+use util/crypto.{hmac_sha256_hex, sha256_hex}
+use util/hmac.{eq_const}
 use util/bcrypt
 
 ## Lifetime of an unlock token in seconds.

@@ -39,6 +39,7 @@
 use std/bytes
 use std/mem
 use std/mem.{Mem}
+use util/hmac.{eq_const}
 
 const MASK: Int = 0xFFFFFFFF
 
@@ -474,7 +475,7 @@ pub fn checkpw(plain: String, hashed: String) -> Bool = {
         None -> false
         Some(salt_list) -> {
           let salt = bytes.freeze(fold(salt_list, bytes.buf(), (b, x) => bytes.put(b, x)))
-          same(hash_with_salt(plain, salt, cost), hashed)
+          eq_const(hash_with_salt(plain, salt, cost), hashed)
         }
       }
     }
@@ -483,20 +484,3 @@ pub fn checkpw(plain: String, hashed: String) -> Bool = {
 
 fn has_prefix(h: Bytes) -> Bool =
   bytes.at(h, 0) == 36 && bytes.at(h, 1) == 50 && bytes.at(h, 2) == 97 && bytes.at(h, 3) == 36
-
-## Equality that does not stop at the first differing byte.
-fn same(a: String, b: String) -> Bool = {
-  let x = bytes.utf8(a)
-  let y = bytes.utf8(b)
-  if len(x) != len(y) {
-    false
-  } else {
-    var diff = 0
-    var i = 0
-    while i < len(x) {
-      diff = diff | (bytes.at(x, i) ^ bytes.at(y, i))
-      i = i + 1
-    }
-    diff == 0
-  }
-}

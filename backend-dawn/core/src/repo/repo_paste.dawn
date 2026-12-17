@@ -4,7 +4,7 @@ use std/str
 use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_map, with_immediate_tx}
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str, paginated}
-use util/crypto.{eq_const}
+use util/hmac.{eq_const}
 use util/paste_unlock
 
 pub type Paste = { id: String, title: String, content: String, created_at: Int, expires_at: Option[Int], size_bytes: Int, format: String, language: Option[String], visibility: String, burn_after_read: Bool, has_password: Bool }
