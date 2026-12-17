@@ -1,0 +1,9 @@
+test "the no-wait hub never admits and never waits" {
+  let hub = no_wait_hub()
+  assert not (hub.enter)("a", 300, 6)
+  let tk = (hub.ticket)(1)
+  (hub.notify)(1)
+  assert not (tk.wait)(60000)
+  (hub.leave)("a")
+  assert (hub.waiting)(1) == -1
+}

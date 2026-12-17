@@ -543,6 +543,13 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
 - 私人记录复用现有 `/api/fm/create-file` 和 `/api/fm/save`，七牛私有正文不进入公开 Paste。
   产品与部署细节见 [`../docs/paste.md`](../docs/paste.md)。
 
+**聊天室（设计 `agent-handoff/design-im-rooms`，分刀落地中）**
+- `core/src/util/chat_hub.dawn` — 长轮询的进程内唤醒信号 `ChatHub`（`ticket`/`notify`/`enter`/`leave`/`waiting`），
+  core 只有类型与不等待实现 `no_wait_hub`（native 与测试用，长轮询退化为短轮询）。
+  `app/jvm/src/util/chat_hub_jvm.dawn` 是 JVM 实现：每房间一个 `CompletableFuture`，`notify` 摘除并完成它，
+  `get(ms)` 的超时、中断、取消经 `catch_fault` 一律变成「无信号」；等待者名额用 `AtomicInteger`。
+  Java 互操作未遇阻碍，没有启用「每秒查库」退路。
+
 **监控（刀 12，S9 显式批次）**
 - `api/api_monitor.dawn` — `/api/monitor`，120s 聚合缓存、300s billing 缓存及实时 quota 注入。
 - `core/src/svc/monitor_batch.dawn` — 请求列表 → 批量执行 → 稳定 ID 回填。第一轮包含

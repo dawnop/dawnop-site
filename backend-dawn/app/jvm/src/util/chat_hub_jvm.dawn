@@ -1,0 +1,127 @@
+# JVM owner of the chat wake-up hub: one CompletableFuture per room that
+# `notify` completes and replaces, plus atomic counters for waiter limits.
+use site_core/util/chat_hub.{ChatHub, Ticket}
+use java "java.lang.Object"
+use java "java.util.concurrent.ConcurrentHashMap"
+use java "java.util.concurrent.CompletableFuture"
+use java "java.util.concurrent.TimeUnit"
+use java "java.util.concurrent.atomic.AtomicInteger"
+
+## Build the hub. Called once from main; the maps live in the returned closures.
+pub fn new_hub() -> ChatHub !io = {
+  let rooms = ConcurrentHashMap.new()
+  let counts = ConcurrentHashMap.new()
+  let total = AtomicInteger.new(0)
+  ChatHub {
+    ticket = room => take_ticket(rooms, counts, room),
+    notify = room => wake(rooms, room),
+    enter = (source, max_total, max_each) => admit(counts, total, source, max_total, max_each),
+    leave = source => release(counts, total, source),
+    waiting = room => count_of(counts, room_key(room)),
+  }
+}
+
+fn room_key(room: Int) -> String = "r${room}"
+fn source_key(source: String) -> String = "s${source}"
+
+fn as_future(o: Object) -> Option[CompletableFuture] = {
+  let got: Result[CompletableFuture, ForeignError] = cast(o)
+  match got { Ok(f) -> Some(f)
+    Err(_) -> None }
+}
+
+fn as_counter(o: Object) -> Option[AtomicInteger] = {
+  let got: Result[AtomicInteger, ForeignError] = cast(o)
+  match got { Ok(c) -> Some(c)
+    Err(_) -> None }
+}
+
+# The room's current future, created on first use. The future a waiter holds is
+# the one `wake` removes and completes, so a ticket taken before a commit is
+# completed by the notify that follows it.
+fn current_future(rooms: ConcurrentHashMap, room: Int) -> CompletableFuture !io = {
+  let fresh = CompletableFuture.new()
+  match rooms.putIfAbsent(room_key(room), fresh) {
+    None -> fresh
+    Some(existing) -> match as_future(existing) { Some(f) -> f
+      None -> fresh }
+  }
+}
+
+fn take_ticket(rooms: ConcurrentHashMap, counts: ConcurrentHashMap, room: Int) -> Ticket !io = {
+  let f = current_future(rooms, room)
+  Ticket { wait = ms => block(f, counts, room, ms) }
+}
+
+# Every failure of the Java wait (timeout, interrupt, cancellation) is "no
+# signal", never an escaping fault; the counter is released on every path.
+fn block(f: CompletableFuture, counts: ConcurrentHashMap, room: Int, ms: Int) -> Bool !io = {
+  if ms <= 0 { return f.isDone() }
+  let counter = counter_for(counts, room_key(room))
+  let _n = counter.incrementAndGet()
+  let r = catch_fault(() => {
+    let unit = TimeUnit.MILLISECONDS!
+    let _v = f.get(ms, unit)!
+    true
+  })
+  let _m = counter.decrementAndGet()
+  match r { Ok(b) -> b
+    Err(_) -> false }
+}
+
+fn wake(rooms: ConcurrentHashMap, room: Int) -> Unit !io =
+  match rooms.remove(room_key(room)) {
+    None -> ()
+    Some(old) -> match as_future(old) { Some(f) -> {
+      let _c = f.complete("signal")
+      ()
+    }
+      None -> () }
+  }
+
+fn counter_for(counts: ConcurrentHashMap, key: String) -> AtomicInteger !io = {
+  let fresh = AtomicInteger.new(0)
+  match counts.putIfAbsent(key, fresh) {
+    None -> fresh
+    Some(existing) -> match as_counter(existing) { Some(c) -> c
+      None -> fresh }
+  }
+}
+
+fn count_of(counts: ConcurrentHashMap, key: String) -> Int !io =
+  match counts.get(key) {
+    None -> 0
+    Some(o) -> match as_counter(o) { Some(c) -> c.get()
+      None -> 0 }
+  }
+
+# Claim a global slot first, then a per-source one; give back what was taken on
+# any refusal so a refused request leaves both counters as it found them.
+fn admit(counts: ConcurrentHashMap, total: AtomicInteger, source: String, max_total: Int, max_each: Int) -> Bool !io = {
+  if max_total <= 0 || max_each <= 0 { return false }
+  if total.incrementAndGet() > max_total {
+    let _u = total.decrementAndGet()
+    return false
+  }
+  let c = counter_for(counts, source_key(source))
+  if c.incrementAndGet() > max_each {
+    let _a = c.decrementAndGet()
+    let _b = total.decrementAndGet()
+    return false
+  }
+  true
+}
+
+# A source's entry is dropped when its count returns to zero so the map does not
+# grow with every address seen. A racing `admit` that already holds the old
+# counter can be undercounted by one until it leaves; that is tolerated.
+fn release(counts: ConcurrentHashMap, total: AtomicInteger, source: String) -> Unit !io = {
+  let key = source_key(source)
+  let c = counter_for(counts, key)
+  if c.decrementAndGet() <= 0 {
+    let _r = counts.remove(key, c)
+    ()
+  }
+  let _t = total.decrementAndGet()
+  ()
+}
