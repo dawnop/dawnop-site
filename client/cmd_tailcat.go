@@ -310,13 +310,8 @@ func displayCode(code string) string {
 	return code
 }
 
-// pickSession chooses the remote to connect to among the live ones.
-//
-// A code holder can register a remote of their own, so the only live session
-// is not trustworthy just because it is the only one: it is taken without a
-// question only when --name was given and matches. Otherwise an interactive
-// terminal gets the name and host key fingerprint and has to answer y, and a
-// non-interactive run is refused.
+// newestPerName keeps one session per name, the one with the latest LastSeen,
+// and says so on stderr when it drops a duplicate.
 func newestPerName(in []joinapi.Session, stderr io.Writer) []joinapi.Session {
 	var out []joinapi.Session
 	idx := map[string]int{}
@@ -335,6 +330,13 @@ func newestPerName(in []joinapi.Session, stderr io.Writer) []joinapi.Session {
 	return out
 }
 
+// pickSession chooses the remote to connect to among the live ones.
+//
+// A code holder can register a remote of their own, so the only live session
+// is not trustworthy just because it is the only one: it is taken without a
+// question only when --name was given and matches. Otherwise an interactive
+// terminal gets the name and host key fingerprint and has to answer y, and a
+// non-interactive run is refused.
 func pickSession(items []joinapi.Session, name string, in io.Reader, interactive bool, stdout, stderr io.Writer) (joinapi.Session, error) {
 	var match []joinapi.Session
 	for _, s := range items {
