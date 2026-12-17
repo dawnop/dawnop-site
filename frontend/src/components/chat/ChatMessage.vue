@@ -22,9 +22,8 @@ const hue = computed(() => {
   for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360
   return h
 })
-const tomb = computed(() =>
-  props.msg.deleted_by === 'self' ? '此消息已撤回' : '此消息已被管理员删除',
-)
+// 撤回：管理员或本人撤回的消息留一行占位；删除的消息不会到这里（服务端不再下发）
+const tomb = computed(() => '消息已撤回')
 </script>
 
 <template>
