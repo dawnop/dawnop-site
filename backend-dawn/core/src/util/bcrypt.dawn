@@ -36,6 +36,7 @@
 # Dawn's `Int` is 64-bit and signed, so every 32-bit sum ends in `& MASK`. The
 # shifts are `>>>`; words are masked before they are shifted.
 
+use std/str
 use std/bytes
 use std/mem
 use std/mem.{Mem}
@@ -431,10 +432,7 @@ fn decode64(text: Bytes, from: Int, chars: Int, want: Int) -> Option[List[Int]] 
 
 # ---- the $2a$ string ----
 
-fn two_digits(cost: Int) -> String =
-  if cost < 10 { "0" ++ show_int(cost) } else { show_int(cost) }
-
-fn show_int(n: Int) -> String = "${n}"
+fn two_digits(cost: Int) -> String = str.pad_start(to_string(cost), 2, "0")
 
 ## The 60-character hash of `plain` under a 16-byte `salt` and `cost` (4..31).
 ## The key is the password's UTF-8 bytes plus a terminating NUL, as the $2a$
