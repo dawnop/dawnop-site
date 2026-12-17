@@ -47,6 +47,40 @@ MUTANTS = {
         "obj(message_pairs(m, admin))",
         "obj(message_pairs(m, admin || m.deleted_at != None))",
     ),
+    # A deleted message must reach the public only as an id, a seq and "gone".
+    "gone-marker-leaks-nick": (
+        "src/repo/repo_chat.dawn",
+        'obj([("id", jint(m.id)), ("seq", jint(m.seq)), ("gone", jbool(true))])',
+        'obj(message_pairs(m, false) ++ [("gone", jbool(true))])',
+    ),
+    "gone-marker-leaks-original": (
+        "src/repo/repo_chat.dawn",
+        'obj([("id", jint(m.id)), ("seq", jint(m.seq)), ("gone", jbool(true))])',
+        'obj(message_pairs(m, true) ++ [("gone", jbool(true))])',
+    ),
+    # A deleted message must not come back in the latest page or an older one.
+    "history-shows-deleted": (
+        "src/repo/repo_chat.dawn",
+        "from chat_messages where room_id=? and hidden_at is null order by id desc limit ?",
+        "from chat_messages where room_id=? order by id desc limit ?",
+    ),
+    "older-pages-show-deleted": (
+        "src/repo/repo_chat.dawn",
+        "where room_id=? and id<? and hidden_at is null order by id desc limit ?",
+        "where room_id=? and id<? order by id desc limit ?",
+    ),
+    # Deleting a recalled message is a change readers must be told about.
+    "delete-after-recall-keeps-seq": (
+        "src/repo/repo_chat.dawn",
+        'set hidden_at=?,seq=? where id=?", [PInt(now), PInt(seq), PInt(id)]',
+        'set hidden_at=? where id=?", [PInt(now), PInt(id)]',
+    ),
+    # A recall must stay in public history, only a delete removes the row.
+    "recall-hides": (
+        "src/repo/repo_chat.dawn",
+        "let hide_at: SqlV = if hidden { PInt(now) } else { PNull }",
+        "let hide_at: SqlV = PInt(now)",
+    ),
     # ---- the long poll ----
     "poll-ticket-after-read": (
         "src/api/api_chat.dawn",

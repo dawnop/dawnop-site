@@ -120,7 +120,7 @@ test "tombstones travel through an incremental read" {
   assert p.cursor == r2.seq
 }
 
-test "a deleted message is gone from the first page and older pages, and arrives as a body-less marker incrementally" {
+test "a deleted message leaves the first page and older pages and arrives as a body-less marker incrementally" {
   let c = mem()
   let r = fill(c, 6)
   let _d = must(with_jdbc(c, () => repo_chat.hide(3, "admin", 5000)))

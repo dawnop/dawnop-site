@@ -408,6 +408,11 @@ test "a recalled message stays in history; deleting it afterwards hides it and m
   }
   assert len(must(with_jdbc(c, () => recent(b, 10)))) == 0
   assert stored(c) == 0
+  # pollers that saw the recall get the delete as a new change
+  let seen = must(with_jdbc(c, () => changes_after(b, seq1, 10)))
+  assert len(seen) == 1
+  assert seen[0].id == m1.id
+  assert seen[0].hidden_at == Some(1200)
 }
 
 test "hiding with evidence_days 0 keeps no original" {
