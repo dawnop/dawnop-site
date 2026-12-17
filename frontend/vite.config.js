@@ -77,6 +77,15 @@ export default defineConfig(({ command, mode }) => {
         '/api': {
           target: env.VITE_API_TARGET || 'http://127.0.0.1:8001',
           changeOrigin: true,
+          // 生产由 nginx 设置 X-Real-IP，聊天后端按它认来源（缺了回 400）；开发期照样补上。
+          configure(proxy) {
+            proxy.on('proxyReq', (proxyReq, req) => {
+              proxyReq.setHeader(
+                'X-Real-IP',
+                req.socket.remoteAddress?.replace(/^::ffff:/, '') || '127.0.0.1',
+              )
+            })
+          },
         },
       },
     },

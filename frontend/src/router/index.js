@@ -60,6 +60,25 @@ const routes = [
   },
 
   {
+    path: '/chat',
+    component: () => import('../views/chat/ChatLayout.vue'),
+    children: [
+      {
+        path: '',
+        name: 'chat',
+        meta: { title: '聊天室' },
+        component: () => import('../views/chat/ChatRoomListView.vue'),
+      },
+      {
+        path: ':slug',
+        name: 'chat-room',
+        meta: { title: '聊天室' },
+        component: () => import('../views/chat/ChatRoomView.vue'),
+      },
+    ],
+  },
+
+  {
     path: '/paste',
     component: () => import('../views/paste/PasteLayout.vue'),
     children: [
@@ -174,6 +193,11 @@ const routes = [
         path: 'drops',
         name: 'admin-drops',
         component: () => import('../views/admin/DropsAdminView.vue'),
+      },
+      {
+        path: 'chat',
+        name: 'admin-chat',
+        component: () => import('../views/admin/ChatAdminView.vue'),
       },
       {
         path: 'net',
