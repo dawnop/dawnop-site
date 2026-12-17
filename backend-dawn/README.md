@@ -546,7 +546,7 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   Java 互操作未遇阻碍，没有启用「每秒查库」退路。
 - `repo/repo_chat.dawn` — `chat_rooms`、`chat_messages`、`chat_bans`、`chat_budgets`、`chat_settings` 与 `board` 种子行
   （`insert or ignore`，管理员改过的不被覆盖）；没有举报表。每次房间内容变化推进房间 `seq`（长轮询游标），
-  软删把原文搬到 `removed_body`（`evidence_days` 为 0 则不留）并推进 `seq`；物理删除（保留期、每房条数上限、清空旧消息）不推进。
+  撤回（`soft_delete`）把原文搬到 `removed_body`（`evidence_days` 为 0 则不留）并推进 `seq`，公开端是占位墓碑；删除（`hide`，列 `hidden_at`）同样推进 `seq` 且让行离开 `recent`/`before`/`has_older`，增量读（`changes_after`）对公开端只给 `{id,seq,gone:true}`，已撤回的消息也可再删除；物理删除（保留期、每房条数上限、清空旧消息）不推进。
   全部额度、保留、慢速默认值、等待名额都在 `LIMITS`（键、默认、下限、上限），房间可覆盖保留天数与条数（空 = 用全局，0 = 不限）。
   全站存量字节是 `chat_budgets` 里 (day 0, 'stored') 一行，清理时由全表求和校正。
 - `main --cleanup-chat`（两臂）— 分批（每事务 500 行）删过期与超额消息、清过期的原文留存，再删过期封禁与旧计数并校正存量。
@@ -558,7 +558,7 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   契约 43 条在 edge 套末尾（`scripts/contract_chat.py`；慢速模式的等待秒数只记范围，因为它取决于上一条落库的整秒）。
 - `api/api_chat_admin.dawn`、`svc/chat_admin.dawn` — 管理端（JWT）。写操作各在一个即时事务里，返回受影响的房间，由 HTTP 层在提交之后 `notify`，
   于是长轮询里的读者在约 0.2 秒内看到删除墓碑、锁房、清空（`reset`）、改名、站长发言。站长发言 `kind=admin`、昵称「站长」、无标记、
-  不受锁房/慢速/额度限制；封禁从消息取摘要（管理员不接触原始地址），`delete_recent` 连带软删此人近 24 小时消息；`board` 不可删。
+  不受锁房/慢速/额度限制；封禁从消息取摘要（管理员不接触原始地址），`delete_recent` 连带删除（`hide`）此人近 24 小时消息；`board` 不可删。
   密码房留给后续，建房时带 `password` 回 422。`scripts/check-chat.py` 与 `scripts/chat-boundary-mutants/` 是对应的时序与变异体门禁。
 
 **监控（刀 12，S9 显式批次）**
