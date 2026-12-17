@@ -2,7 +2,7 @@ name: java-deps cache
 description: >-
   Caches the coursier directory that `dawn build|test` resolves Maven artifacts
   into, so a warm run makes no request to Maven Central (which answers CI with
-  HTTP 429 now and then). Run it after actions/checkout.
+  HTTP 429 now and then). Run it after actions/checkout and the .dawn toolchain cache.
 
 runs:
   using: composite
@@ -11,6 +11,7 @@ runs:
     # driver's version; its sha256 is pinned in app/jvm/dawn.lock and checked
     # by dawn on every build, cached or not.
     - name: cache java-deps
+      id: main
       uses: actions/cache@v4
       with:
         path: ~/.cache/coursier
@@ -23,10 +24,19 @@ runs:
     # shared cache holds it. It gets its own entry; the directory is only saved
     # by a job that actually downloaded it (an empty path is not saved).
     - name: cache the obsolete sqlite-jdbc used by negative controls
+      id: old
       uses: actions/cache@v4
       with:
         path: ~/.cache/coursier/v1/https/repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.36.0.3
         key: coursier-old-sqlite-jdbc-3.36.0.3-v1
+
+    # Either entry missing means this run would fetch from Maven Central, whose
+    # 429s have redded CI. Fetch both up front, retrying with backoff, and let
+    # the post step save them. Needs the pinned dawn toolchain restored first.
+    - name: prefetch java-deps with retries
+      if: steps.main.outputs.cache-hit != 'true' || steps.old.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/ci-prefetch-java-deps.sh
 
     # Restored bytes are checked against a pin before anything uses them; a
     # mismatch drops the file so it is fetched (and checksum-verified) afresh.
