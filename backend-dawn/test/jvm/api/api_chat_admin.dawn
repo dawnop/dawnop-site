@@ -1,0 +1,115 @@
+use db/jdbc.{DbConn, open, with_jdbc, db_connection}
+use db/runtime.{DbConfig, DbOps}
+use qiniu/creds.{Qiniu}
+use db/sql.{exec, PStr, ColStr, str_at}
+use db/sql
+use util/chat_hub.{Ticket}
+
+const SECRET: String = "unit-test-secret"
+const NOW: Int = 1800000000
+
+fn mem() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  c
+}
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(e) -> panic(e) }
+
+fn auth_of(c: DbConn) -> Auth = Auth {
+  db = DbConfig { path = "", ext = "", connect = (_p, _e) => DbOps { ..db_connection(c), close = () => () } },
+  secret = SECRET,
+  expire_min = 1,
+  storage_quota = 1,
+  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "" },
+}
+
+fn salt() -> Bytes = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, i)))
+
+# A hub that records every notify together with what the database showed at that
+# moment: the room's kind, epoch and whether it had a hash. A notify before the
+# commit would show the old row.
+fn recording_hub(c: DbConn, log: DbConn) -> ChatHub = ChatHub {
+  ticket = _room => Ticket { wait = _ms => false },
+  notify = room => {
+    let seen = match must(with_jdbc(c, () => repo_chat.room_by_id(room))) { Some(r) -> "${room}:${r.kind}:${r.epoch}:${r.pw_hash != None}"
+      None -> "${room}:gone" }
+    let _n = must(with_jdbc(log, () => exec("insert into ev(what) values(?)", [PStr(seen)])))
+    ()
+  },
+  enter = (_s, _t, _e) => true,
+  leave = _s => (),
+  waiting = _room => 0,
+}
+
+fn log_db() -> DbConn !io = {
+  let l = open("jdbc:sqlite::memory:")
+  let _t = must(with_jdbc(l, () => exec("create table ev(n integer primary key autoincrement, what text)", [])))
+  l
+}
+
+fn events(log: DbConn) -> List[String] !io =
+  map(must(with_jdbc(log, () => sql.query("select what from ev order by n", [], [ColStr]))), r => str_at(r, 0))
+
+fn mk(c: DbConn, slug: String) -> Int !io = {
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values(?,'R','public',1000,1000)", [PStr(slug)])))
+  match must(with_jdbc(c, () => repo_chat.room_by_slug(slug))) { Some(r) -> r.id
+    None -> panic("no room") }
+}
+
+fn status_of[T](r: Result[T, HttpError]) -> Int = match r { Ok(_) -> 0
+  Err(e) -> e.status }
+
+test "setting a password notifies once, after the commit" {
+  let c = mem()
+  let log = log_db()
+  let id = mk(c, "open-room")
+  let a = auth_of(c)
+  let hub = recording_hub(c, log)
+  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 0
+  assert events(log) == ["${id}:password:0:true"]
+}
+
+test "removing a password notifies once and shows a public room" {
+  let c = mem()
+  let log = log_db()
+  let id = mk(c, "open-room")
+  let a = auth_of(c)
+  let hub = recording_hub(c, log)
+  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 0
+  assert status_of(change_password(a, hub, id, None, NOW + 1)) == 0
+  assert events(log) == ["${id}:password:0:true", "${id}:public:0:false"]
+}
+
+test "evicting notifies once, after the epoch moved, and a second evict moves it once more" {
+  let c = mem()
+  let log = log_db()
+  let id = mk(c, "open-room")
+  let a = auth_of(c)
+  let hub = recording_hub(c, log)
+  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 0
+  match evict_room(a, hub, id, NOW + 1) {
+    Ok(e) -> { assert e == 1 }
+    Err(_) -> { assert false }
+  }
+  match evict_room(a, hub, id, NOW + 2) {
+    Ok(e) -> { assert e == 2 }
+    Err(_) -> { assert false }
+  }
+  assert events(log) == ["${id}:password:0:true", "${id}:password:1:true", "${id}:password:2:true"]
+}
+
+test "refused changes do not notify" {
+  let c = mem()
+  let log = log_db()
+  let id = mk(c, "open-room")
+  let a = auth_of(c)
+  let hub = recording_hub(c, log)
+  # the default room, an unknown room, evicting a public room
+  assert status_of(change_password(a, hub, 1, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 409
+  assert status_of(change_password(a, hub, 999, None, NOW)) == 404
+  assert status_of(evict_room(a, hub, id, NOW)) == 409
+  assert status_of(evict_room(a, hub, 999, NOW)) == 404
+  assert events(log) == []
+}

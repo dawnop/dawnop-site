@@ -1,7 +1,8 @@
 # Chat administration endpoints, all behind the administrator's JWT. Whatever
 # changes what a room shows wakes that room's long polls, and only after the
 # writing transaction has committed.
-use std/io.{eprintln}
+use std/io.{eprintln, with_random_real, random_bytes}
+use std/bytes
 use std/map
 use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, opt_param_int, query, query_int_bounded}
 use web/router.{Route, route_get, route_post, route_put, body_limit}
@@ -9,6 +10,7 @@ use json/value.{Json, JStr, JInt, JArr, JBool, JNull}
 use util/jsonx.{obj, jint, jbool, jopt_int, fastapi_errors, paginated}
 use util/clock.{system_s}
 use util/chat_hub.{ChatHub}
+use util/chat_token
 use db/sql.{Db, with_immediate_tx}
 use svc/auth.{Auth, guarded}
 use svc/chat_admin
@@ -57,11 +59,17 @@ fn nullable_int(m: Map[String, Json], k: String) -> Result[Option[Option[Int]], 
     Some(JInt(n)) -> Ok(Some(Some(n)))
     _ -> Err(bad("${k} 必须是整数或 null")) }
 
-# Rooms with passwords are a later feature; asking for one is refused, not ignored.
-fn no_password(m: Map[String, Json]) -> Result[Unit, HttpError] =
-  match map.get(m, "password") { None -> Ok(())
-    Some(JNull) -> Ok(())
-    _ -> Err(bad("暂不支持密码房")) }
+# Password and kind change only through the password endpoint, never through an edit.
+fn no_password_edit(m: Map[String, Json]) -> Result[Unit, HttpError] =
+  if map.get(m, "password") != None || map.get(m, "kind") != None { Err(bad("请使用修改密码接口")) } else { Ok(()) }
+
+fn new_hash(password: String) -> String !io = {
+  let salt = with_random_real(() => random_bytes(16))
+  chat_token.hash_password(password, salt)
+}
+
+fn checked_password(password: String) -> Result[String, HttpError] =
+  if chat_admin.valid_password(password) { Ok(password) } else { Err(bad("密码需 ${chat_token.PW_MIN_LEN} 至 ${chat_token.PW_MAX_LEN} 个字符")) }
 
 fn wake(hub: ChatHub, rooms: List[Int]) -> Unit !io = {
   for r in rooms { (hub.notify)(r) }
@@ -93,11 +101,20 @@ fn listing(now: Int) -> Result[(List[repo_chat.Room], Map[Int, (Int, Int, Int)])
 
 fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
   let m = json_body(req)?
-  no_password(m)?
-  match map.get(m, "kind") { None -> { }
-    Some(JStr("public")) -> { }
-    _ -> return Err(bad("暂只能创建公开房间")) }
-  let slug = require_string(m, "slug")?
+  # A password room needs both "kind": "password" and a password; a public one must have neither.
+  let pw: Option[String] = match (map.get(m, "kind"), map.get(m, "password")) {
+    (None, None) -> None
+    (Some(JStr("public")), None) -> None
+    (Some(JStr("password")), Some(JStr(p))) -> Some(checked_password(p)?)
+    (Some(JStr("password")), _) -> return Err(bad("密码房需要 password 字符串"))
+    (Some(JStr("public")), Some(_)) -> return Err(bad("公开房间不能设置密码"))
+    (None, Some(_)) -> return Err(bad("设置密码需要 kind 为 password"))
+    _ -> return Err(bad("kind 只能是 public 或 password"))
+  }
+  let slug = match opt_string(m, "slug")? {
+    Some(sl) -> sl
+    None -> if pw != None { chat_admin.random_slug(bytes.to_hex(with_random_real(() => random_bytes(5)))) } else { return Err(bad("缺少 slug")) }
+  }
   let name = require_string(m, "name")?
   let topic = unwrap_or(opt_string(m, "topic")?, "")
   let listed = opt_bool(m, "listed")?
@@ -107,7 +124,9 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
   let links = opt_bool(m, "allow_links")?
   let order = opt_int(m, "sort_order")?
   let now = system_s()
-  let made = db(a, () => chat_admin.create_room(slug, name, topic, listed, slow, keep, cap, links, order, now))?
+  let hashed: Option[String] = match pw { Some(p) -> Some(new_hash(p))
+    None -> None }
+  let made = db(a, () => chat_admin.create_room(slug, name, topic, hashed, listed, slow, keep, cap, links, order, now))?
   match made {
     Ok(r) -> {
       note("create room=${r.slug}")
@@ -120,7 +139,7 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
 fn room_updated(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
   let id = id_of(req)?
   let m = json_body(req)?
-  no_password(m)?
+  no_password_edit(m)?
   let edit = RoomEdit { name = opt_string(m, "name")?, topic = opt_string(m, "topic")?, listed = opt_bool(m, "listed")?, state = opt_string(m, "state")?, slowmode_s = opt_int(m, "slowmode_s")?, retention_days = nullable_int(m, "retention_days")?, max_messages = nullable_int(m, "max_messages")?, allow_links = opt_bool(m, "allow_links")?, sort_order = opt_int(m, "sort_order")? }
   finish_edit(a, hub, id, edit)
 })
@@ -139,6 +158,56 @@ fn finish_edit(a: Auth, hub: ChatHub, id: Int, edit: RoomEdit) -> Result[Respons
 
 fn lock_room(a: Auth, hub: ChatHub, locked: Bool) -> Handler = req => guarded(a, req, () =>
     finish_edit(a, hub, id_of(req)?, RoomEdit { ..chat_admin.no_edit(), state = Some(if locked { "locked" } else { "open" }) }))
+
+## Set, change (Some) or remove (None) a room password and, after the commit, wake the
+## room's long polls so parked requests re-read and are refused at once.
+pub fn change_password(a: Auth, hub: ChatHub, id: Int, pw_hash: Option[String], now: Int) -> Result[repo_chat.Room, HttpError] !io = {
+  match db(a, () => chat_admin.set_password(id, pw_hash, now))? {
+    Ok(r) -> {
+      (hub.notify)(r.id)
+      note("password room=${r.slug} ${if pw_hash == None { "clear" } else { "set" }}")
+      Ok(r)
+    }
+    Err(e) -> Err(refusal(e))
+  }
+}
+
+## Bump the room epoch (evict everybody) and wake the room's long polls after the commit.
+pub fn evict_room(a: Auth, hub: ChatHub, id: Int, now: Int) -> Result[Int, HttpError] !io = {
+  match db(a, () => chat_admin.evict(id, now))? {
+    Ok(epoch) -> {
+      (hub.notify)(id)
+      note("evict room=${id} epoch=${epoch}")
+      Ok(epoch)
+    }
+    Err(e) -> Err(refusal(e))
+  }
+}
+
+fn room_password(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+  let id = id_of(req)?
+  let m = json_body(req)?
+  let hashed: Option[String] = match map.get(m, "password") {
+    Some(JStr(p)) -> Some(new_hash(checked_password(p)?))
+    Some(JNull) -> None
+    _ -> return Err(bad("password 必须是字符串或 null"))
+  }
+  let r = change_password(a, hub, id, hashed, system_s())?
+  Ok(json_ok(repo_chat.room_admin_json(r, (0, 0, 0), online(hub, r.id))))
+})
+
+fn room_evicted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+  let epoch = evict_room(a, hub, id_of(req)?, system_s())?
+  Ok(json_ok(obj([("ok", jbool(true)), ("epoch", jint(epoch))])))
+})
+
+fn room_token(a: Auth) -> Handler = req => guarded(a, req, () => {
+  let id = id_of(req)?
+  match db(a, () => chat_admin.admin_token(a.secret, id, system_s()))? {
+    Ok(j) -> Ok(json_ok(obj([("room_token", JStr(j.token)), ("expires_at", jint(j.expires_at))])))
+    Err(e) -> Err(refusal(e))
+  }
+})
 
 fn purge_room(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
   let id = id_of(req)?
@@ -320,6 +389,9 @@ pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
   route_get("/api/chat/admin/rooms", rooms_list(a, hub)),
   body_limit(route_post("/api/chat/admin/rooms", room_created(a, hub)), 8192),
   body_limit(route_put("/api/chat/admin/rooms/{id}", room_updated(a, hub)), 8192),
+  body_limit(route_post("/api/chat/admin/rooms/{id}/password", room_password(a, hub)), 2048),
+  route_post("/api/chat/admin/rooms/{id}/evict", room_evicted(a, hub)),
+  route_post("/api/chat/admin/rooms/{id}/token", room_token(a)),
   route_post("/api/chat/admin/rooms/{id}/lock", lock_room(a, hub, true)),
   route_post("/api/chat/admin/rooms/{id}/unlock", lock_room(a, hub, false)),
   body_limit(route_post("/api/chat/admin/rooms/{id}/purge", purge_room(a, hub)), 2048),
