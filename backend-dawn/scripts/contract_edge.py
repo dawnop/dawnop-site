@@ -747,7 +747,7 @@ def main():
     stamp_cases(g, B, {"Authorization": f"Bearer {token}"})
 
     # Public chat: runs last because it writes (to tables nothing above reads).
-    contract_chat.chat_cases(g, B)
+    contract_chat.chat_cases(g, B, token)
 
     # /api/fm/stats reports live bucket usage from qiniu; with no credentials the
     # HMAC signer refuses an empty key, and with credentials the number moves.

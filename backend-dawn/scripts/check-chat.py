@@ -83,7 +83,7 @@ def main():
         proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
             contract_run.wait_health(base, proc)
-            Checks(base, db).run()
+            Checks(base, db, contract_run.login(base)).run()
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -92,9 +92,10 @@ def main():
 
 
 class Checks:
-    def __init__(self, base, db):
+    def __init__(self, base, db, token):
         self.base = base
         self.db = db
+        self.token = token
         self.seq = 0
         self.lock = threading.Lock()
 
@@ -120,6 +121,14 @@ class Checks:
         except urllib.error.HTTPError as r:
             code, raw, rh = r.code, r.read(), r.headers
         return code, json.loads(raw), rh
+
+    def admin(self, method, path, body=None):
+        return self.call(
+            method,
+            "/admin" + path,
+            {} if body is None and method != "GET" else body,
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
 
     def sql(self, statement, args=()):
         with sqlite3.connect(self.db, timeout=10) as c:
@@ -165,13 +174,13 @@ class Checks:
         t.start()
         return t, holder
 
-    def cursor(self):
-        return self.call("GET", "/rooms/board/messages?limit=1")[1]["cursor"]
+    def cursor(self, room="board"):
+        return self.call("GET", f"/rooms/{room}/messages?limit=1")[1]["cursor"]
 
-    def poll(self, after, wait, source="192.0.2.200"):
+    def poll(self, after, wait, source="192.0.2.200", room="board"):
         t0 = time.time()
         code, body, _ = self.call(
-            "GET", f"/rooms/board/messages?after={after}&wait={wait}", source=source
+            "GET", f"/rooms/{room}/messages?after={after}&wait={wait}", source=source
         )
         return code, body, time.time() - t0
 
@@ -183,9 +192,10 @@ class Checks:
         self.no_lost_wakeup()
         self.timeout_returns_empty()
         self.waiter_caps()
+        self.admin_wakes()
         self.budget_tiers()
         print(
-            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, and exactly-N admission per budget tier"
+            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, and exactly-N admission per budget tier"
         )
 
     def wake_latency(self):
@@ -230,6 +240,107 @@ class Checks:
             worst = max(worst, took)
             time.sleep(0.05)
         print(f"race: {RACE_TRIALS} trials, slowest {worst:.2f}s")
+
+    def parked_until(self, act, room="board", wait=20):
+        """Park a reader, run `act()` after a beat, return (reader result, seconds after act)."""
+        after = self.cursor(room)
+        t, out = self.background(self.poll, after, wait, "192.0.2.201", room)
+        time.sleep(0.6)
+        sent = time.time()
+        acted = act()
+        t.join(30)
+        code, body, _took = out["r"]
+        latency = time.time() - sent
+        assert latency < WAKE_BUDGET_S, f"woke after {latency:.2f}s"
+        return code, body, acted
+
+    def admin_wakes(self):
+        """Every admin change that alters what readers see ends their wait promptly."""
+        self.fresh()
+        _, posted, _ = self.post("192.0.2.20", 20, "to delete")
+        target = posted["message"]["id"]
+        # a deletion arrives as a tombstone
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", "/messages/delete", {"ids": [target]})
+        )
+        assert acted[0] == 200 and acted[1] == {"deleted": 1}, acted
+        assert code == 200 and body["waited"] is True, body
+        (item,) = body["items"]
+        assert item["id"] == target and item["deleted"] is True and item["body"] == ""
+        assert "removed_body" not in item, item
+        # the administrator speaking
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", "/rooms/1/messages", {"body": "公告"})
+        )
+        assert acted[0] == 201, acted
+        assert [(m["kind"], m["nick"], m["body"]) for m in body["items"]] == [
+            ("admin", "站长", "公告")
+        ], body
+        # locking changes the room object although no row changed
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", "/rooms/1/lock")
+        )
+        assert acted[0] == 200, acted
+        assert body["items"] == [] and body["room"]["state"] == "locked", body
+        assert body["cursor"] > 0
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", "/rooms/1/unlock")
+        )
+        assert body["room"]["state"] == "open", body
+        # slow mode edits ride the same answer
+        code, body, acted = self.parked_until(
+            lambda: self.admin("PUT", "/rooms/1", {"name": "留言板 2"})
+        )
+        assert body["room"]["name"] == "留言板 2", body
+        # a full purge tells readers to reload
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", "/rooms/1/purge", {})
+        )
+        assert body["reset"] is True and body["items"] == [], body
+        # a banned-and-deleted source disappears from the room it was reading
+        _, first, _ = self.post("192.0.2.21", 21, "spam")
+        code, body, acted = self.parked_until(
+            lambda: self.admin(
+                "POST",
+                "/bans",
+                {
+                    "message_id": first["message"]["id"],
+                    "scope": "source",
+                    "room": "all",
+                    "delete_recent": True,
+                },
+            )
+        )
+        assert acted[0] == 201 and acted[1]["deleted"] == 1, acted
+        assert [m["deleted"] for m in body["items"]] == [True], body
+        assert self.post("192.0.2.21", 22, "again")[0] == 403
+        ban_id = acted[1]["id"]
+        assert self.admin("POST", "/bans/delete", {"ids": [ban_id]})[1] == {
+            "deleted": 1
+        }
+        # deleting the room ends the readers' wait with a plain 401
+        made = self.admin(
+            "POST", "/rooms", {"slug": "scratch-room", "name": "x", "slowmode_s": 0}
+        )
+        assert made[0] == 201, made
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", f"/rooms/{made[1]['id']}/delete"),
+            room="scratch-room",
+        )
+        assert code == 401, (code, body)
+        # settings written through the API take effect on the next request
+        assert self.admin("GET", "/settings")[1]["max_waiters"] == 300
+        self.admin(
+            "PUT", "/settings", {**self.admin("GET", "/settings")[1], "max_waiters": 0}
+        )
+        assert self.poll(self.cursor(), 3, "192.0.2.202")[1]["retry_ms"] == 5000
+        self.admin(
+            "PUT",
+            "/settings",
+            {**self.admin("GET", "/settings")[1], "max_waiters": 300},
+        )
+        stats = self.admin("GET", "/stats")[1]
+        assert stats["rooms"] == 1 and stats["waiters"] == 0, stats
 
     def delayed_post(self, delay):
         time.sleep(delay)

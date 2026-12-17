@@ -69,7 +69,7 @@ dawnop-site/
 │   ├── build.sh                # 临时镜像跑测试 → 直接 build app/jvm
 │   ├── scripts/test_project.py # 生成同模块白盒测试镜像，不扩大私有 API
 │   ├── scripts/check_core.py   # native check 与源码依赖闭包门禁，含真实负控
-│   ├── scripts/contract_*.py   # 478 golden + 7 具名 skip，本地假七牛
+│   ├── scripts/contract_*.py   # 598 golden + 7 具名 skip，本地假七牛
 │   └── deploy/                # 既有部署与回滚脚本，S1 不改
 │   # backend-dawn.jar 与 lib/ 保持原位置，CI artifact 与部署接口不变
 ├── backend/                    # FastAPI（已 disable，回滚目标 + 契约参照）。逐文件树见 backend/
@@ -239,13 +239,16 @@ dawnop-site/
   `POST/PUT/DELETE /api/pages`（需鉴权）、`POST /api/pages/reorder`（需鉴权，按 id 列表排序）。
 - 聊天室（匿名房间，`api/api_chat.dawn` + `svc/chat.dawn` + `repo/repo_chat.dawn` + `util/chat_token.dawn`，设计稿
   `agent-handoff/design-im-rooms-20261217.md`，分刀落地中）：公开端 `GET /api/chat/rooms`、`GET /api/chat/rooms/{slug}`、
-  `GET /api/chat/rooms/{slug}/messages`（`limit`/`before`/`after`/`wait`，当前 `wait` 只答短轮询）、`POST .../messages`
+  `GET /api/chat/rooms/{slug}/messages`（`limit`/`before`/`after`/`wait`；`after`+`wait` 是长轮询，JVM 最多挂 `max_wait_s` 秒，native 与名额满时立刻回 `waited:false, retry_ms`）、`POST .../messages`
   （头 `X-Chat-Key`=浏览器本地 43 字符成员密钥，服务端只存 HMAC；标记 tag 每房间不同；慢速模式、重复拦截、链接上限与
   来源/房间/全站分层额度同一个即时事务）。全部响应 `Cache-Control: no-store`；未知房间与密码房同答 401。
   额度、保留期、每房条数、证据留存、令牌天数等全部是 `chat_settings` 里的可配置项（`repo_chat.LIMITS`），默认值见该文件；
   只做服务端删除（软删留 `removed_body` 供站长看，公开 JSON 永不带出），没有举报、过滤词与举报表。
   表由 `--migrate` 与 JVM 启动建（`board` 种子房间），`--cleanup-chat` 分批清理。长轮询的进程内唤醒 `ChatHub` 见
-  `util/chat_hub.dawn`（JVM 实现在 app/jvm，native 不等待）。
+  `util/chat_hub.dawn`（JVM 实现在 app/jvm，native 不等待）；先挂号再查库、等待期间不占连接、写事务提交后才 `notify`。
+  管理端 `/api/chat/admin/*`（`api/api_chat_admin.dawn` + `svc/chat_admin.dawn`，需鉴权）：房间增改删（只公开房间）、锁/解锁、清空、
+  站长发言（`kind=admin`，不受慢速与额度限制）、软删消息、按来源/成员封禁（可限时、可连带删近 24 小时消息）、设置 GET/PUT、统计。
+  `scripts/check-chat.py` 测唤醒时延、丢唤醒竞态、等待名额与各档额度恰好放行 N 条；`chat-boundary-mutants` 钉住游标、公开 JSON、挂号顺序、慢速、封禁等 8 处。
 - 可视化组件：`GET /api/viz/{slug}`（公开）、`GET /api/viz`（需鉴权，全部）、
   `GET /api/viz/admin/{id}`（需鉴权，单行，编辑页取数）、`POST/PUT/DELETE /api/viz`（需鉴权）。
 - 搜索：`GET /api/search?q=&page=&size=`（公开，只搜 `published=1`，size≤50）→ `{total,page,size,query,items[]}`，
@@ -366,7 +369,7 @@ python3 scripts/check_config_defaults.py --mutants     # 负控：改真实输�
 
 # ---- 契约 golden（CI 每次 push 都跑，只需 Dawn 后端的 jar）----
 python3 backend-dawn/scripts/contract_run.py            # JVM：播种 fixture→起后端→跑四套
-backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各478、真实FTS与四负控
+backend-dawn/scripts/dual-arm/run.sh                    # JVM/native 各598、真实FTS与四负控
 python3 backend-dawn/scripts/contract_run.py --record   # 改了行为后重录，diff 进 review
 python3 backend-dawn/scripts/contract_run.py --only read
 backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进程防击穿、崩溃恢复与负控
@@ -380,7 +383,7 @@ backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进�
 # 同样的路径由 contract_qiniu.py 在假桶上钉住）。理由逐条写在 golden 的 skipped 里。
 # 不再需要 FastAPI 陪跑（脚本仍可 --base 指向它，golden 就是契约）。
 
-# ---- 变异体 harness（九个共 161 个变异体，CI 里分 15 个并行 job 跑）----
+# ---- 变异体 harness（十个共 169 个变异体，CI 里分 16 个并行 job 跑）----
 backend-dawn/scripts/fm-ancestor-contract/run.sh              # 全量，本地约 70 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --shard 0/6  # CI 跑的那一片，约 9 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --preflight-only  # 只验锚点，约 1 分钟
@@ -406,8 +409,8 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `backend`（Dawn 测试 + 打 jar 传 artifact + 四套 golden）、
   `native-entry`（native 单交换）、`download-transport`（nginx 下载协议，stock 与 1.31.3 两条腿）、
   `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer；三条腿并行）、
-  `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**15 个并行分片**，
-  跑九个变异体 harness 共 161 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
+  `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**16 个并行分片**，
+  跑十个变异体 harness 共 169 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
   `python-backend`（**钉 Python 3.10**，对齐生产 + ruff，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python-backend 的末步）、`frontend`（lint/format/build）。
   `client`（Go 客户端 `dawnnet`：gofmt/vet/test → tailcat 端到端 → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
@@ -416,9 +419,9 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的
   > `mutants.strategy.matrix`，harness 侧的 `--shard I/N` 在 `backend-dawn/scripts/mutant-shard.sh`。
-  > 15 个分片加上另外**十七个** job（changes / secrets / backend / native-entry / download-transport×2 /
+  > 16 个分片加上另外**十七个** job（changes / secrets / backend / native-entry / download-transport×2 /
   > native-acceptance×3 / native-package / download-metadata / python-backend / backup-mutants / frontend / client /
-  > remote-e2e / mutants-complete）是 32（按 ci.yml 实数，全量运行时），并发上限 20，多十二个。再加不会失败，但会排队，
+  > remote-e2e / mutants-complete）是 33（按 ci.yml 实数，全量运行时），并发上限 20，多十三个。再加不会失败，但会排队，
   > 也就不再省墙钟时间。上限的具体数字与这笔账记在 ci.yml 里，改分片数以那儿为准。
   > **这个数以前一直少算一个**（`mutants-complete` 没被数进去，两处都写「另外四个」），
   > 2026-08-15 按 GitHub API 逐次核实后改正：`30c7e79` 21、`52879b2` 22、`8c0046b` 23。

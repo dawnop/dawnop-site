@@ -1828,7 +1828,7 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": null,
-      "online": null
+      "online": "<arm>"
      }
     ]
    }
@@ -1851,7 +1851,7 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": null,
-    "online": null
+    "online": "<arm>"
    }
   },
   "chat.room.unknown": {
@@ -2326,7 +2326,7 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": "<ts>",
-      "online": null
+      "online": "<arm>"
      }
     ]
    }
@@ -2349,7 +2349,7 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": "<ts>",
-    "online": null
+    "online": "<arm>"
    }
   },
   "chat.messages.recent": {
@@ -2681,6 +2681,2002 @@
    },
    "body": {
     "detail": "Method Not Allowed"
+   }
+  },
+  "chat.admin.noauth.rooms": {
+   "method": "GET",
+   "path": "/api/chat/admin/rooms",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.create": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.update": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/1",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.lock": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/lock",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.purge": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/purge",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.delete_room": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/delete",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.say": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.messages": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.delete_messages": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.bans": {
+   "method": "GET",
+   "path": "/api/chat/admin/bans",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.ban": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.unban": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans/delete",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.settings": {
+   "method": "GET",
+   "path": "/api/chat/admin/settings",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.settings_put": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.noauth.stats": {
+   "method": "GET",
+   "path": "/api/chat/admin/stats",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.admin.board.update": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 1,
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "has_password": false,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 3,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.rooms.list": {
+   "method": "GET",
+   "path": "/api/chat/admin/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "has_password": false,
+      "listed": true,
+      "state": "open",
+      "slowmode_s": 0,
+      "retention_days": null,
+      "max_messages": null,
+      "allow_links": true,
+      "seq": 3,
+      "last_msg_at": "<ts>",
+      "sort_order": 0,
+      "created_at": "<ts>",
+      "updated_at": "<ts>",
+      "messages": 2,
+      "bytes": 42,
+      "today_messages": 2,
+      "online": "<arm>"
+     }
+    ]
+   }
+  },
+  "chat.admin.room.create": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "dawn-lang",
+    "name": "Dawn 语言",
+    "topic": "关于 dawn-lang 的闲聊",
+    "kind": "public",
+    "has_password": false,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": 7,
+    "max_messages": null,
+    "allow_links": true,
+    "seq": 0,
+    "last_msg_at": null,
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.room.create_duplicate": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "slug 已被使用"
+   }
+  },
+  "chat.admin.room.create_bad_slug": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "slug 需 3 至 40 位小写字母、数字或连字符，且不以连字符开头或结尾"
+   }
+  },
+  "chat.admin.room.create_short_slug": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "slug 需 3 至 40 位小写字母、数字或连字符，且不以连字符开头或结尾"
+   }
+  },
+  "chat.admin.room.create_empty_name": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间名需 1 至 40 字，不能含控制字符或不可见字符"
+   }
+  },
+  "chat.admin.room.create_zero_width_name": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间名需 1 至 40 字，不能含控制字符或不可见字符"
+   }
+  },
+  "chat.admin.room.create_long_topic": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "话题最多 200 字，不能含控制字符或不可见字符"
+   }
+  },
+  "chat.admin.room.create_bad_slowmode": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "慢速模式需在 0 至 3600 秒"
+   }
+  },
+  "chat.admin.room.create_bad_retention": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "保留天数需在 0 至 3650，0 表示不限"
+   }
+  },
+  "chat.admin.room.create_password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "暂不支持密码房"
+   }
+  },
+  "chat.admin.room.create_password_kind": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "暂只能创建公开房间"
+   }
+  },
+  "chat.admin.room.create_name_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "name 必须是字符串"
+   }
+  },
+  "chat.admin.room.create_no_slug": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "缺少 slug"
+   }
+  },
+  "chat.admin.room.create_not_json": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "expected a string key in object at offset 1"
+   }
+  },
+  "chat.rooms.list_with_new": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": "<arm>"
+     },
+     {
+      "slug": "dawn-lang",
+      "name": "Dawn 语言",
+      "topic": "关于 dawn-lang 的闲聊",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": null,
+      "online": "<arm>"
+     }
+    ]
+   }
+  },
+  "chat.admin.room.update": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/2",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "dawn-lang",
+    "name": "Dawn",
+    "topic": "关于 dawn-lang 的闲聊",
+    "kind": "public",
+    "has_password": false,
+    "listed": false,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": false,
+    "seq": 1,
+    "last_msg_at": null,
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.rooms.list_unlisted": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 0,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": "<arm>"
+     }
+    ]
+   }
+  },
+  "chat.room.new_unlisted": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "dawn-lang",
+    "name": "Dawn",
+    "topic": "关于 dawn-lang 的闲聊",
+    "kind": "public",
+    "state": "open",
+    "slowmode_s": 0,
+    "allow_links": false,
+    "max_chars": 1000,
+    "last_msg_at": null,
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.room.update_state": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "state 只能是 open 或 locked"
+   }
+  },
+  "chat.admin.room.update_empty_name": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间名需 1 至 40 字，不能含控制字符或不可见字符"
+   }
+  },
+  "chat.admin.room.update_type": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "slowmode_s 必须是整数"
+   }
+  },
+  "chat.admin.room.update_unknown": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/9999",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.admin.room.update_bad_id": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/x",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "id 必须是整数"
+   }
+  },
+  "chat.post.new_room_link_refused": {
+   "method": "POST",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不允许发送链接"
+   }
+  },
+  "chat.post.new_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 3,
+     "seq": 2,
+     "kind": "msg",
+     "nick": "小明",
+     "tag": "6g872p",
+     "body": "hello room",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 2
+   }
+  },
+  "chat.admin.say": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "message": {
+     "id": 4,
+     "seq": 3,
+     "kind": "admin",
+     "nick": "站长",
+     "tag": "",
+     "body": "欢迎",
+     "created_at": "<ts>",
+     "deleted": false,
+     "removed_body": null
+    },
+    "cursor": 3
+   }
+  },
+  "chat.admin.say_empty": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息不能为空"
+   }
+  },
+  "chat.admin.say_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "body 必须是字符串"
+   }
+  },
+  "chat.admin.say_unknown": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/9999/messages",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.messages.new_room": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 3,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "hello room",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 3,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.room.lock": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/lock",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "dawn-lang",
+    "name": "Dawn",
+    "topic": "关于 dawn-lang 的闲聊",
+    "kind": "public",
+    "has_password": false,
+    "listed": false,
+    "state": "locked",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": false,
+    "seq": 4,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.post.locked_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 423,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间已锁定，只能阅读"
+   }
+  },
+  "chat.admin.say_while_locked": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "message": {
+     "id": 5,
+     "seq": 5,
+     "kind": "admin",
+     "nick": "站长",
+     "tag": "",
+     "body": "公告：房间已锁定",
+     "created_at": "<ts>",
+     "deleted": false,
+     "removed_body": null
+    },
+    "cursor": 5
+   }
+  },
+  "chat.messages.after_lock": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages?after=2&wait=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 5,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "locked",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.room.unlock": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/unlock",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 2,
+    "slug": "dawn-lang",
+    "name": "Dawn",
+    "topic": "关于 dawn-lang 的闲聊",
+    "kind": "public",
+    "has_password": false,
+    "listed": false,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": false,
+    "seq": 6,
+    "last_msg_at": "<ts>",
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.admin.room.lock_unknown": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/9999/lock",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.admin.messages.all": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 5,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "",
+      "member_short": ""
+     },
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "",
+      "member_short": ""
+     },
+     {
+      "id": 3,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "hello room",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     },
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 1,
+      "room_slug": "board",
+      "deleted_at": null,
+      "source_short": "e9bc8f65",
+      "member_short": "a358060c"
+     },
+     {
+      "id": 1,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "你好 https://dawnop.com",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 1,
+      "room_slug": "board",
+      "deleted_at": null,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.room": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?room=dawn-lang",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 3,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 5,
+      "seq": 5,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "公告：房间已锁定",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "",
+      "member_short": ""
+     },
+     {
+      "id": 4,
+      "seq": 3,
+      "kind": "admin",
+      "nick": "站长",
+      "tag": "",
+      "body": "欢迎",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "",
+      "member_short": ""
+     },
+     {
+      "id": 3,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "hello room",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.text": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?q=hello",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 1,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 3,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "hello room",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.page": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?size=2&page=2",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 5,
+    "page": 2,
+    "size": 2,
+    "items": [
+     {
+      "id": 3,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "6g872p",
+      "body": "hello room",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 2,
+      "room_slug": "dawn-lang",
+      "deleted_at": null,
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     },
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false,
+      "removed_body": null,
+      "room_id": 1,
+      "room_slug": "board",
+      "deleted_at": null,
+      "source_short": "e9bc8f65",
+      "member_short": "a358060c"
+     }
+    ]
+   }
+  },
+  "chat.admin.messages.unknown_room": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?room=nope",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.admin.messages.bad_source": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?source=XYZ",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "来源与成员需是摘要前缀（十六进制）"
+   }
+  },
+  "chat.admin.messages.long_query": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "搜索最多 120 字"
+   }
+  },
+  "chat.admin.messages.size_over": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?size=101",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "size：Input should be less than or equal to 100"
+   }
+  },
+  "chat.admin.messages.deleted_bad": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?deleted=2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "deleted：Input should be less than or equal to 1"
+   }
+  },
+  "chat.admin.messages.delete": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 1
+   }
+  },
+  "chat.admin.messages.delete_again": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 0
+   }
+  },
+  "chat.admin.messages.delete_empty": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "每次删除 1 至 100 条"
+   }
+  },
+  "chat.admin.messages.delete_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "ids 必须是整数数组"
+   }
+  },
+  "chat.admin.messages.delete_many": {
+   "method": "POST",
+   "path": "/api/chat/admin/messages/delete",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "每次删除 1 至 100 条"
+   }
+  },
+  "chat.messages.after_delete": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=2&wait=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "seq": 4,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     }
+    ],
+    "cursor": 4,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.messages.recent_after_delete": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "seq": 4,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     },
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 4,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.messages.deleted_only": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?deleted=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 1,
+    "page": 1,
+    "size": 20,
+    "items": [
+     {
+      "id": 1,
+      "seq": 4,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin",
+      "removed_body": "你好 https://dawnop.com",
+      "room_id": 1,
+      "room_slug": "board",
+      "deleted_at": "<ts>",
+      "source_short": "0a4d18ca",
+      "member_short": "05a6e24b"
+     }
+    ]
+   }
+  },
+  "chat.admin.ban.member": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 1,
+    "deleted": 0
+   }
+  },
+  "chat.post.banned": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "你已被禁止在此发言"
+   }
+  },
+  "chat.post.banned_other_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 6,
+     "seq": 7,
+     "kind": "msg",
+     "nick": "小红",
+     "tag": "73pm9n",
+     "body": "different room",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 7
+   }
+  },
+  "chat.admin.bans.list": {
+   "method": "GET",
+   "path": "/api/chat/admin/bans",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "scope": "member",
+      "digest_short": "a358060c",
+      "room_id": 1,
+      "room_slug": "board",
+      "reason": "spam",
+      "created_at": "<ts>",
+      "expires_at": null,
+      "expired": false
+     }
+    ]
+   }
+  },
+  "chat.admin.bans.delete": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 1
+   }
+  },
+  "chat.admin.bans.delete_again": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 0
+   }
+  },
+  "chat.admin.bans.delete_empty": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans/delete",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "每次 1 至 100 条"
+   }
+  },
+  "chat.post.unbanned": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 7,
+     "seq": 5,
+     "kind": "msg",
+     "nick": "小红",
+     "tag": "zsdn6w",
+     "body": "back again",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 5
+   }
+  },
+  "chat.admin.ban.source_delete_recent": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 1,
+    "deleted": 3
+   }
+  },
+  "chat.post.banned_everywhere": {
+   "method": "POST",
+   "path": "/api/chat/rooms/dawn-lang/messages",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "你已被禁止在此发言"
+   }
+  },
+  "chat.messages.after_ban_delete": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "seq": 4,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     },
+     {
+      "id": 2,
+      "seq": 6,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     },
+     {
+      "id": 7,
+      "seq": 7,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "",
+      "created_at": "<ts>",
+      "deleted": true,
+      "deleted_by": "admin"
+     }
+    ],
+    "cursor": 7,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.ban.bad_scope": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "scope 只能是 source 或 member"
+   }
+  },
+  "chat.admin.ban.bad_room": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "room 只能是 this 或 all"
+   }
+  },
+  "chat.admin.ban.bad_hours": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "封禁时长需在 0 至 87600 小时，0 表示永久"
+   }
+  },
+  "chat.admin.ban.bad_hours_negative": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "封禁时长需在 0 至 87600 小时，0 表示永久"
+   }
+  },
+  "chat.admin.ban.bad_reason": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "理由最多 200 字，不能含控制字符"
+   }
+  },
+  "chat.admin.ban.bad_unknown_message": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息不存在"
+   }
+  },
+  "chat.admin.ban.bad_no_message": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "缺少 message_id"
+   }
+  },
+  "chat.admin.ban.bad_message_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "message_id 必须是整数"
+   }
+  },
+  "chat.admin.say_for_ban": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "message": {
+     "id": 8,
+     "seq": 9,
+     "kind": "admin",
+     "nick": "站长",
+     "tag": "",
+     "body": "staff",
+     "created_at": "<ts>",
+     "deleted": false,
+     "removed_body": null
+    },
+    "cursor": 9
+   }
+  },
+  "chat.admin.ban.staff_message": {
+   "method": "POST",
+   "path": "/api/chat/admin/bans",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "站长与系统消息不能封禁"
+   }
+  },
+  "chat.admin.room.purge_before": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/purge",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 2
+   }
+  },
+  "chat.admin.room.purge_type": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/purge",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "before_id 必须是整数"
+   }
+  },
+  "chat.admin.room.purge": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/purge",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "deleted": 3
+   }
+  },
+  "chat.messages.after_purge": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages?after=1&wait=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 10,
+    "more": false,
+    "more_before": false,
+    "reset": true,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "Dawn",
+     "topic": "关于 dawn-lang 的闲聊",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.room.purge_unknown": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/9999/purge",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.admin.room.delete_default": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/1/delete",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "默认房间不能删除，可以锁定或清空"
+   }
+  },
+  "chat.admin.room.delete": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/delete",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.admin.room.delete_again": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/2/delete",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.room.deleted": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.messages.deleted_room": {
+   "method": "GET",
+   "path": "/api/chat/rooms/dawn-lang/messages?after=0&wait=5",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.admin.settings.get": {
+   "method": "GET",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "max_chars": 1000,
+    "max_links": 3,
+    "source_minute": 20,
+    "source_day": 500,
+    "source_day_bytes": 1048576,
+    "room_minute": 120,
+    "global_minute": 300,
+    "global_day": 20000,
+    "global_day_bytes": 20971520,
+    "stored_bytes": 52428800,
+    "room_token_days": 7,
+    "evidence_days": 30,
+    "retention_days": 30,
+    "max_messages": 5000,
+    "slowmode_public": 3,
+    "slowmode_password": 0,
+    "max_waiters": 300,
+    "max_waiters_per_source": 6,
+    "max_wait_s": 25,
+    "self_delete_minutes": 10,
+    "guest_create": 0
+   }
+  },
+  "chat.admin.settings.put_same": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.admin.settings.put_partial": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "请提供全部设置字段"
+   }
+  },
+  "chat.admin.settings.put_max_chars": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.post.max_chars_setting": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息最多 10 字"
+   }
+  },
+  "chat.admin.settings.put_unknown": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "请提供全部设置字段"
+   }
+  },
+  "chat.admin.settings.put_range": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "max_chars 需在 1 至 2000"
+   }
+  },
+  "chat.admin.settings.put_range_high": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "source_minute 需在 1 至 120"
+   }
+  },
+  "chat.admin.settings.put_type": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "max_chars 必须是整数"
+   }
+  },
+  "chat.admin.settings.put_evidence_zero": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.admin.settings.waiters_off": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.messages.wait_switched_off": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=999&wait=5",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 999,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 5000,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 0
+    }
+   }
+  },
+  "chat.admin.settings.restore": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.admin.stats": {
+   "method": "GET",
+   "path": "/api/chat/admin/stats",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "rooms": 1,
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 3,
+    "waiters": "<arm>",
+    "bans_active": 1
    }
   }
  }
