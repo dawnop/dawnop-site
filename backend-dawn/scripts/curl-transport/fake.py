@@ -57,9 +57,15 @@ class Peer(BaseHTTPRequestHandler):
         self.do_POST()
 
     def early_refusal(self):
-        # A complete early response followed by a bounded graceful close.
-        # Closing with unread incoming bytes can reset TCP and erase the
-        # response at the client before it has observed the 401.
+        # A complete early response, then the unread request body is discarded
+        # until the client is done with it (EOF or reset), not up to a budget.
+        # Closing with unread incoming bytes makes the kernel send RST, and a
+        # JDK HttpClient that is still writing the body then races: when the
+        # failed write is noticed before the buffered 401 is read, the caller
+        # sees an IOException (the adapter's 502) instead of the response.
+        # Neither outcome is wrong by HTTP semantics, so the fixture removes
+        # the race instead of the test accepting both. The 60 s ceiling only
+        # stops a stuck client from hanging the suite.
         self.send_response(401)
         self.send_header("Content-Length", "13")
         self.send_header("Connection", "close")
@@ -67,19 +73,12 @@ class Peer(BaseHTTPRequestHandler):
         self.wfile.write(b"early refusal")
         self.wfile.flush()
         self.connection.shutdown(socket.SHUT_WR)
-        deadline = time.monotonic() + 2
-        left = 8 * 1024 * 1024
+        deadline = time.monotonic() + 60
         try:
-            while left and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
                 self.connection.settimeout(max(0.001, deadline - time.monotonic()))
-                chunk = self.rfile.read1(min(left, 65536))
-                if not chunk:
+                if not self.rfile.read1(1 << 20):
                     break
-                left -= len(chunk)
-            if left == 0:
-                # Keep the read side alive long enough to observe the response
-                # even if an uploading client fills the bounded drain budget.
-                threading.Event().wait(max(0, deadline - time.monotonic()))
         except OSError:
             pass
         self.close_connection = True
