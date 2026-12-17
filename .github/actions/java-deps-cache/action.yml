@@ -7,39 +7,22 @@ description: >-
 runs:
   using: composite
   steps:
-    # dawn.toml's [java-deps] is the single source of truth for the shipped
-    # driver's version; its sha256 is pinned in app/jvm/dawn.lock and checked
-    # by dawn on every build, cached or not.
+    # The whole coursier tree, so jars come with their parent POMs and the like.
+    # No restore-keys: a prefix hit could be an older entry that lacks the
+    # obsolete driver's closure. The script below proves completeness offline
+    # and repairs the cache if it is not. dawn.toml's [java-deps] is the source
+    # of truth for the shipped driver; its sha256 is pinned in app/jvm/dawn.lock
+    # and checked by dawn on every build, cached or not.
     - name: cache java-deps
-      id: main
       uses: actions/cache@v4
       with:
         path: ~/.cache/coursier
-        key: coursier-${{ hashFiles('backend-dawn/**/dawn.toml') }}
-        restore-keys: coursier-
+        key: coursier-v2-${{ hashFiles('backend-dawn/**/dawn.toml', 'scripts/ci-prefetch-java-deps.sh') }}
 
     # The negative controls (jdbc-init, backup-engine) build against a real
-    # obsolete sqlite-jdbc 3.36.0.3 that no dawn.toml names, so the key above
-    # cannot see it, and whichever job saved the key first decides whether the
-    # shared cache holds it. It gets its own entry; the directory is only saved
-    # by a job that actually downloaded it (an empty path is not saved).
-    - name: cache the obsolete sqlite-jdbc used by negative controls
-      id: old
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/coursier/v1/https/repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.36.0.3
-        key: coursier-old-sqlite-jdbc-3.36.0.3-v1
-
-    # Either entry missing means this run would fetch from Maven Central, whose
-    # 429s have redded CI. Fetch both up front, retrying with backoff, and let
-    # the post step save them. Needs the pinned dawn toolchain restored first.
-    - name: prefetch java-deps with retries
-      if: steps.main.outputs.cache-hit != 'true' || steps.old.outputs.cache-hit != 'true'
-      shell: bash
-      run: scripts/ci-prefetch-java-deps.sh
-
-    # Restored bytes are checked against a pin before anything uses them; a
-    # mismatch drops the file so it is fetched (and checksum-verified) afresh.
+    # obsolete sqlite-jdbc 3.36.0.3 that no dawn.toml names. Restored bytes are
+    # checked against a pin before anything uses them; a mismatch drops the
+    # directory so it is fetched (and checksum-verified) afresh.
     - name: verify the cached obsolete driver
       shell: bash
       run: |
@@ -49,3 +32,9 @@ runs:
           echo "::warning::cached sqlite-jdbc-3.36.0.3.jar does not match its pin; discarding"
           rm -rf "$(dirname "$jar")"
         fi
+
+    # Offline when the cache is complete; otherwise fetch with backoff and
+    # re-check offline. Needs the pinned dawn toolchain restored first.
+    - name: ensure java-deps resolve (offline when warm)
+      shell: bash
+      run: scripts/ci-prefetch-java-deps.sh

@@ -23,6 +23,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def within_minute(seconds):
+    """Sleep into the next UTC minute unless `seconds` still fit in this one.
+
+    The throttle windows are keyed by UTC minute, so a burst or a pin that
+    straddles a boundary sees a fresh window and a 429 turns into a 403.
+    """
+    left = 60 - time.time() % 60
+    if left < seconds:
+        time.sleep(left + 0.2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
@@ -675,6 +686,7 @@ def main():
             assert post("x", password=None, source=s)["has_password"] is False
             # Guessing is throttled per (paste, source), before bcrypt, and survives a restart.
             guess_src = "203.0.113.5"
+            within_minute(10)
             codes = [
                 fetch(
                     "/" + lk["id"] + "/unlock",
@@ -715,7 +727,10 @@ def main():
                 for _ in range(6)
             ]
             assert ghosts == [403] * 5 + [429], "unknown ids are throttled the same way"
-            # Pin the minute window so a UTC minute rollover cannot make this flaky.
+            # The minute window is exact-match: pinning it does not help if the
+            # request after the restart lands in the next minute, so leave room
+            # for the restart first, then pin.
+            within_minute(30)
             sql(
                 "update paste_budgets set minute=? where source like 'unlock-p:%' and minute_count>=5",
                 (int(time.time()) // 60,),
@@ -723,15 +738,13 @@ def main():
             proc.terminate()
             proc.wait(timeout=10)
             proc = start()
-            assert (
-                fetch(
-                    "/" + lk["id"] + "/unlock",
-                    "POST",
-                    {"password": "hunter22 密码"},
-                    source=guess_src,
-                )[0]
-                == 429
+            code, _rh, raw = fetch(
+                "/" + lk["id"] + "/unlock",
+                "POST",
+                {"password": "hunter22 密码"},
+                source=guess_src,
             )
+            assert code == 429, (code, raw)
             # The daily ceiling is a separate counter from the minute one.
             sql(
                 "update paste_budgets set minute=0,minute_count=0,count=20 where source like 'unlock-p:%'"
