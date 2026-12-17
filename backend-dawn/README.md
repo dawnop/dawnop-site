@@ -211,7 +211,7 @@ WAL 查询结果必须是 wal、配置扩展必须加载；错误关闭连接并
 ## 模块地图
 
 S10 保留独立的 core、JVM/native app 和 test 根。core 有 66 个模块，持有全部路由、业务、
-配置装配与迁移接口；两个入口通过路径依赖消费同一份 application.app_routes。
+配置装配与迁移接口；两个入口通过路径依赖消费同一份 application.app_routes_with_download。
 JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 有 6 个 Dawn 模块及 fd teardown C 接缝。
 测试仍在一次性 JVM 同模块镜像合并白盒片段；core 自身和 native 完整依赖图分别接受零 Java 扫描。
 

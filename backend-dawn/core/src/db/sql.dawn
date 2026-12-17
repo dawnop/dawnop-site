@@ -241,7 +241,6 @@ fn col_idx(r: Row, name: String) -> Int =
   }
 
 pub fn col_int(r: Row, name: String) -> Int = int_at(r.cells, col_idx(r, name))
-pub fn col_float(r: Row, name: String) -> Float = float_at(r.cells, col_idx(r, name))
 pub fn col_str(r: Row, name: String) -> String = str_at(r.cells, col_idx(r, name))
 pub fn col_bool(r: Row, name: String) -> Bool = bool_at(r.cells, col_idx(r, name))
 pub fn col_opt_str(r: Row, name: String) -> Option[String] = opt_str_at(r.cells, col_idx(r, name))
