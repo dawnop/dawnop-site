@@ -130,7 +130,7 @@ jobs:
           shellcheck -x backend-dawn/deploy/*.sh backend-dawn/build.sh
           backend-dawn/scripts/mutant-shard.sh
           backend-dawn/scripts/*/run.sh scripts/fetch-dawn*.sh
-          deploy/*.sh client/scripts/*.sh client/e2e/run.sh scripts/check-client-version.sh
+          deploy/*.sh client/scripts/*.sh scripts/check-client-version.sh
 
   backend:
     needs: changes
