@@ -61,7 +61,6 @@ const groups = [
   {
     label: '内容',
     items: [
-      { to: '/admin/pastes', label: '剪贴板', icon: Document },
       { to: '/admin/articles', label: '文章管理', icon: Document },
       { to: '/admin/tags', label: '标签管理', icon: PriceTag },
       { to: '/admin/pages', label: '页面管理', icon: Collection },
@@ -73,6 +72,7 @@ const groups = [
     items: [
       { to: '/admin/files', label: '文件管理', icon: FolderOpened },
       { to: '/admin/drops', label: '上传链接', icon: Link },
+      { to: '/admin/pastes', label: '剪贴板', icon: Document },
       { to: '/admin/net', label: '远程控制', icon: Connection },
       { to: '/admin/chat', label: '聊天室', icon: ChatDotRound },
     ],
@@ -88,13 +88,13 @@ const groups = [
 
 // 当前高亮项：首页精确匹配，其余匹配前缀（子路由如 /admin/articles/new 仍高亮文章管理）
 const navTos = [
-  '/admin/pastes',
   '/admin/articles',
   '/admin/tags',
   '/admin/pages',
   '/admin/viz',
   '/admin/files',
   '/admin/drops',
+  '/admin/pastes',
   '/admin/net',
   '/admin/chat',
   '/admin/monitor',

@@ -8,7 +8,6 @@ import { fmtBytes, fmtDateTime } from '../../utils/format'
 import { useIsMobile } from '../../composables/useIsMobile'
 import ChatAdminMessages from '../../components/chat/ChatAdminMessages.vue'
 import ChatAdminBans from '../../components/chat/ChatAdminBans.vue'
-import ChatAdminSettings from '../../components/chat/ChatAdminSettings.vue'
 
 // 聊天室后台：房间 / 消息 / 封禁三个标签页，站长发言框，额度设置卡片。
 const isMobile = useIsMobile()
@@ -279,8 +278,6 @@ async function say() {
         >
       </form>
     </el-card>
-
-    <ChatAdminSettings />
 
     <el-dialog
       v-model="dialog"
