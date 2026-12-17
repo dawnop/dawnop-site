@@ -228,6 +228,11 @@ jobs:
       - name: public Markdown and durable submission limits
         run: python3 backend-dawn/scripts/check-paste.py
 
+      # Long-poll wake latency, the lost-wakeup race, waiter caps and exactly-N
+      # admission per budget tier, against the real jar (about 20 s).
+      - name: chat long polling and admission budgets
+        run: python3 backend-dawn/scripts/check-chat.py
+
       # Nothing checked formatting here, so by v0.94.0 fourteen files had drifted
       # from what `dawn fmt` prints, unnoticed. The formatter is the pinned one
       # that fetch-dawn.sh resolves from .dawn-version, the same compiler that

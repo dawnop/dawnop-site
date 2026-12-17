@@ -278,5 +278,24 @@ def chat_cases(g, base):
     record("chat.messages.after_zero", "GET", msgs + "?after=0")
     record("chat.messages.after_one", "GET", msgs + "?after=1")
     record("chat.messages.after_current", "GET", msgs + "?after=2")
-    record("chat.messages.wait_short_poll", "GET", msgs + "?after=2&wait=5")
+    # A poll that already has news answers at once on both arms, whatever the hub does;
+    # one that would park is timing and lives in check-chat.py.
+    record(
+        "chat.messages.wait_with_news",
+        "GET",
+        msgs + "?after=0&wait=5",
+        {"X-Real-IP": IP_A},
+    )
+    record(
+        "chat.messages.wait_bad_source",
+        "GET",
+        msgs + "?after=2&wait=5",
+        {"X-Real-IP": "not-an-ip"},
+    )
+    record(
+        "chat.messages.wait_unknown_room",
+        "GET",
+        "/api/chat/rooms/no-such-room/messages?after=0&wait=5",
+        {"X-Real-IP": IP_A},
+    )
     record("chat.messages.method_not_allowed", "PUT", msgs, post_headers(), {})

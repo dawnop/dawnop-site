@@ -8,6 +8,7 @@ use site_core/maintenance
 use site_core/util/jsonx.{fastapi_errors}
 use db/native_sqlite.{with_database, backup_database}
 use util/application_http.{new_client}
+use site_core/util/chat_hub.{no_wait_hub}
 use web/exchange.{serve_exchange, ExchangeConfig}
 use web/types.{DEFAULT_MAX_BODY}
 use web/middleware.{with_logging_to_stderr, with_cors, with_body_limit}
@@ -50,7 +51,7 @@ pub fn main() -> Unit !io = {
     } else {
       required(maintenance.check_schema(db))
       serve_exchange(ExchangeConfig { max_body = DEFAULT_MAX_BODY, errors = fastapi_errors() },
-        app_routes_with_download(app, new_client(), download_origin), [with_logging_to_stderr,
+        app_routes_with_download(app, new_client(), download_origin, no_wait_hub()), [with_logging_to_stderr,
           next => with_cors(app.origin, next),
           next => with_body_limit(2000000, next)], application_transport())
       match finish_exchange() { Ok(_) -> ()
