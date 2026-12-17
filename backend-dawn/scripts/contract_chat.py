@@ -166,6 +166,27 @@ def chat_cases(g, base):
         {"nick": "Admin", "body": "x"},
     )
     record(
+        "chat.post.invisible_nick",
+        "POST",
+        msgs,
+        post_headers(),
+        {"nick": "站\u200b长", "body": "x"},
+    )
+    record(
+        "chat.post.bidi_nick",
+        "POST",
+        msgs,
+        post_headers(),
+        {"nick": "a\u202eb", "body": "x"},
+    )
+    record(
+        "chat.post.bidi_body",
+        "POST",
+        msgs,
+        post_headers(),
+        {"nick": "a", "body": "x\u202ey"},
+    )
+    record(
         "chat.post.empty_body",
         "POST",
         msgs,

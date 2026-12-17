@@ -2068,7 +2068,7 @@
     "cache-control": "no-store"
    },
    "body": {
-    "detail": "昵称需 1 至 24 字，不能含控制字符或换行"
+    "detail": "昵称需 1 至 24 字，不能含控制字符、换行或不可见字符"
    }
   },
   "chat.post.reserved_nick": {
@@ -2081,6 +2081,42 @@
    },
    "body": {
     "detail": "这个昵称被保留了，请换一个"
+   }
+  },
+  "chat.post.invisible_nick": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "昵称需 1 至 24 字，不能含控制字符、换行或不可见字符"
+   }
+  },
+  "chat.post.bidi_nick": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "昵称需 1 至 24 字，不能含控制字符、换行或不可见字符"
+   }
+  },
+  "chat.post.bidi_body": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息不能含控制字符"
    }
   },
   "chat.post.empty_body": {
