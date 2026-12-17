@@ -174,13 +174,20 @@ class Checks:
         t.start()
         return t, holder
 
-    def cursor(self, room="board"):
-        return self.call("GET", f"/rooms/{room}/messages?limit=1")[1]["cursor"]
+    def cursor(self, room="board", token=None):
+        return self.call(
+            "GET",
+            f"/rooms/{room}/messages?limit=1",
+            headers={"X-Room-Token": token} if token else None,
+        )[1]["cursor"]
 
-    def poll(self, after, wait, source="192.0.2.200", room="board"):
+    def poll(self, after, wait, source="192.0.2.200", room="board", token=None):
         t0 = time.time()
         code, body, _ = self.call(
-            "GET", f"/rooms/{room}/messages?after={after}&wait={wait}", source=source
+            "GET",
+            f"/rooms/{room}/messages?after={after}&wait={wait}",
+            source=source,
+            headers={"X-Room-Token": token} if token else None,
         )
         return code, body, time.time() - t0
 
@@ -194,8 +201,9 @@ class Checks:
         self.waiter_caps()
         self.admin_wakes()
         self.budget_tiers()
+        self.password_rooms()
         print(
-            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, and exactly-N admission per budget tier"
+            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, exactly-N admission per budget tier, and password rooms (join tiers, eviction wake-ups and the eviction race)"
         )
 
     def wake_latency(self):
@@ -241,10 +249,10 @@ class Checks:
             time.sleep(0.05)
         print(f"race: {RACE_TRIALS} trials, slowest {worst:.2f}s")
 
-    def parked_until(self, act, room="board", wait=20):
+    def parked_until(self, act, room="board", wait=20, token=None):
         """Park a reader, run `act()` after a beat, return (reader result, seconds after act)."""
-        after = self.cursor(room)
-        t, out = self.background(self.poll, after, wait, "192.0.2.201", room)
+        after = self.cursor(room, token)
+        t, out = self.background(self.poll, after, wait, "192.0.2.201", room, token)
         time.sleep(0.6)
         sent = time.time()
         acted = act()
@@ -481,6 +489,227 @@ class Checks:
             "select coalesce(sum(length(cast(body as blob))),0) from chat_messages"
         )[0][0]
         assert counted == after, (counted, after, rows)
+
+    # ---- password rooms ----
+
+    PASSWORD = "correct horse"
+
+    def fresh_join(self, **settings):
+        """`fresh`, with every join tier loosened so the one under test is the only limit."""
+        loose = dict(
+            join_room_source_minute=60,
+            join_room_source_day=2000,
+            join_source_minute=600,
+            join_source_day=20000,
+            join_room_fail_hour=1000,
+            join_fail_global_minute=6000,
+            join_hash_global_minute=2000,
+        )
+        loose.update(settings)
+        self.fresh(**loose)
+
+    def pw_room(self, slug, password=PASSWORD):
+        code, room, _ = self.admin(
+            "POST",
+            "/rooms",
+            {
+                "slug": slug,
+                "name": slug,
+                "kind": "password",
+                "password": password,
+                "slowmode_s": 0,
+            },
+        )
+        assert code == 201 and room["has_password"] is True, (code, room)
+        return room
+
+    def join(self, slug, password, source):
+        return self.call(
+            "POST", f"/rooms/{slug}/join", {"password": password}, source=source
+        )
+
+    def token_for(self, slug, password=PASSWORD, source="192.0.2.230"):
+        code, body, _ = self.join(slug, password, source)
+        assert code == 200, (code, body)
+        return body["room_token"]
+
+    def with_token(self, method, path, token, body=None, source="192.0.2.231", who=0):
+        return self.call(
+            method,
+            path,
+            body,
+            source=source,
+            key=member(who) if method == "POST" else None,
+            headers={"X-Room-Token": token} if token else None,
+        )
+
+    def password_rooms(self):
+        self.fresh_join()
+        self.eviction_wakes_parked_readers()
+        self.password_change_wakes_parked_readers()
+        self.new_password_wakes_unauthorised_readers()
+        self.eviction_race()
+        self.join_tier_one()
+        self.join_tier_five()
+        self.join_refusals_look_alike()
+        for room in self.admin("GET", "/rooms")[1]["items"]:
+            if room["slug"] != "board":
+                self.admin("POST", f"/rooms/{room['id']}/delete")
+
+    def eviction_wakes_parked_readers(self):
+        room = self.pw_room("evict-room")
+        token = self.token_for("evict-room")
+        code, body, acted = self.parked_until(
+            lambda: self.admin("POST", f"/rooms/{room['id']}/evict"),
+            room="evict-room",
+            token=token,
+        )
+        assert acted[0] == 200 and acted[1]["epoch"] == room["epoch"] + 1, acted
+        assert code == 401, (code, body)
+        # the old token is dead for reads and posts alike; the same password gets a new one
+        path = "/rooms/evict-room/messages"
+        assert self.with_token("GET", path, token)[0] == 401
+        assert (
+            self.with_token("POST", path, token, {"nick": "t", "body": "x"})[0] == 401
+        )
+        fresh = self.token_for("evict-room")
+        assert self.with_token("GET", path, fresh)[0] == 200
+
+    def password_change_wakes_parked_readers(self):
+        room = self.pw_room("change-room")
+        token = self.token_for("change-room")
+        code, body, acted = self.parked_until(
+            lambda: self.admin(
+                "POST", f"/rooms/{room['id']}/password", {"password": "second horse"}
+            ),
+            room="change-room",
+            token=token,
+        )
+        assert acted[0] == 200, acted
+        assert code == 401, (code, body)
+        assert self.with_token("GET", "/rooms/change-room", token)[0] == 401
+        assert self.join("change-room", self.PASSWORD, "192.0.2.232")[0] == 403
+        fresh = self.token_for("change-room", "second horse")
+        assert self.with_token("GET", "/rooms/change-room", fresh)[0] == 200
+
+    def new_password_wakes_unauthorised_readers(self):
+        made = self.admin(
+            "POST", "/rooms", {"slug": "later-locked", "name": "x", "slowmode_s": 0}
+        )
+        assert made[0] == 201, made
+        room_id = made[1]["id"]
+        code, body, acted = self.parked_until(
+            lambda: self.admin(
+                "POST", f"/rooms/{room_id}/password", {"password": self.PASSWORD}
+            ),
+            room="later-locked",
+        )
+        assert acted[0] == 200, acted
+        assert code == 401, (code, body)
+
+    def eviction_race(self):
+        """Posts that start after an eviction has answered are refused, all of them."""
+        room = self.pw_room("race-room")
+        token = self.token_for("race-room")
+        stop = threading.Event()
+        log = []
+
+        def hammer(i):
+            while not stop.is_set():
+                started = time.time()
+                code, _body, _ = self.with_token(
+                    "POST",
+                    "/rooms/race-room/messages",
+                    token,
+                    {"nick": "t", "body": self.unique("race")},
+                    source=f"192.0.2.{240 + i % 10}",
+                    who=700 + i,
+                )
+                log.append((started, code))
+
+        threads = [threading.Thread(target=hammer, args=(i,)) for i in range(20)]
+        for t in threads:
+            t.start()
+        time.sleep(0.5)
+        code, body, _ = self.admin("POST", f"/rooms/{room['id']}/evict")
+        done = time.time()
+        assert code == 200, (code, body)
+        time.sleep(0.6)
+        stop.set()
+        for t in threads:
+            t.join(30)
+        before = [c for s, c in log if s < done]
+        after = [c for s, c in log if s > done]
+        assert 201 in before, (
+            "no post landed before the eviction; the race proved nothing"
+        )
+        assert after, "no post started after the eviction"
+        assert set(after) == {401}, sorted(set(after))
+        print(
+            f"eviction race: {len(before)} posts before, {len(after)} after, all refused"
+        )
+
+    def join_tier_one(self):
+        self.pw_room("tier-room")
+        within(60, 6)
+        self.fresh_join(join_room_source_minute=5)
+        counts, _ = self.race(
+            RACE_TRIALS, lambda i: self.join("tier-room", "wrong guess", "192.0.2.160")
+        )
+        assert counts == {403: 5, 429: RACE_TRIALS - 5}, (
+            "join per room and source",
+            counts,
+        )
+        # a refusal carries a Retry-After, and another source is unaffected
+        code, _body, headers = self.join("tier-room", "wrong guess", "192.0.2.160")
+        assert code == 429 and 1 <= int(headers["Retry-After"]) <= 60, (code, headers)
+        assert self.join("tier-room", self.PASSWORD, "192.0.2.161")[0] == 200
+
+    def join_tier_five(self):
+        within(60, 6)
+        self.fresh_join(join_hash_global_minute=3)
+        n = 12
+        took = {}
+
+        def guess(i):
+            t0 = time.time()
+            r = self.join("tier-room", "wrong guess", f"192.0.2.{170 + i}")
+            took[i] = (r[0], time.time() - t0)
+            return r
+
+        counts, _ = self.race(n, guess)
+        assert counts == {403: 3, 503: n - 3}, ("join hash ceiling", counts)
+
+        def median(code):
+            xs = sorted(t for c, t in took.values() if c == code)
+            return xs[len(xs) // 2]
+
+        # corroboration only: a refusal before any bcrypt is much quicker than a run
+        assert median(503) + 0.03 < median(403), (median(503), median(403))
+
+    def join_refusals_look_alike(self):
+        self.fresh_join()
+        replies = {"unknown": [], "wrong": []}
+        took = {"unknown": [], "wrong": []}
+        for i in range(7):
+            for kind, slug in (("unknown", "no-such-room"), ("wrong", "tier-room")):
+                t0 = time.time()
+                code, body, headers = self.join(
+                    slug, "wrong guess", f"192.0.2.{190 + i}"
+                )
+                took[kind].append(time.time() - t0)
+                replies[kind].append(
+                    (code, json.dumps(body, sort_keys=True), headers["Cache-Control"])
+                )
+        assert len(set(replies["unknown"] + replies["wrong"])) == 1, replies
+        assert replies["wrong"][0][0] == 403
+
+        def median(xs):
+            return sorted(xs)[len(xs) // 2]
+
+        gap = abs(median(took["unknown"]) - median(took["wrong"]))
+        assert gap < 0.03, f"unknown and wrong answers differ by {gap * 1000:.0f} ms"
+        print(f"join 403 timing gap: {gap * 1000:.1f} ms")
 
 
 if __name__ == "__main__":

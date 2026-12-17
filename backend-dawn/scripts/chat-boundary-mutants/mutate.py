@@ -75,6 +75,87 @@ MUTANTS = {
         '  let _b = exec("delete from chat_bans where room_id=?", [PInt(id)])?\n',
         "  let _b = 0\n",
     ),
+    # ---- room tokens (P2): what a token is bound to, and when it dies ----
+    "room-mac-drops-epoch": (
+        "src/util/chat_token.dawn",
+        '"${room_id}:${created_at}:${fingerprint}:${epoch}:${exp}"',
+        '"${room_id}:${created_at}:${fingerprint}:0:${exp}"',
+    ),
+    "room-mac-drops-pwfp": (
+        "src/util/chat_token.dawn",
+        'let fingerprint = str.slice(sha256_hex(unwrap_or(pw_hash, "")), 0, 16)',
+        'let fingerprint = str.slice(sha256_hex(""), 0, 16)',
+    ),
+    "room-mac-drops-room-id": (
+        "src/util/chat_token.dawn",
+        '"${room_id}:${created_at}:${fingerprint}',
+        '"0:${created_at}:${fingerprint}',
+    ),
+    "room-token-expiry-inclusive": (
+        "src/util/chat_token.dawn",
+        "exp > now &&",
+        "exp >= now &&",
+    ),
+    "poll-skips-token-recheck": (
+        "src/api/api_chat.dawn",
+        "Some((r, p)) -> if chat.admitted_to(secret, r, token, clock()) { Ok(Some((r, p))) } else { Err(refusal(chat.gated())) }",
+        "Some((r, p)) -> Ok(Some((r, p)))",
+    ),
+    # The token is judged against a row read before the write transaction opened,
+    # which is what an eviction landing in the gap defeats. Only post_gapped's hook
+    # can put a writer in that gap, and it is what the assertion uses.
+    "post-checks-token-outside-tx": [
+        (
+            "src/svc/chat.dawn",
+            "  gap()?\n",
+            "  let stale = match repo_chat.room_by_slug(slug)? {\n"
+            "    Some(r) -> r\n"
+            "    None -> return Ok(Err(gated()))\n"
+            "  }\n"
+            "  gap()?\n",
+        ),
+        (
+            "src/svc/chat.dawn",
+            "if not admitted_to(secret, room, room_token, now) {",
+            "if not admitted_to(secret, stale, room_token, now) {",
+        ),
+    ],
+    "listing-leaks-password-room": (
+        "src/api/api_chat.dawn",
+        'if r.kind == "public" { repo_chat.room_json(r, max_chars, None) } else { repo_chat.room_stub_json(r) }',
+        "repo_chat.room_json(r, max_chars, None)",
+    ),
+    # ---- joining (P2): the five tiers and their refunds ----
+    "join-room-minute-off-by-one": (
+        "src/svc/chat.dawn",
+        "m == minute && mc >= per_minute",
+        "m == minute && mc > per_minute",
+    ),
+    "join-hash-ceiling-off-by-one": (
+        "src/svc/chat.dawn",
+        "minute == m && limit <= mc",
+        "minute == m && limit < mc",
+    ),
+    "join-refunds-hash-ceiling": (
+        "src/svc/chat.dawn",
+        '    refund(now / 86400, "join-g", now / 60)?\n',
+        '    refund(now / 86400, "join-g", now / 60)?\n    refund(now / 86400, "join-c", now / 60)?\n',
+    ),
+    "join-keeps-room-failure-charge": (
+        "src/svc/chat.dawn",
+        "    refund(now / 86400, kf, now / 60)\n",
+        "    Ok(())\n",
+    ),
+    "join-skips-dummy-hash": (
+        "src/svc/chat.dawn",
+        "if not adm.fused { let _burn",
+        "if not adm.fused && false { let _burn",
+    ),
+    "join-hash-before-admission": (
+        "src/svc/chat.dawn",
+        "  match join_admitted(secret, source, slug, now)? {\n",
+        "  let _early = check(password, chat_token.DUMMY_HASH)\n  match join_admitted(secret, source, slug, now)? {\n",
+    ),
 }
 
 
@@ -101,8 +182,10 @@ def main() -> int:
         parser.error("need a mutant name and a project directory")
 
     project = require_workdir(args.project)
-    rel, old, new = MUTANTS[args.mutant]
-    replace_once(source_path(project, rel), old, new)
+    edits = MUTANTS[args.mutant]
+    # One edit is a (file, old, new) triple; a mutant that needs two places is a list of them.
+    for rel, old, new in [edits] if isinstance(edits, tuple) else edits:
+        replace_once(source_path(project, rel), old, new)
     return 0
 
 

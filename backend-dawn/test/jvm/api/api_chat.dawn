@@ -379,3 +379,14 @@ test "opening a room and every re-read of it agree on who holds a valid token" {
     _ -> { assert false }
   }
 }
+
+test "a password room is listed as a stub and never as the full room, whatever else is set" {
+  let c = mem()
+  let r = pw_room(c)
+  let listed = Room { ..r, listed = true, topic = "private talk" }
+  assert list_item(listed, 1000) == repo_chat.room_stub_json(listed)
+  match must(with_jdbc(c, () => repo_chat.room_by_id(1))) {
+    Some(board) -> { assert list_item(board, 1000) == repo_chat.room_json(board, 1000, None) }
+    None -> { assert false }
+  }
+}
