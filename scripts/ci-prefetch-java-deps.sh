@@ -44,7 +44,7 @@ prefetch() {
     echo "cached $coord resolves offline"
     return 0
   fi
-  for attempt in 1 2 3 4 5 6; do
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
     if resolve "$name" "$coord" online; then
       # The cache must now hold the whole closure, not just the jar.
       if ! resolve "$name" "$coord" offline; then
@@ -57,10 +57,11 @@ prefetch() {
     fi
     tail -3 "$work/$name-online/log" >&2
     echo "prefetch of $coord failed (attempt $attempt); retrying in ${delay}s" >&2
-    sleep "$delay"
-    delay=$((delay * 2))
+    # Jitter, because a cold key makes every parallel job ask at once.
+    sleep $((delay + RANDOM % 15))
+    [ "$delay" -ge 60 ] || delay=$((delay * 2))
   done
-  echo "prefetch of $coord failed after 6 attempts" >&2
+  echo "prefetch of $coord failed after 10 attempts" >&2
   return 1
 }
 
