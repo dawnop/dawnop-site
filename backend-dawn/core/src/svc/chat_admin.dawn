@@ -198,13 +198,20 @@ pub fn admin_post(room_id: Int, body: String, now: Int) -> Result[Result[Posted,
     Ok(Ok(Posted { message = m, replay = false }))
   })
 
-## Turn messages into tombstones. Returns how many were deleted and the rooms touched.
-pub fn delete_messages(ids: List[Int], now: Int) -> Result[(Int, List[Int]), String] !Db !io =
+## Delete messages: they leave public history and live readers drop them. Returns
+## how many changed and the rooms touched; a recalled message can still be deleted.
+pub fn delete_messages(ids: List[Int], now: Int) -> Result[(Int, List[Int]), String] !Db !io = remove_all(ids, true, now)
+
+## Recall messages: they stay in place as "recalled" tombstones.
+pub fn recall_messages(ids: List[Int], now: Int) -> Result[(Int, List[Int]), String] !Db !io = remove_all(ids, false, now)
+
+fn remove_all(ids: List[Int], hidden: Bool, now: Int) -> Result[(Int, List[Int]), String] !Db !io =
   with_immediate_tx(() => {
     var rooms: List[Int] = []
     var n = 0
     for id in distinct(ids) {
-      match repo_chat.soft_delete(id, "admin", now)? {
+      let done = if hidden { repo_chat.hide(id, "admin", now)? } else { repo_chat.soft_delete(id, "admin", now)? }
+      match done {
         Some(m) -> {
           n = n + 1
           rooms = rooms ++ [m.room_id]
@@ -221,7 +228,7 @@ pub fn delete_messages(ids: List[Int], now: Int) -> Result[(Int, List[Int]), Str
 pub type Banned = { id: Int, deleted: Int, rooms: List[Int] }
 
 ## Ban the source or the member behind a message, in its room or everywhere;
-## `hours` 0 is permanent. `delete_recent` also tombstones what they posted in the
+## `hours` 0 is permanent. `delete_recent` also deletes (not merely recalls) what they posted in the
 ## last 24 hours within that scope. The digests come from the message, so the
 ## admin never types or sees an address.
 pub fn ban_from_message(message_id: Int, scope: String, everywhere: Bool, hours: Int, reason: String, delete_recent: Bool, now: Int) -> Result[Result[Banned, Refusal], String] !Db !io = {
@@ -243,7 +250,7 @@ pub fn ban_from_message(message_id: Int, scope: String, everywhere: Bool, hours:
     var n = 0
     if delete_recent {
       for mid in repo_chat.recent_ids_of(scope, digest, room, now - RECENT_S)? {
-        match repo_chat.soft_delete(mid, "admin", now)? {
+        match repo_chat.hide(mid, "admin", now)? {
           Some(d) -> {
             n = n + 1
             rooms = rooms ++ [d.room_id]

@@ -176,7 +176,7 @@ test "deleting keeps the original for the admin only; for as long as evidence_da
   let id = say(c, SRC_A, 1, "secret words", T0)
   let id2 = say(c, SRC_A, 2, "other", T0 + 1)
   let seq0 = n(c, "select seq from chat_rooms where id=1")
-  let (count, rooms) = must(with_jdbc(c, () => delete_messages([id, id, 99999], T0 + 5)))
+  let (count, rooms) = must(with_jdbc(c, () => recall_messages([id, id, 99999], T0 + 5)))
   assert count == 1
   assert rooms == [1]
   assert n(c, "select seq from chat_rooms where id=1") == seq0 + 1
@@ -196,11 +196,11 @@ test "deleting keeps the original for the admin only; for as long as evidence_da
     _ -> { assert false }
   }
   # deleting twice does nothing more
-  let (again, _r) = must(with_jdbc(c, () => delete_messages([id], T0 + 6)))
+  let (again, _r) = must(with_jdbc(c, () => recall_messages([id], T0 + 6)))
   assert again == 0
   # with evidence_days 0 nothing is kept
   must(with_jdbc(c, () => repo_chat.save_setting("evidence_days", 0)))
-  let _d = must(with_jdbc(c, () => delete_messages([id2], T0 + 7)))
+  let _d = must(with_jdbc(c, () => recall_messages([id2], T0 + 7)))
   assert n(c, "select count(*) from chat_messages where removed_body is not null") == 1
 }
 
@@ -242,6 +242,8 @@ test "delete_recent removes the offender's last day of messages in scope and no 
     Err(_) -> { assert false }
   }
   assert n(c, "select count(*) from chat_messages where deleted_at is not null") == 2
+  # a ban's delete_recent is a delete: the rows are hidden from the public
+  assert n(c, "select count(*) from chat_messages where hidden_at is not null") == 2
   assert n(c, "select count(*) from chat_messages where body='old'") == 1
   assert n(c, "select count(*) from chat_messages where body='other person'") == 1
 }
@@ -262,7 +264,7 @@ test "the admin message list filters by room, text, digest prefix and deletion, 
   let _b = say(c, SRC_B, 2, "beta 50% off", T0 + 1)
   let _p = must(with_jdbc(c, () => admin_post(r2.id, "from admin", T0 + 2)))
   let _d = must(with_jdbc(c, () => delete_messages([a], T0 + 3)))
-  let page = (room: Int, q: String, src: String, mem: String, del: Int) => must(with_jdbc(c, () => repo_chat.admin_page(room, q, src, mem, del, 1, 20)))
+  let page = (room: Int, q: String, src: String, mem: String, del: Int) => must(with_jdbc(c, () => repo_chat.admin_page(room, q, src, mem, del, -1, 1, 20)))
   let (all, rows) = page(0, "", "", "", -1)
   assert all == 3
   let ids = map(rows, r => {
@@ -284,6 +286,14 @@ test "the admin message list filters by room, text, digest prefix and deletion, 
   assert live == 2
   let (gone, _w) = page(0, "", "", "", 1)
   assert gone == 1
+  # the deleted one is still listed for the admin, flagged hidden, with its original
+  let (hidden, shown) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", -1, 1, 1, 20)))
+  assert hidden == 1
+  let (hm0, _s0) = shown[0]
+  assert hm0.id == a
+  assert hm0.removed_body == Some("alpha text")
+  let (recalled_only, _r0) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", 1, 0, 1, 20)))
+  assert recalled_only == 0
   let digest = chat_token.source_digest(SECRET, SRC_B)
   let (by_source, _v) = page(0, "", str.slice(digest, 0, 6), "", -1)
   assert by_source == 1
@@ -478,4 +488,26 @@ test "a duplicate slug of a password room is refused and leaves one row" {
   let _r = made_pw(c, "secret-room", "hunter22")
   assert refused(must(with_jdbc(c, () => create_room("secret-room", "x", "", pw("hunter22", 1), None, None, None, None, None, None, T0)))) == 409
   assert n(c, "select count(*) from chat_rooms where slug='secret-room'") == 1
+
+test "recall keeps the message in public history; delete after recall hides it; each is counted once" {
+  let c = db()
+  let id = say(c, SRC_A, 1, "recall me", T0)
+  let seq0 = n(c, "select seq from chat_rooms where id=1")
+  let (r1, rooms) = must(with_jdbc(c, () => recall_messages([id, id, 99999], T0 + 1)))
+  assert r1 == 1
+  assert rooms == [1]
+  assert n(c, "select seq from chat_rooms where id=1") == seq0 + 1
+  assert n(c, "select count(*) from chat_messages where hidden_at is not null") == 0
+  assert len(must(with_jdbc(c, () => repo_chat.recent(1, 10)))) == 1
+  let (r2, _x) = must(with_jdbc(c, () => recall_messages([id], T0 + 2)))
+  assert r2 == 0
+  let (d1, rooms2) = must(with_jdbc(c, () => delete_messages([id], T0 + 3)))
+  assert d1 == 1
+  assert rooms2 == [1]
+  assert n(c, "select seq from chat_rooms where id=1") == seq0 + 2
+  assert len(must(with_jdbc(c, () => repo_chat.recent(1, 10)))) == 0
+  let (d2, _y) = must(with_jdbc(c, () => delete_messages([id], T0 + 4)))
+  assert d2 == 0
+  let (rc, _z) = must(with_jdbc(c, () => recall_messages([id], T0 + 5)))
+  assert rc == 0
 }
