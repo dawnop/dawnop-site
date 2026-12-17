@@ -23,26 +23,26 @@ pub const COST: Int = 10
 pub const MIN_LEN: Int = 6
 pub const MAX_LEN: Int = 128
 
-fn password_key(plain: String) -> String !io = sha256_hex("paste-password-v1:" ++ plain)
+fn password_key(plain: String) -> String = sha256_hex("paste-password-v1:" ++ plain)
 
 ## The stored hash of `plain` under a 16-byte random `salt`.
-pub fn hash_password(plain: String, salt: Bytes) -> String !io = bcrypt.hash_with_salt(password_key(plain), salt, COST)
+pub fn hash_password(plain: String, salt: Bytes) -> String = bcrypt.hash_with_salt(password_key(plain), salt, COST)
 
 ## Does `plain` match the stored `hashed`? False for anything that is not a well-formed hash.
-pub fn check_password(plain: String, hashed: String) -> Bool !io = bcrypt.checkpw(password_key(plain), hashed)
+pub fn check_password(plain: String, hashed: String) -> Bool = bcrypt.checkpw(password_key(plain), hashed)
 
-fn mac(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String !io = {
+fn mac(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String = {
   let key = hmac_sha256_hex(secret, "paste-unlock-key-v1")
   let fingerprint = str.slice(sha256_hex(pw_hash), 0, 16)
   hmac_sha256_hex(key, "${id}:${created_at}:${fingerprint}:${exp}")
 }
 
 ## A token for `id` valid until `exp` (unix seconds).
-pub fn mint(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String !io =
+pub fn mint(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String =
   "${exp}." ++ mac(secret, id, created_at, pw_hash, exp)
 
 ## Is `token` an unexpired token minted for exactly this paste and password hash?
-pub fn valid(secret: String, id: String, created_at: Int, pw_hash: String, token: String, now: Int) -> Bool !io =
+pub fn valid(secret: String, id: String, created_at: Int, pw_hash: String, token: String, now: Int) -> Bool =
   if token == "" || len(token) > 100 { false }
   else {
     match str.split(token, ".") {

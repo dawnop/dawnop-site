@@ -14,7 +14,7 @@ use util/hmac
 use std/io.{Random, random_bytes}
 
 ## SHA-256 of a UTF-8 string, lowercase hex.
-pub fn sha256_hex(s: String) -> String !io = sha256.hex(bytes.utf8(s))
+pub fn sha256_hex(s: String) -> String = sha256.hex(bytes.utf8(s))
 
 ## HMAC-SHA256, lowercase hex (Tencent Cloud style digests).
 pub fn hmac_sha256_hex(key: String, msg: String) -> String =
@@ -29,17 +29,17 @@ pub fn hmac_sha1_b64url(key: String, msg: String) -> String =
   pad4(bytes.to_base64(hmac.mac_sha1(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.UrlRaw))
 
 ## URL-safe base64 of a UTF-8 string, with padding (qiniu policy blobs).
-pub fn b64url_encode(s: String) -> String !io =
+pub fn b64url_encode(s: String) -> String =
   pad4(bytes.to_base64(bytes.utf8(s), enc = bytes.UrlRaw))
 
 ## URL-safe base64 without padding (JWT segments).
-pub fn b64url_encode_nopad(s: String) -> String !io =
+pub fn b64url_encode_nopad(s: String) -> String =
   bytes.to_base64(bytes.utf8(s), enc = bytes.UrlRaw)
 
 ## Decode URL-safe base64 (padding optional) back to a UTF-8 string. Both bad
 ## base64 and payload bytes that are not UTF-8 refuse: the callers are JWT
 ## segments, which must arrive intact or not at all, never patched with U+FFFD.
-pub fn b64url_decode(s: String) -> Result[String, String] !io =
+pub fn b64url_decode(s: String) -> Result[String, String] =
   # Normalize optional padding before decoding.
   match b64.decode(pad4(s), true) {
     Err(e) -> Err(e)

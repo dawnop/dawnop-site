@@ -13,7 +13,7 @@ use util/jsonread.{parse_text}
 const HEADER_JSON: String = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
 
 ## Sign a token for `sub` valid for `exp_minutes`.
-pub fn sign(secret: String, sub: String, exp_minutes: Int) -> String !io.Clock !io = {
+pub fn sign(secret: String, sub: String, exp_minutes: Int) -> String !io.Clock = {
   let head = b64url_encode_nopad(HEADER_JSON)
   let exp = now_s() + exp_minutes * 60
   let payload = b64url_encode_nopad("{\"sub\":\"${sub}\",\"exp\":${exp}}")
@@ -23,7 +23,7 @@ pub fn sign(secret: String, sub: String, exp_minutes: Int) -> String !io.Clock !
 }
 
 ## Verify a token's signature and expiry; Ok carries the subject.
-pub fn verify(secret: String, token: String) -> Result[String, String] !io.Clock !io = {
+pub fn verify(secret: String, token: String) -> Result[String, String] !io.Clock = {
   let parts = str.split(token, ".")
   if len(parts) != 3 {
     Err("malformed token")
@@ -39,7 +39,7 @@ pub fn verify(secret: String, token: String) -> Result[String, String] !io.Clock
   }
 }
 
-fn claims_of(payload_json: String) -> Result[String, String] !io.Clock !io = {
+fn claims_of(payload_json: String) -> Result[String, String] !io.Clock = {
   let j = parse_text(payload_json)?
   match j {
     JObj(m) -> {
