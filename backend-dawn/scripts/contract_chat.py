@@ -182,6 +182,13 @@ def chat_cases(g, base, token):
         {"nick": "站\u200b长", "body": "x"},
     )
     record(
+        "chat.post.format_char_reserved_nick",
+        "POST",
+        msgs,
+        post_headers(),
+        {"nick": "站\u200e长", "body": "x"},
+    )
+    record(
         "chat.post.bidi_nick",
         "POST",
         msgs,
