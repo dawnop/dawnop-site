@@ -1,0 +1,33 @@
+# In-process wake-up signal for chat long polls. Core only names the capability;
+# the JVM arm (app/jvm util/chat_hub_jvm) implements it with Java futures, and
+# every arm without shared memory (native, tests) gets `no_wait_hub`, which
+# makes a long poll degrade into an immediate short poll.
+
+## A wake-up ticket for one room. `wait(ms)` blocks at most `ms` milliseconds:
+## True when the room was signalled (before or during the wait), False on
+## timeout or when waiting is unavailable or was interrupted.
+pub type Ticket = { wait: fn(Int) -> Bool !io }
+
+## `ticket` must be taken BEFORE the handler reads the database, `notify` called
+## AFTER the writing transaction committed; then a message committed between the
+## read and the wait has already completed the ticket and `wait` returns at once.
+## `enter`/`leave` bracket a wait against the global and per-source limits
+## (`enter(source, max_total, max_per_source)`); `enter` False means: do not wait.
+## `waiting` is the number of requests currently blocked on a room, -1 when the
+## implementation cannot tell.
+pub type ChatHub = {
+  ticket: fn(Int) -> Ticket !io,
+  notify: fn(Int) -> Unit !io,
+  enter: fn(String, Int, Int) -> Bool !io,
+  leave: fn(String) -> Unit !io,
+  waiting: fn(Int) -> Int !io,
+}
+
+## The arm that never waits. Never admits a waiter, so a handler answers at once.
+pub fn no_wait_hub() -> ChatHub = ChatHub {
+  ticket = _room => Ticket { wait = _ms => false },
+  notify = _room => (),
+  enter = (_source, _total, _each) => false,
+  leave = _source => (),
+  waiting = _room => -1,
+}

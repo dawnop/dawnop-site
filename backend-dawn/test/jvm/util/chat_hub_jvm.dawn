@@ -1,0 +1,152 @@
+use site_core/util/clock.{system_ms}
+use java "java.lang.Thread"
+
+# Run `body` on a second thread. It is a plain platform thread: what is under
+# test is the future, not the scheduler.
+fn on_thread(body: fn() -> Unit !io) -> Thread !io = {
+  let t = Thread.new(() => body())
+  t.start()
+  t
+}
+
+fn pause(ms: Int) -> Unit !io = Thread.sleep(ms)
+
+test "a waiter wakes when the room is signalled" {
+  let hub = new_hub()
+  let out = AtomicInteger.new(0)
+  let took = AtomicInteger.new(-1)
+  let t = on_thread(() => {
+    let tk = (hub.ticket)(1)
+    let start = system_ms()
+    let got = (tk.wait)(10000)
+    took.set(system_ms() - start)
+    out.set(if got { 1 } else { 2 })
+  })
+  pause(200)
+  assert (hub.waiting)(1) == 1
+  (hub.notify)(1)
+  t.join()
+  assert out.get() == 1
+  assert took.get() < 5000
+  assert (hub.waiting)(1) == 0
+}
+
+test "a signal that lands between ticket and wait is not lost" {
+  let hub = new_hub()
+  let tk = (hub.ticket)(7)
+  (hub.notify)(7)
+  let start = system_ms()
+  assert (tk.wait)(10000)
+  assert system_ms() - start < 1000
+}
+
+test "wait times out at its deadline and reports no signal" {
+  let hub = new_hub()
+  let tk = (hub.ticket)(3)
+  let start = system_ms()
+  assert not (tk.wait)(250)
+  let took = system_ms() - start
+  assert took >= 240
+  assert took < 3000
+  assert (hub.waiting)(3) == 0
+}
+
+test "a timed-out ticket stays usable and a later signal still arrives" {
+  let hub = new_hub()
+  let tk = (hub.ticket)(3)
+  assert not (tk.wait)(50)
+  assert not (tk.wait)(50)
+  (hub.notify)(3)
+  assert (tk.wait)(1000)
+  # a fresh ticket after the signal is a fresh wait
+  let again = (hub.ticket)(3)
+  assert not (again.wait)(50)
+}
+
+test "rooms are independent" {
+  let hub = new_hub()
+  let a = (hub.ticket)(1)
+  let b = (hub.ticket)(2)
+  (hub.notify)(2)
+  assert (b.wait)(500)
+  assert not (a.wait)(50)
+}
+
+test "a non-positive wait is a poll and never blocks" {
+  let hub = new_hub()
+  let tk = (hub.ticket)(4)
+  assert not (tk.wait)(0)
+  assert not (tk.wait)(-5)
+  (hub.notify)(4)
+  assert (tk.wait)(0)
+}
+
+test "an interrupted waiter returns no-signal without a fault and frees its count" {
+  let hub = new_hub()
+  let out = AtomicInteger.new(0)
+  let t = on_thread(() => {
+    let tk = (hub.ticket)(9)
+    out.set(if (tk.wait)(10000) { 1 } else { 2 })
+  })
+  pause(200)
+  assert (hub.waiting)(9) == 1
+  t.interrupt()
+  t.join()
+  assert out.get() == 2
+  assert (hub.waiting)(9) == 0
+}
+
+test "many waiters on one room all wake on one notify" {
+  let hub = new_hub()
+  let woke = AtomicInteger.new(0)
+  let ts = map(range(0, 5), _i => on_thread(() => {
+    let tk = (hub.ticket)(5)
+    if (tk.wait)(10000) {
+      let _n = woke.incrementAndGet()
+    }
+  }))
+  pause(300)
+  assert (hub.waiting)(5) == 5
+  (hub.notify)(5)
+  for t in ts { t.join() }
+  assert woke.get() == 5
+}
+
+test "admission honours the global and the per-source ceiling and a refusal charges nothing" {
+  let hub = new_hub()
+  assert (hub.enter)("a", 3, 2)
+  assert (hub.enter)("a", 3, 2)
+  assert not (hub.enter)("a", 3, 2)
+  assert (hub.enter)("b", 3, 2)
+  assert not (hub.enter)("c", 3, 2)
+  (hub.leave)("a")
+  assert (hub.enter)("c", 3, 2)
+  (hub.leave)("a")
+  (hub.leave)("b")
+  (hub.leave)("c")
+  assert (hub.enter)("x", 1, 1)
+  (hub.leave)("x")
+}
+
+test "a disabled limit admits nobody" {
+  let hub = new_hub()
+  assert not (hub.enter)("a", 0, 5)
+  assert not (hub.enter)("a", 5, 0)
+  assert (hub.enter)("a", 1, 1)
+}
+
+test "a virtual-thread waiter, the request model in production, wakes and times out cleanly" {
+  let hub = new_hub()
+  let out = AtomicInteger.new(0)
+  let r = Thread.startVirtualThread(() => {
+    let tk = (hub.ticket)(11)
+    out.set(if (tk.wait)(10000) { 1 } else { 2 })
+  })
+  pause(200)
+  assert (hub.waiting)(11) == 1
+  (hub.notify)(11)
+  let _j = r!.join()
+  assert out.get() == 1
+  let late = (hub.ticket)(11)
+  assert not (late.wait)(100)
+}
