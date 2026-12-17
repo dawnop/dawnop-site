@@ -33,15 +33,15 @@ const publicLinks = [
 ]
 const adminLinks = [
   { label: '写文章', to: '/admin/articles/new', icon: Edit },
-  { label: '剪贴板', to: '/admin/pastes', icon: Document },
-  { label: '组网', to: '/admin/net', icon: Connection },
-  { label: '聊天室', to: '/admin/chat', icon: ChatDotRound },
-  { label: '上传链接', to: '/admin/drops', icon: Link },
-  { label: '文件管理', to: '/admin/files', icon: FolderOpened },
   { label: '文章', to: '/admin/articles', icon: Document },
   { label: '页面', to: '/admin/pages', icon: Collection },
   { label: '标签', to: '/admin/tags', icon: PriceTag },
   { label: '可视化', to: '/admin/viz', icon: MagicStick },
+  { label: '文件管理', to: '/admin/files', icon: FolderOpened },
+  { label: '上传链接', to: '/admin/drops', icon: Link },
+  { label: '剪贴板', to: '/admin/pastes', icon: Document },
+  { label: '组网', to: '/admin/net', icon: Connection },
+  { label: '聊天室', to: '/admin/chat', icon: ChatDotRound },
   { label: '监控', to: '/admin/monitor', icon: Odometer },
   { label: '设置', to: '/admin/settings', icon: Setting },
 ]

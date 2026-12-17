@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { settingsApi } from '../../api'
 import * as pasteApi from '../../api/pasteAdminApi'
+import { chatAdmin as chatApi } from '../../api/chatApi'
 import { adminSettings, loadAdminSettings, applyAdminSettings } from '../../store/adminSettings'
 import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 
@@ -114,7 +115,101 @@ const sections = [
       },
     ],
   },
+  {
+    key: 'chat',
+    title: '聊天室',
+    hint: '匿名消息的大小、保留、额度、新建房间默认值与长轮询名额。按 UTC 日期计额。',
+    fields: [
+      { key: 'chat_max_chars', label: '单条字数上限', min: 1, max: 2000, unit: '字' },
+      { key: 'chat_max_links', label: '每条最多链接数', min: 0, max: 20, unit: '个' },
+      {
+        key: 'chat_self_delete_minutes',
+        label: '自删时限',
+        min: 0,
+        max: 1440,
+        unit: '分钟',
+        tip: '0 表示不可自删。',
+      },
+      {
+        key: 'chat_retention_days',
+        label: '默认保留天数',
+        min: 0,
+        max: 3650,
+        unit: '天',
+        tip: '0 表示不限。',
+      },
+      {
+        key: 'chat_max_messages',
+        label: '默认每房条数上限',
+        min: 0,
+        max: 1000000,
+        unit: '条',
+        tip: '0 表示不限。',
+      },
+      {
+        key: 'chat_evidence_days',
+        label: '已删原文留存',
+        min: 0,
+        max: 180,
+        unit: '天',
+        tip: '0 表示不留。',
+      },
+      {
+        key: 'chat_stored_bytes',
+        label: '全站存储上限',
+        min: 1,
+        max: 1073741824,
+        factor: 1048576,
+        unit: 'MiB',
+      },
+      { key: 'chat_source_minute', label: '单来源 / 分钟', min: 1, max: 120, unit: '条' },
+      { key: 'chat_source_day', label: '单来源 / 天', min: 1, max: 20000, unit: '条' },
+      {
+        key: 'chat_source_day_bytes',
+        label: '单来源字节 / 天',
+        min: 1,
+        max: 20971520,
+        factor: 1048576,
+        unit: 'MiB',
+      },
+      { key: 'chat_room_minute', label: '单房 / 分钟', min: 1, max: 1200, unit: '条' },
+      { key: 'chat_global_minute', label: '全站 / 分钟', min: 1, max: 3000, unit: '条' },
+      { key: 'chat_global_day', label: '全站 / 天', min: 1, max: 200000, unit: '条' },
+      {
+        key: 'chat_global_day_bytes',
+        label: '全站字节 / 天',
+        min: 1,
+        max: 209715200,
+        factor: 1048576,
+        unit: 'MiB',
+      },
+      { key: 'chat_slowmode_public', label: '公开房默认慢速', min: 0, max: 3600, unit: '秒' },
+      { key: 'chat_slowmode_password', label: '密码房默认慢速', min: 0, max: 3600, unit: '秒' },
+      { key: 'chat_room_token_days', label: '房间令牌有效期', min: 1, max: 30, unit: '天' },
+      {
+        key: 'chat_guest_create',
+        label: '访客建房',
+        switch: true,
+        min: 0,
+        max: 1,
+        tip: '尚未实现。',
+      },
+      {
+        key: 'chat_max_waiters',
+        label: '全站等待名额',
+        min: 0,
+        max: 2000,
+        unit: '个',
+        tip: '0 表示只做短轮询。',
+      },
+      { key: 'chat_max_waiters_per_source', label: '单来源等待名额', min: 1, max: 50, unit: '个' },
+      { key: 'chat_max_wait_s', label: '单次最长等待', min: 0, max: 60, unit: '秒' },
+    ],
+  },
 ]
+const sourceOf = (s) => (s.key === 'paste' || s.key === 'chat' ? s.key : 'admin')
+const CHAT_PREFIX = 'chat_'
+let chatRaw = {}
 const form = reactive({ ...adminSettings.values })
 const ready = reactive({})
 const errors = reactive({})
@@ -135,14 +230,20 @@ function hydrate(section, values) {
   ready[section.key] = true
   errors[section.key] = false
 }
-async function load(paste = false) {
-  const targets = sections.filter((s) => (s.key === 'paste') === paste)
+async function load(source = 'admin') {
+  const targets = sections.filter((s) => sourceOf(s) === source)
   targets.forEach((s) => {
     loading[s.key] = true
     errors[s.key] = false
   })
   try {
-    const values = paste ? await pasteApi.settings() : await loadAdminSettings(true)
+    let values
+    if (source === 'paste') values = await pasteApi.settings()
+    else if (source === 'chat') {
+      chatRaw = await chatApi.settings()
+      // 与剪贴板键名冲突，表单里统一加前缀
+      values = Object.fromEntries(Object.entries(chatRaw).map(([k, v]) => [CHAT_PREFIX + k, v]))
+    } else values = await loadAdminSettings(true)
     targets.forEach((s) => hydrate(s, values))
   } catch {
     targets.forEach((s) => {
@@ -175,7 +276,13 @@ async function save(section) {
   saving.value = section.key
   try {
     if (section.key === 'paste') await pasteApi.saveSettings(values)
-    else applyAdminSettings((await settingsApi.update(values)).data)
+    else if (section.key === 'chat') {
+      // 后端要求 PUT 带齐全部键：以加载值为底，覆盖本组字段
+      const body = { ...chatRaw }
+      for (const [k, v] of Object.entries(values)) body[k.slice(CHAT_PREFIX.length)] = v
+      await chatApi.saveSettings(body)
+      chatRaw = body
+    } else applyAdminSettings((await settingsApi.update(values)).data)
     saved[section.key] = JSON.stringify(values)
     ElMessage.success('已保存')
   } catch {
@@ -192,7 +299,7 @@ async function scrollToSection() {
 }
 watch(() => route.query.section, scrollToSection)
 onMounted(async () => {
-  await Promise.all([load(), load(true)])
+  await Promise.all([load(), load('paste'), load('chat')])
   scrollToSection()
 })
 </script>
@@ -211,7 +318,7 @@ onMounted(async () => {
         <p>{{ section.hint }}</p>
       </header>
       <div v-if="errors[section.key]" class="load-error" role="alert">
-        加载失败，重试后可编辑。<el-button @click="load(section.key === 'paste')">重试</el-button>
+        加载失败，重试后可编辑。<el-button @click="load(sourceOf(section))">重试</el-button>
       </div>
       <el-form
         novalidate
