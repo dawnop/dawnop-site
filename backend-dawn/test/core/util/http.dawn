@@ -11,11 +11,11 @@ pub const TEST_TRANSFER_TIMEOUT_S: Int = TRANSFER_TIMEOUT_S
 pub fn test_text_exchange(method: String, url: String, headers: List[(String, String)], body: OutBody, budget_s: Int) -> Result[HttpResp, String] !Upstream =
   text_exchange(method, url, headers, body, budget_s)
 pub fn test_fetch_bytes_within(url: String, headers: List[(String, String)], budget_s: Int) -> Result[BytesResp, String] !Upstream =
-  fetch_bytes_within(url, headers, budget_s)
+  fetch_bytes(url, headers, budget_s)
 pub fn test_fetch_stream_within(url: String, headers: List[(String, String)], budget_s: Int) -> Result[StreamResp, String] !Upstream =
-  fetch_stream_within(url, headers, budget_s)
+  fetch_stream(url, headers, budget_s)
 pub fn test_start_within(method: String, url: String, headers: List[(String, String)], body: OutBody, budget_s: Int) -> Result[Pending, String] !Upstream =
-  start_within(method, url, headers, body, budget_s)
+  start_exchange(method, url, headers, body, budget_s)
 pub fn test_deadline_text(budget_s: Int, e: ForeignError) -> String = deadline_text(budget_s, e)
 pub fn test_unwrap_execution(e: ForeignError) -> ForeignError = unwrap_execution(e)
 pub fn test_response_source(s: ResponseStream) -> BodySource = raw_response_source(s)
