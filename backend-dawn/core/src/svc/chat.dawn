@@ -36,9 +36,18 @@ pub fn gated() -> Refusal = no(401, "需要房间密码", 0)
 
 fn printable(s: String) -> Bool = paste.valid_text(s) && not str.contains(s, "\n") && not str.contains(s, "\r") && not str.contains(s, "\t")
 
+## Zero-width characters (ZWSP/ZWNJ/ZWJ, word joiner, BOM) render as nothing.
+fn zero_width(c: Char) -> Bool = (c >= '\u{200B}' && c <= '\u{200D}') || c == '\u{2060}' || c == '\u{FEFF}'
+
+## Bidirectional embeddings, overrides and isolates reorder the text around them.
+fn bidi_control(c: Char) -> Bool = (c >= '\u{202A}' && c <= '\u{202E}') || (c >= '\u{2066}' && c <= '\u{2069}')
+
+fn has_char(s: String, test: fn(Char) -> Bool) -> Bool = fold(code_points(s), false, (hit, c) => hit || test(c))
+
+# The nickname with case, spaces and invisible characters removed, for the staff-name check.
 fn squashed(nick: String) -> String = {
-  let lower = str.to_lower(nick)
-  join(str.split(join(str.split(lower, " "), ""), "\u{3000}"), "")
+  let seen = filter(code_points(str.to_lower(nick)), c => not zero_width(c) && not bidi_control(c) && c != ' ' && c != '\u{3000}')
+  join(map(seen, c => str.from_char(c)), "")
 }
 
 const RESERVED: List[String] = ["站长", "管理员", "admin", "administrator", "system", "系统", "root"]
@@ -46,7 +55,7 @@ const RESERVED: List[String] = ["站长", "管理员", "admin", "administrator",
 ## A nickname is 1 to 24 characters after trimming, one line, and not an impersonation of staff.
 pub fn validate_nick(nick: String) -> Result[String, Refusal] = {
   let n = str.trim(nick)
-  if n == "" || len(code_points(n)) > MAX_NICK || not printable(n) { Err(no(422, "昵称需 1 至 24 字，不能含控制字符或换行", 0)) }
+  if n == "" || len(code_points(n)) > MAX_NICK || not printable(n) || has_char(n, zero_width) || has_char(n, bidi_control) { Err(no(422, "昵称需 1 至 24 字，不能含控制字符、换行或不可见字符", 0)) }
   else if fold(RESERVED, false, (hit, r) => hit || squashed(n) == r) { Err(no(422, "这个昵称被保留了，请换一个", 0)) }
   else { Ok(n) }
 }
@@ -62,7 +71,7 @@ pub fn validate_body(body: String, max_chars: Int, max_links: Int, allow_links: 
   let b = str.trim(body)
   let links = count_links(b)
   if b == "" { Err(no(422, "消息不能为空", 0)) }
-  else if not paste.valid_text(b) { Err(no(422, "消息不能含控制字符", 0)) }
+  else if not paste.valid_text(b) || has_char(b, bidi_control) { Err(no(422, "消息不能含控制字符", 0)) }
   else if len(code_points(b)) > max_chars { Err(no(422, "消息最多 ${max_chars} 字", 0)) }
   else if len(bytes.utf8(b)) > MAX_BODY_BYTES { Err(no(422, "消息太长", 0)) }
   else if len(str.split(b, "\n")) > MAX_LINES { Err(no(422, "消息最多 ${MAX_LINES} 行", 0)) }

@@ -206,7 +206,7 @@ pub fn before(room_id: Int, before_id: Int, limit: Int) -> Result[List[Message],
 }
 
 pub fn has_older(room_id: Int, id: Int) -> Result[Bool, String] !Db !io = {
-  let n = scalar_int("select count(*) from chat_messages where room_id=? and id<?", [PInt(room_id), PInt(id)])?
+  let n = scalar_int("select exists(select 1 from chat_messages where room_id=? and id<? limit 1)", [PInt(room_id), PInt(id)])?
   Ok(n > 0)
 }
 

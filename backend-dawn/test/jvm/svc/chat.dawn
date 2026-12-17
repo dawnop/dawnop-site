@@ -49,6 +49,22 @@ test "nicknames are trimmed, bounded to 24 characters, one line and never staff 
   assert validate_nick("admins") == Ok("admins")
 }
 
+test "invisible and bidi characters cannot hide in a nickname or impersonate staff" {
+  for bad in ["站\u{200B}长", "ad\u{200D}min", "a\u{2060}b", "\u{FEFF}小明", "管\u{200C}理员", "a\u{202E}b", "x\u{2066}y\u{2069}", "a\u{202A}b"] {
+    match validate_nick(bad) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+  assert validate_nick("小\u{00A0}明") == Ok("小\u{00A0}明")
+}
+
+test "bidi controls are refused in message bodies while joiners in emoji stay" {
+  for bad in ["a\u{202E}b", "x\u{2067}y", "\u{202A}z"] {
+    match validate_body(bad, 1000, 3, true) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+  assert validate_body("\u{1F468}\u{200D}\u{1F469}", 1000, 3, true) == Ok("\u{1F468}\u{200D}\u{1F469}")
+}
+
 test "links are counted case-insensitively and bounded by the setting and the room" {
   assert count_links("no links") == 0
   assert count_links("http://a.example and HTTPS://b.example") == 2
