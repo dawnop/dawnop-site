@@ -235,7 +235,7 @@ fn first_term_pos(low: String, terms: List[String]) -> Option[cursor.Cursor] = {
 # ---- query (SQLite FTS, ranking delegated) ----
 
 ## Search published articles. Returns the full response JSON. Uses the simple
-## FTS tokenizer (production/local); falls back to LIKE via catch_fault on FTS error.
+## FTS tokenizer (production/local).
 pub fn search_published(q: String, page: Int, size: Int) -> Result[Json, String] !Db !io = {
   let query_str = str.trim(q)
   # highlight terms split on ANY whitespace run (Python's str.split()), not just

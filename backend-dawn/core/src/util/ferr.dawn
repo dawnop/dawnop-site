@@ -7,10 +7,10 @@
 # is the exception class binary name and `message` is getMessage() ("" when
 # absent) — exactly the two halves of the old rendering.
 #
-# Our barrier modules (sql, http, crypto, webdav, qiniu/rs) keep their public
-# Result[T, String] signatures and convert at the barrier through this helper,
-# so every log line and error text stays byte-identical to what production
-# emitted before the upgrade.
+# Our barrier modules (util/http, util/fs, the JDBC and native SQLite owners)
+# keep their public Result[T, String] signatures and convert at the barrier
+# through this helper, so every log line and error text stays byte-identical
+# to what production emitted before the upgrade.
 
 ## Render a ForeignError as the old String payload did.
 pub fn fe_text(e: ForeignError) -> String =
