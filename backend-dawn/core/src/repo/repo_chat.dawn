@@ -5,7 +5,7 @@ use std/map
 use std/list
 use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map}
 use json/value.{Json}
-use util/jsonx.{obj, jint, jstr, jbool, jopt_str}
+use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
 
 pub type Room = { id: Int, slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], epoch: Int, listed: Bool, state: String, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, seq: Int, reset_seq: Int, last_msg_at: Option[Int], sort_order: Int, created_at: Int, updated_at: Int }
 
@@ -253,7 +253,31 @@ pub fn purge_room(room_id: Int, before_id: Option[Int], now: Int) -> Result[Int,
   Ok(n)
 }
 
+## The longest ban in force against this source or member in this room: None when
+## there is none, Some(None) when it is permanent, Some(Some(t)) until time t.
+pub fn active_ban(room_id: Int, source_digest: String, member_digest: String, now: Int) -> Result[Option[Option[Int]], String] !Db !io = {
+  let rs = query("select expires_at from chat_bans where ((scope='source' and digest=?) or (scope='member' and digest=?)) and (room_id is null or room_id=?) and (expires_at is null or expires_at>?) order by expires_at is null desc, expires_at desc limit 1", [PStr(source_digest), PStr(member_digest), PInt(room_id), PInt(now)], [ColInt])?
+  Ok(first_map(rs, r => opt_int_at(r, 0)))
+}
+
+## Did this member already post exactly `body` in the room since `since`?
+pub fn posted_since(room_id: Int, member_digest: String, body: String, since: Int) -> Result[Bool, String] !Db !io = {
+  let n = scalar_int("select count(*) from chat_messages where room_id=? and member_digest=? and kind='msg' and deleted_at is null and body=? and created_at>=?", [PInt(room_id), PStr(member_digest), PStr(body), PInt(since)])?
+  Ok(n > 0)
+}
+
 # ---- JSON ----
+
+## A room as the public sees it. `online` is the long-poll waiter count when the
+## arm can tell, None (null) when it cannot.
+pub fn room_json(r: Room, max_chars: Int, online: Option[Int]) -> Json = obj([
+  ("slug", jstr(r.slug)), ("name", jstr(r.name)), ("topic", jstr(r.topic)), ("kind", jstr(r.kind)),
+  ("state", jstr(r.state)), ("slowmode_s", jint(r.slowmode_s)), ("allow_links", jbool(r.allow_links)),
+  ("max_chars", jint(max_chars)), ("last_msg_at", jopt_int(r.last_msg_at)), ("online", jopt_int(online)),
+])
+
+## What a listing shows of a password room: that it exists and nothing about its content.
+pub fn room_stub_json(r: Room) -> Json = obj([("slug", jstr(r.slug)), ("name", jstr(r.name)), ("kind", jstr(r.kind)), ("state", jstr(r.state))])
 
 ## Message as the public sees it. A tombstone carries no text and the stored
 ## original (removed_body) never appears here; `admin` adds it and the digests' short forms.

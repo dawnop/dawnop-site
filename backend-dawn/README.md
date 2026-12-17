@@ -556,6 +556,11 @@ JVM 只留 6 个模块（入口、JDBC、HTTP 适配及测试构造），native 
   全站存量字节是 `chat_budgets` 里 (day 0, 'stored') 一行，清理时由全表求和校正。
 - `main --cleanup-chat`（两臂）— 分批（每事务 500 行）删过期与超额消息、清过期的原文留存，再删过期封禁与旧计数并校正存量。
   `dawnop-paste-cleanup`/`dawnop-native-cleanup` 单元尚未加这一行，随后端接口上线时一并加。
+- `api/api_chat.dawn`、`svc/chat.dawn`、`util/chat_token.dawn` — 公开读写（房间列表、房间、`messages` 历史与按 `seq` 增量、发消息）。
+  成员密钥只认 `X-Chat-Key`（43 字符 base64url，不落库，只存 HMAC 摘要）；标记按房间派生；发消息在一个即时事务内按
+  封禁、锁房、客户端重发、慢速、重复、来源分钟/日、房间分钟、全站分钟/日、存量依次判定并扣额，被拒不写任何东西。
+  未知房间与密码房同答 401（房间令牌属于下一期）。`wait` 参数暂只答短轮询（`waited:false`、`retry_ms:3000`）。
+  契约 43 条在 edge 套末尾（`scripts/contract_chat.py`；慢速模式的等待秒数只记范围，因为它取决于上一条落库的整秒）。
 
 **监控（刀 12，S9 显式批次）**
 - `api/api_monitor.dawn` — `/api/monitor`，120s 聚合缓存、300s billing 缓存及实时 quota 注入。

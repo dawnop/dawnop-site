@@ -1839,6 +1839,800 @@
      null
     ]
    }
+  },
+  "chat.rooms.list": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 30,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": null,
+      "online": null
+     }
+    ]
+   }
+  },
+  "chat.room.board": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "state": "open",
+    "slowmode_s": 30,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": null,
+    "online": null
+   }
+  },
+  "chat.room.unknown": {
+   "method": "GET",
+   "path": "/api/chat/rooms/no-such-room",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.messages.empty": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 0,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.unknown_room": {
+   "method": "GET",
+   "path": "/api/chat/rooms/no-such-room/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.messages.bad_limit_zero": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?limit=0",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "limit：Input should be greater than or equal to 1"
+   }
+  },
+  "chat.messages.bad_limit_over": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?limit=101",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "limit：Input should be less than or equal to 100"
+   }
+  },
+  "chat.messages.bad_limit_text": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?limit=x",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "limit：Input should be a valid integer, unable to parse string as an integer"
+   }
+  },
+  "chat.messages.bad_before_zero": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?before=0",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "before：Input should be greater than or equal to 1"
+   }
+  },
+  "chat.messages.bad_after_negative": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=-1",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "after：Input should be greater than or equal to 0"
+   }
+  },
+  "chat.messages.bad_wait_over": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?wait=26",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "wait：Input should be less than or equal to 25"
+   }
+  },
+  "chat.messages.bad_after_and_before": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=1&before=2",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "after 与 before 不能同时给"
+   }
+  },
+  "chat.post.no_key": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "缺少成员密钥"
+   }
+  },
+  "chat.post.bad_key": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "成员密钥格式无效"
+   }
+  },
+  "chat.post.key_twice": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "X-Chat-Key 只能出现一次"
+   }
+  },
+  "chat.post.bad_source": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "来源地址无效"
+   }
+  },
+  "chat.post.not_json": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "expected a string key in object at offset 1"
+   }
+  },
+  "chat.post.nick_type": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "nick 必须是字符串"
+   }
+  },
+  "chat.post.empty_nick": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "昵称需 1 至 24 字，不能含控制字符或换行"
+   }
+  },
+  "chat.post.reserved_nick": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个昵称被保留了，请换一个"
+   }
+  },
+  "chat.post.empty_body": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息不能为空"
+   }
+  },
+  "chat.post.control_char": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息不能含控制字符"
+   }
+  },
+  "chat.post.too_long": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "消息最多 1000 字"
+   }
+  },
+  "chat.post.too_many_links": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "一条消息最多 3 个链接"
+   }
+  },
+  "chat.post.bad_client_id": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "client_id 无效"
+   }
+  },
+  "chat.post.oversized_body": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 413,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "request body exceeds 8192 bytes"
+   }
+  },
+  "chat.post.unknown_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/no-such-room/messages",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.messages.still_empty": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 0,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.post.ok_a": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 1,
+     "seq": 1,
+     "kind": "msg",
+     "nick": "小明",
+     "tag": "3e7q4d",
+     "body": "你好 https://dawnop.com",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 1
+   }
+  },
+  "chat.post.replay": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 1,
+     "seq": 1,
+     "kind": "msg",
+     "nick": "小明",
+     "tag": "3e7q4d",
+     "body": "你好 https://dawnop.com",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 1
+   }
+  },
+  "chat.post.slow_mode": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 429,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "<=30",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "发言太快，请 N 秒后再试"
+   }
+  },
+  "chat.post.ok_b": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "message": {
+     "id": 2,
+     "seq": 2,
+     "kind": "msg",
+     "nick": "小红",
+     "tag": "zsdn6w",
+     "body": "line one\nline two",
+     "created_at": "<ts>",
+     "deleted": false
+    },
+    "cursor": 2
+   }
+  },
+  "chat.rooms.list_after": {
+   "method": "GET",
+   "path": "/api/chat/rooms",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "slug": "board",
+      "name": "留言板",
+      "topic": "留下你想说的话",
+      "kind": "public",
+      "state": "open",
+      "slowmode_s": 30,
+      "allow_links": true,
+      "max_chars": 1000,
+      "last_msg_at": "<ts>",
+      "online": null
+     }
+    ]
+   }
+  },
+  "chat.room.board_after": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "state": "open",
+    "slowmode_s": 30,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": "<ts>",
+    "online": null
+   }
+  },
+  "chat.messages.recent": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "你好 https://dawnop.com",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.limit_one": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?limit=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 2,
+    "more": false,
+    "more_before": true,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.before": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?before=2",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "你好 https://dawnop.com",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.before_first": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?before=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.after_zero": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=0",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 1,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "你好 https://dawnop.com",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.after_one": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.after_current": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=2",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 0,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.wait_short_poll": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=2&wait=5",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "items": [],
+    "cursor": 2,
+    "more": false,
+    "more_before": false,
+    "reset": false,
+    "gap": false,
+    "waited": false,
+    "retry_ms": 3000,
+    "room": {
+     "state": "open",
+     "name": "留言板",
+     "topic": "留下你想说的话",
+     "slowmode_s": 30
+    }
+   }
+  },
+  "chat.messages.method_not_allowed": {
+   "method": "PUT",
+   "path": "/api/chat/rooms/board/messages",
+   "status": 405,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "Method Not Allowed"
+   }
   }
  }
 }
