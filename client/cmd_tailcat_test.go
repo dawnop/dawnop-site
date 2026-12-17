@@ -34,22 +34,43 @@ func TestSplitArgsAnyOrder(t *testing.T) {
 func TestPickSession(t *testing.T) {
 	one := []joinapi.Session{{Name: "a", Address: "tc1"}}
 	two := []joinapi.Session{{Name: "a", Address: "tc1"}, {Name: "b", Address: "tc2"}}
-	var out bytes.Buffer
-	if s, err := pickSession(one, "", &out); err != nil || s.Address != "tc1" {
-		t.Errorf("single: %+v %v", s, err)
+	var out, errb bytes.Buffer
+	pick := func(items []joinapi.Session, name, input string, tty bool) (joinapi.Session, error) {
+		out.Reset()
+		errb.Reset()
+		return pickSession(items, name, strings.NewReader(input), tty, &out, &errb)
 	}
-	if s, err := pickSession(two, "b", &out); err != nil || s.Address != "tc2" {
+	// A matching --name is enough, with or without a terminal.
+	if s, err := pick(one, "a", "", false); err != nil || s.Address != "tc1" {
+		t.Errorf("single by name: %+v %v", s, err)
+	}
+	if s, err := pick(two, "b", "", false); err != nil || s.Address != "tc2" {
 		t.Errorf("by name: %+v %v", s, err)
 	}
-	out.Reset()
-	if _, err := pickSession(two, "", &out); err == nil || !strings.Contains(out.String(), "  a\n") || !strings.Contains(out.String(), "  b\n") {
-		t.Errorf("several without a name must list them: %v %q", err, out.String())
+	// The only session, no --name, no terminal: refused.
+	if s, err := pick(one, "", "y\n", false); err == nil || s.Address != "" || !strings.Contains(err.Error(), "--name") {
+		t.Errorf("non-interactive single must be refused: %+v %v", s, err)
 	}
-	out.Reset()
-	if _, err := pickSession(two, "zzz", &out); err == nil || !strings.Contains(out.String(), `"zzz"`) {
-		t.Errorf("unknown name: %v %q", err, out.String())
+	// With a terminal: name and fingerprint shown, y required.
+	hk := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	withKey := []joinapi.Session{{Name: "a", Address: "tc1", HostKey: hk}}
+	if s, err := pick(withKey, "", "y\n", true); err != nil || s.Address != "tc1" ||
+		!strings.Contains(out.String(), "SHA256:") || !strings.Contains(out.String(), "a\n") {
+		t.Errorf("confirmed: %+v %v %q", s, err, out.String())
 	}
-	if _, err := pickSession(nil, "", &out); err == nil || !strings.Contains(err.Error(), "no remote is online") {
+	for _, in := range []string{"\n", "n\n", "", "yep\n"} {
+		if s, err := pick(withKey, "", in, true); err == nil || s.Address != "" {
+			t.Errorf("answer %q must not confirm: %+v %v", in, s, err)
+		}
+	}
+	// A --name that does not match is not a way around the question.
+	if _, err := pick(one, "zzz", "y\n", true); err == nil || !strings.Contains(errb.String(), `"zzz"`) {
+		t.Errorf("unknown name: %v %q", err, errb.String())
+	}
+	if _, err := pick(two, "", "y\n", true); err == nil || !strings.Contains(errb.String(), "  a\n") || !strings.Contains(errb.String(), "  b\n") {
+		t.Errorf("several without a name must list them: %v %q", err, errb.String())
+	}
+	if _, err := pick(nil, "", "", true); err == nil || !strings.Contains(err.Error(), "no remote is online") {
 		t.Errorf("none online: %v", err)
 	}
 }

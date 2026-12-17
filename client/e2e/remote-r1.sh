@@ -133,9 +133,15 @@ if admin remotes | grep -q '"address"'; then fail "the admin list leaks the addr
 if grep -q 'address    :' "$work/remote.out"; then fail "remote printed the address in code mode"; fi
 seen0="$(field 'd[0]["last_seen"]')"
 
-step "connect CODE finds it by the same code"
+step "connect without --name refuses the only remote when not on a terminal"
+if "$bin" connect "$code" "${srv[@]}" --listen "127.0.0.1:$(free_port)" </dev/null >/dev/null 2>"$work/noname.err"; then
+  fail "connect picked the only remote without --name"
+fi
+grep -q -- '--name' "$work/noname.err" || { cat "$work/noname.err" >&2; fail "refusal did not mention --name"; }
+
+step "connect CODE --name finds it by the same code"
 lport="$(free_port)"
-"$bin" connect "$code" "${srv[@]}" --listen "127.0.0.1:$lport" >"$work/connect.out" 2>"$work/connect.err" &
+"$bin" connect "$code" "${srv[@]}" --name box-a --listen "127.0.0.1:$lport" >"$work/connect.out" 2>"$work/connect.err" &
 cpid=$!
 pids+=("$cpid")
 wait_for "$work/connect.out" '^ready\.' 60 || { cat "$work/connect.err" "$work/remote.err" >&2; fail "connect never became ready"; }

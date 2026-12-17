@@ -4,6 +4,7 @@ package main
 // See README.md, "Tailcat prototype".
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 
 	"github.com/dawnop/dawnop-site/client/internal/joinapi"
 	"github.com/dawnop/dawnop-site/client/internal/sshd"
@@ -309,7 +311,13 @@ func displayCode(code string) string {
 }
 
 // pickSession chooses the remote to connect to among the live ones.
-func pickSession(items []joinapi.Session, name string, stderr io.Writer) (joinapi.Session, error) {
+//
+// A code holder can register a remote of their own, so the only live session
+// is not trustworthy just because it is the only one: it is taken without a
+// question only when --name was given and matches. Otherwise an interactive
+// terminal gets the name and host key fingerprint and has to answer y, and a
+// non-interactive run is refused.
+func pickSession(items []joinapi.Session, name string, in io.Reader, interactive bool, stdout, stderr io.Writer) (joinapi.Session, error) {
 	var match []joinapi.Session
 	for _, s := range items {
 		if name == "" || s.Name == name {
@@ -317,7 +325,22 @@ func pickSession(items []joinapi.Session, name string, stderr io.Writer) (joinap
 		}
 	}
 	switch {
+	case len(match) == 1 && name != "":
+		return match[0], nil
 	case len(match) == 1:
+		if !interactive {
+			return joinapi.Session{}, fmt.Errorf("refusing to pick the only remote (%q) without --name: pass --name %s, or run in a terminal to confirm it", match[0].Name, match[0].Name)
+		}
+		fp := "none published"
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(match[0].HostKey)); err == nil {
+			fp = ssh.FingerprintSHA256(pk)
+		}
+		fmt.Fprintf(stdout, "remote     : %s\nhost key   : %s\n", match[0].Name, fp)
+		fmt.Fprint(stdout, "Connect to this remote? Anyone holding the code can register one. [y/N] ")
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+			return joinapi.Session{}, errors.New("not confirmed")
+		}
 		return match[0], nil
 	case len(match) == 0 && len(items) == 0:
 		return joinapi.Session{}, errors.New("no remote is online under this code (is `dawnnet remote` running on the other machine?)")
@@ -369,7 +392,7 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return hint(err)
 		}
-		s, err := pickSession(items, *name, stderr)
+		s, err := pickSession(items, *name, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), stdout, stderr)
 		if err != nil {
 			return err
 		}

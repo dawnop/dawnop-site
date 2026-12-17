@@ -1,13 +1,14 @@
 // dawnnet 客户端的发布信息，公开下载页 /net 的唯一数据源。
 // 发新版客户端时同改 DAWNNET_VERSION 与 client/VERSION（CI 校验一致）（并把产物与 SHA256SUMS 传到对应 CDN 目录）。
 
-export const DAWNNET_VERSION = '0.1.0'
+export const DAWNNET_VERSION = '0.2.0'
 export const DAWNNET_CDN = 'https://cdn.dawnop.com/dawnnet'
 
-// Windows 版是否已内嵌 EasyTier。官方 Windows 包里的 Packet.dll 属于 Npcap，许可禁止未授权
+// Windows 版是否内嵌 EasyTier。官方 Windows 包里的 Packet.dll 属于 Npcap，许可禁止未授权
 // 再分发；关闭 faketcp 特性也去不掉这个依赖（v2.6.4 在 Windows 上无条件调用 pnet，不止
-// faketcp 用到它），故没有可行的自编译方案，Windows 版暂不内嵌 easytier，详见
-// client/THIRD_PARTY/README.md。在此之前页面隐藏该项下载。
+// faketcp 用到它），故 Windows 版不内嵌 easytier，详见 client/THIRD_PARTY/README.md。
+// 但 Tailcat 远程控制（remote / connect）不需要 EasyTier，所以 Windows 版照常提供下载，
+// 页面只对组网（join）说明需自备 easytier。
 export const DAWNNET_WINDOWS_BUNDLED = false
 
 // 与 client/scripts/build.sh 产出的文件名一一对应：dawnnet-<os>-<arch>[.exe]
@@ -18,8 +19,6 @@ export const DAWNNET_PLATFORMS = [
     arch: 'amd64',
     archLabel: 'x86-64',
     ext: '.exe',
-    // 未内嵌 EasyTier 时不提供下载
-    available: DAWNNET_WINDOWS_BUNDLED,
   },
   { os: 'linux', osLabel: 'Linux', arch: 'amd64', archLabel: 'x86-64', ext: '' },
   { os: 'linux', osLabel: 'Linux', arch: 'arm64', archLabel: 'ARM64', ext: '' },
@@ -27,7 +26,7 @@ export const DAWNNET_PLATFORMS = [
   { os: 'darwin', osLabel: 'macOS', arch: 'arm64', archLabel: 'Apple 芯片', ext: '' },
 ]
 
-// 其余平台恒可下载
+// 平台是否提供下载（目前五个平台都提供）
 export function isAvailable(p) {
   return p.available !== false
 }

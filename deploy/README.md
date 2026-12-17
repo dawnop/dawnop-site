@@ -589,8 +589,8 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
 1. 取某个绿 main 提交的 artifact：`gh run download <run-id> -n dawnnet -D <空目录>`，逐个
    `--version`（本机能跑的平台至少跑一个）和 `licenses`。
 2. 只为页面会展示下载的平台生成 `SHA256SUMS`（标准 `sha256sum` 输出，文件名即
-   `dawnnet-<os>-<arch>[.exe]`）。Windows 版在 `DAWNNET_WINDOWS_BUNDLED=false` 时页面不提供下载，
-   不要放进去。
+   `dawnnet-<os>-<arch>[.exe]`）。五个平台（含 `dawnnet-windows-amd64.exe`）页面都提供下载，
+   都要放进去；Windows 版不内嵌 EasyTier，只支持远程控制，组网需自备 easytier。
 3. 传到服务器的 `/var/www/dawnop/dawnnet/<版本>/`（二进制 + `SHA256SUMS`）。**这个目录在
    `dist/` 之外**，前端部署的 `rsync --delete` 碰不到它；nginx 用 `location ^~ /dawnnet/`
    的 `alias` 同时在主站（同源提供 `SHA256SUMS`）和 `cdn.dawnop.com`（提供二进制，路径含版本号、
@@ -600,3 +600,31 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
    逐个下载并与 `SHA256SUMS` 核对。
 5. 升版本时放新的版本目录并改 `DAWNNET_VERSION`（走前端部署）；旧版本目录保留即可回滚。同一版本号
    下覆盖文件前要刷新 CDN 对应目录（七牛刷新目录接口），否则边缘节点仍给旧字节；新建版本目录无需刷新。
+
+### 0.2.0 发布步骤
+
+0.2.0 的内容：Tailcat 远程控制（`remote` / `connect`）、`connect` 不再静默选中唯一的 remote
+（须 `--name` 或交互确认）、Windows 版上线下载（只含远程控制）。先部署后端与前端，再传二进制，
+最后才让用户用页面上的链接。
+
+1. 后端 `.env` 配好 `TAILCAT_DERP_HOST`、`TAILCAT_DERP_PORT`（必需），按需配
+   `TAILCAT_DERP_CERT_PIN`（`sha256-raw:<hex>`，自签证书时）与 `TAILCAT_DERP_STUN_PORT`（默认 3478），
+   并在全局设置里填好 `net_authorized_keys`；值都是占位，按本站 derper 的实际情况填，不入库：
+
+   ```
+   TAILCAT_DERP_HOST=<relay-host>
+   TAILCAT_DERP_PORT=<relay-tls-port>
+   TAILCAT_DERP_CERT_PIN=sha256-raw:<hex>
+   TAILCAT_DERP_STUN_PORT=3478
+   ```
+
+   重启后端后 `GET /api/net/remote/config`（带有效入网码）应回中继信息而不是 503；`--migrate`
+   会建 `net_remotes` 表。
+2. 取绿 main 提交的 CI artifact `dawnnet`（`gh run download <run-id> -n dawnnet -D <空目录>`），
+   在能跑的平台上 `--version` 应输出 `0.2.0`，并 `sha256sum -c SHA256SUMS`。
+3. 传到服务器 `/var/www/dawnop/dawnnet/0.2.0/`：五个二进制加 `SHA256SUMS`（与 0.1.0 的位置与权限相同，
+   旧的 `0.1.0/` 目录保留以便回滚）。新版本目录无需刷新 CDN。
+4. 部署前端（`DAWNNET_VERSION` 已是 `0.2.0`）。核对同源校验：`curl https://dawnop.com/dawnnet/0.2.0/SHA256SUMS`
+   应是 `sha256sum` 格式而不是 `index.html`；再从 `https://cdn.dawnop.com/dawnnet/0.2.0/` 逐个下载，
+   与 SHA256SUMS 核对，`/net` 页五行下载与校验值都应出现。
+5. nginx 为 `/api/net/remote/` 配独立限流 zone（见上节）；该配置在私有运维笔记里。

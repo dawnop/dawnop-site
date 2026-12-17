@@ -100,7 +100,7 @@ With a code the server supplies everything: the ssh keys to trust (the admin's
 code (`POST /api/net/remote/register`, which spends one use), then sends a
 heartbeat every 20 s. `connect` looks the address up
 (`GET /api/net/remote/lookup`, spends nothing); with several remotes online it
-lists their names and wants `--name`. When the session ends (administrator's
+lists their names and wants `--name` (see below: even a single one needs it). When the session ends (administrator's
 force close in `/admin/net`, code revoked, session expired) the next heartbeat
 gets a 410 and `remote` exits; Ctrl-C or SIGTERM deregisters it first. Like
 `join`, the base URL must be https (http only for loopback), a redirect is
@@ -150,9 +150,22 @@ dawnnet connect tc...  --listen 127.0.0.1:2222
   wait in the accept queue rather than being refused.
 - Shutdown (Ctrl-C or SIGTERM) is bounded to about 3 seconds even with live ssh
   sessions; commands run by `remote` are killed as a process group on unix.
-- Not done yet: real WinPE test, relay admission control.
+- Windows: `remote` and `connect` do not use EasyTier and work in the Windows
+  build (`dawnnet-windows-amd64.exe`, also in WinPE). `join` and the other
+  EasyTier commands need `--easytier-bin`, and say so when it is missing.
+- Not done yet: relay admission control.
 
 ### Trust model in code mode
+
+- **`connect` never picks a remote silently.** Whoever holds the code can
+  register a remote of their own, so if the code leaks, an attacker can publish
+  a fake one that the operator's `connect` would otherwise take for the real
+  machine. `connect CODE` therefore proceeds only when `--name` was given and
+  matches a live session; or, on an interactive terminal without `--name`,
+  after it printed the remote's name and host key fingerprint and you typed
+  `y`; with stdin not a terminal and no `--name` it exits with an error. Check
+  the fingerprint against the one `dawnnet remote` printed on the controlled
+  machine. Several remotes without `--name` list their names, as before.
 
 - **Who is who.** The administrator's ssh keys (setting `net_authorized_keys`)
   decide who may log in. The holder of a join code is the controlled machine's
@@ -190,7 +203,7 @@ client/e2e/tailcat.sh                # Tailcat prototype, needs ssh, openssl and
 client/e2e/run.sh <dawnnet binary> <dir with easytier-core and easytier-cli>
 ```
 
-Windows: the official EasyTier Windows archive's `easytier-core.exe` statically imports Npcap's
+Windows (the exe is built on every CI run, `windows/amd64`, pure Go): the official EasyTier Windows archive's `easytier-core.exe` statically imports Npcap's
 `Packet.dll`, which we may not redistribute, and v2.6.4 calls into it unconditionally on Windows
 (not only under the faketcp feature), so there is no build-time flag that removes it. Windows
 builds of dawnnet therefore bundle no EasyTier; bring your own official `easytier-core.exe` (with
