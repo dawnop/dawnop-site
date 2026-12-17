@@ -1,0 +1,327 @@
+# Chat rooms, messages, bans and the settings that bound them. Every write that
+# changes what a room shows moves its `seq`, which is the cursor long polls use;
+# physical deletion (retention, trimming) deliberately does not.
+use std/map
+use std/list
+use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map}
+use json/value.{Json}
+use util/jsonx.{obj, jint, jstr, jbool, jopt_str}
+
+pub type Room = { id: Int, slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], epoch: Int, listed: Bool, state: String, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, seq: Int, reset_seq: Int, last_msg_at: Option[Int], sort_order: Int, created_at: Int, updated_at: Int }
+
+pub type Message = { id: Int, room_id: Int, seq: Int, kind: String, nick: String, tag: String, body: String, member_digest: String, source_digest: String, client_id: String, created_at: Int, deleted_at: Option[Int], deleted_by: Option[String], removed_body: Option[String] }
+
+pub const KINDS: List[String] = ["msg", "admin", "system"]
+pub const ROOM_KINDS: List[String] = ["public", "password"]
+pub const ROOM_STATES: List[String] = ["open", "locked"]
+
+# key, default, minimum, maximum. Every number the design called a constant is a
+# setting; a room can override retention and its message cap, slow mode and links
+# live on the room row. 0 means "off" for the keys whose minimum is 0.
+pub const LIMITS: List[(String, Int, Int, Int)] = [
+  ("max_chars", 1000, 1, 2000),
+  ("max_links", 3, 0, 20),
+  ("source_minute", 20, 1, 120),
+  ("source_day", 500, 1, 20000),
+  ("source_day_bytes", 1048576, 1, 20971520),
+  ("room_minute", 120, 1, 1200),
+  ("global_minute", 300, 1, 3000),
+  ("global_day", 20000, 1, 200000),
+  ("global_day_bytes", 20971520, 1, 209715200),
+  ("stored_bytes", 52428800, 1, 1073741824),
+  ("room_token_days", 7, 1, 30),
+  # Days a deleted message's original text stays readable to the admin; 0 = never kept.
+  ("evidence_days", 30, 0, 180),
+  # Retention defaults for rooms that do not override them; 0 = unlimited.
+  ("retention_days", 30, 0, 3650),
+  ("max_messages", 5000, 0, 1000000),
+  # Slow mode for newly created rooms of each kind, seconds.
+  ("slowmode_public", 3, 0, 3600),
+  ("slowmode_password", 0, 0, 3600),
+  # Long-poll admission: 0 turns waiting off everywhere (short polls only).
+  ("max_waiters", 300, 0, 2000),
+  ("max_waiters_per_source", 6, 1, 50),
+  ("max_wait_s", 25, 0, 60),
+  ("self_delete_minutes", 10, 0, 1440),
+  # 0/1: may visitors create rooms. Reserved; creating is admin-only until the feature exists.
+  ("guest_create", 0, 0, 1),
+]
+
+const ROOM_COLS: String = "id,slug,name,topic,kind,pw_hash,pw_changed_at,epoch,listed,state,slowmode_s,retention_days,max_messages,allow_links,seq,reset_seq,last_msg_at,sort_order,created_at,updated_at"
+fn room_cols() -> List[Col] = [ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt]
+
+const MSG_COLS: String = "id,room_id,seq,kind,nick,tag,body,member_digest,source_digest,client_id,created_at,deleted_at,deleted_by,removed_body"
+fn msg_cols() -> List[Col] = [ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColStr]
+
+const TABLES: List[String] = [
+  "create table if not exists chat_rooms (id integer primary key, slug text not null unique, name text not null, topic text not null default '', kind text not null, pw_hash text, pw_changed_at integer, epoch integer not null default 0, listed integer not null default 1, state text not null default 'open', slowmode_s integer not null default 3, retention_days integer, max_messages integer, allow_links integer not null default 1, seq integer not null default 0, reset_seq integer not null default 0, last_msg_at integer, sort_order integer not null default 0, created_at integer not null, updated_at integer not null)",
+  "create table if not exists chat_messages (id integer primary key autoincrement, room_id integer not null, seq integer not null, kind text not null, nick text not null, tag text not null, body text not null, member_digest text not null, source_digest text not null, client_id text not null default '', created_at integer not null, deleted_at integer, deleted_by text, removed_body text)",
+  "create index if not exists chat_messages_room_id on chat_messages(room_id, id)",
+  "create index if not exists chat_messages_room_seq on chat_messages(room_id, seq)",
+  "create index if not exists chat_messages_created on chat_messages(created_at)",
+  "create index if not exists chat_messages_member on chat_messages(member_digest)",
+  "create unique index if not exists chat_messages_dedupe on chat_messages(room_id, member_digest, client_id) where client_id <> ''",
+  "create table if not exists chat_bans (id integer primary key, scope text not null, digest text not null, room_id integer, reason text not null default '', created_at integer not null, expires_at integer)",
+  "create index if not exists chat_bans_digest on chat_bans(digest)",
+  "create table if not exists chat_budgets (day integer not null, source text not null, count integer not null, bytes integer not null, minute integer not null, minute_count integer not null, primary key(day, source)) without rowid",
+  "create table if not exists chat_settings (key text primary key, value integer not null)",
+]
+
+# The one row every installation starts with. `or ignore` keeps an admin's edits
+# to it across restarts; the board can be locked or emptied but not deleted.
+const BOARD: String = "insert or ignore into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('board','留言板','留下你想说的话','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))"
+
+pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
+  for ddl in TABLES { execute(ddl, [])? }
+  execute(BOARD, [])?
+  Ok(())
+}
+
+## Saved settings merged over the defaults.
+pub fn settings() -> Result[Map[String, Int], String] !Db !io = {
+  let rows = query("select key,value from chat_settings", [], [ColStr, ColInt])?
+  let saved = map.from(map(rows, r => (str_at(r, 0), int_at(r, 1))))
+  Ok(map.from(map(LIMITS, spec => {
+    let (key, fallback, _lo, _hi) = spec
+    (key, unwrap_or(map.get(saved, key), fallback))
+  })))
+}
+
+pub fn settings_json(m: Map[String, Int]) -> Json = obj(map(LIMITS, spec => {
+  let (key, fallback, _lo, _hi) = spec
+  (key, jint(unwrap_or(map.get(m, key), fallback)))
+}))
+
+## One setting out of an already loaded table.
+pub fn setting(m: Map[String, Int], key: String) -> Int =
+  match map.get(m, key) {
+    Some(v) -> v
+    None -> fold(LIMITS, 0, (acc, spec) => {
+      let (k, d, _lo, _hi) = spec
+      if k == key { d } else { acc }
+    })
+  }
+
+pub fn save_setting(key: String, value: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("insert into chat_settings(key,value) values(?,?) on conflict(key) do update set value=excluded.value", [PStr(key), PInt(value)])?
+  Ok(())
+}
+
+fn room_row(r: List[Cell]) -> Room = Room { id = int_at(r, 0), slug = str_at(r, 1), name = str_at(r, 2), topic = str_at(r, 3), kind = str_at(r, 4), pw_hash = opt_str_at(r, 5), pw_changed_at = opt_int_at(r, 6), epoch = int_at(r, 7), listed = bool_at(r, 8), state = str_at(r, 9), slowmode_s = int_at(r, 10), retention_days = opt_int_at(r, 11), max_messages = opt_int_at(r, 12), allow_links = bool_at(r, 13), seq = int_at(r, 14), reset_seq = int_at(r, 15), last_msg_at = opt_int_at(r, 16), sort_order = int_at(r, 17), created_at = int_at(r, 18), updated_at = int_at(r, 19) }
+
+fn msg_row(r: List[Cell]) -> Message = Message { id = int_at(r, 0), room_id = int_at(r, 1), seq = int_at(r, 2), kind = str_at(r, 3), nick = str_at(r, 4), tag = str_at(r, 5), body = str_at(r, 6), member_digest = str_at(r, 7), source_digest = str_at(r, 8), client_id = str_at(r, 9), created_at = int_at(r, 10), deleted_at = opt_int_at(r, 11), deleted_by = opt_str_at(r, 12), removed_body = opt_str_at(r, 13) }
+
+pub fn room_by_slug(slug: String) -> Result[Option[Room], String] !Db !io = {
+  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where slug=?", [PStr(slug)], room_cols())?
+  Ok(first_map(rs, room_row))
+}
+
+pub fn room_by_id(id: Int) -> Result[Option[Room], String] !Db !io = {
+  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where id=?", [PInt(id)], room_cols())?
+  Ok(first_map(rs, room_row))
+}
+
+## Rooms shown to the public: listed ones, in display order.
+pub fn listed_rooms() -> Result[List[Room], String] !Db !io = {
+  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where listed=1 order by sort_order,id", [], room_cols())?
+  Ok(map(rs, room_row))
+}
+
+pub fn all_rooms() -> Result[List[Room], String] !Db !io = {
+  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms order by sort_order,id", [], room_cols())?
+  Ok(map(rs, room_row))
+}
+
+# ---- the stored-bytes counter ----
+#
+# The row (day 0, source 'stored') of chat_budgets holds the sum of live body
+# bytes, so the global ceiling is a point read instead of a table scan. Inserts
+# add, deletes subtract, and cleanup recounts it from the table.
+
+fn add_stored(delta: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'stored',0,max(?,0),0,0) on conflict(day,source) do update set bytes=max(bytes+?,0)", [PInt(delta), PInt(delta)])?
+  Ok(())
+}
+
+pub fn stored_bytes() -> Result[Int, String] !Db !io = {
+  let rs = query("select bytes from chat_budgets where day=0 and source='stored'", [], [ColInt])?
+  Ok(match first_row(rs) { Some(r) -> int_at(r, 0)
+    None -> 0 })
+}
+
+## Recompute the counter from the messages themselves.
+pub fn recount_stored() -> Result[Int, String] !Db !io = {
+  let n = scalar_int("select coalesce(sum(length(cast(body as blob))),0) from chat_messages", [])?
+  let _w = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'stored',0,?,0,0) on conflict(day,source) do update set bytes=excluded.bytes", [PInt(n)])?
+  Ok(n)
+}
+
+# ---- seq and writes ----
+
+## Advance the room's cursor and return the new value. `new_message` also stamps last_msg_at.
+pub fn bump_seq(room_id: Int, now: Int, new_message: Bool) -> Result[Int, String] !Db !io = {
+  let _n = exec("update chat_rooms set seq=seq+1,updated_at=?,last_msg_at=case when ?=1 then ? else last_msg_at end where id=?", [PInt(now), PInt(if new_message { 1 } else { 0 }), PInt(now), PInt(room_id)])?
+  scalar_int("select seq from chat_rooms where id=?", [PInt(room_id)])
+}
+
+## Insert a message and advance the room's cursor in one go; the caller owns the transaction.
+pub fn insert_message(room_id: Int, kind: String, nick: String, tag: String, body: String, member_digest: String, source_digest: String, client_id: String, now: Int) -> Result[Message, String] !Db !io = {
+  let seq = bump_seq(room_id, now, true)?
+  let _i = exec("insert into chat_messages(room_id,seq,kind,nick,tag,body,member_digest,source_digest,client_id,created_at) values(?,?,?,?,?,?,?,?,?,?)", [PInt(room_id), PInt(seq), PStr(kind), PStr(nick), PStr(tag), PStr(body), PStr(member_digest), PStr(source_digest), PStr(client_id), PInt(now)])?
+  let id = last_id()?
+  let n = scalar_int("select length(cast(body as blob)) from chat_messages where id=?", [PInt(id)])?
+  add_stored(n)?
+  Ok(Message { id = id, room_id = room_id, seq = seq, kind = kind, nick = nick, tag = tag, body = body, member_digest = member_digest, source_digest = source_digest, client_id = client_id, created_at = now, deleted_at = None, deleted_by = None, removed_body = None })
+}
+
+pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io = {
+  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where id=?", [PInt(id)], msg_cols())?
+  Ok(first_map(rs, msg_row))
+}
+
+## The message a retry of the same client_id already stored, if any.
+pub fn by_client_id(room_id: Int, member_digest: String, client_id: String) -> Result[Option[Message], String] !Db !io =
+  if client_id == "" { Ok(None) }
+  else {
+    let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and member_digest=? and client_id=?", [PInt(room_id), PStr(member_digest), PStr(client_id)], msg_cols())?
+    Ok(first_map(rs, msg_row))
+  }
+
+## Time and body of this member's latest message in the room (deleted ones count: slow mode is about posting).
+pub fn last_post(room_id: Int, member_digest: String) -> Result[Option[(Int, String)], String] !Db !io = {
+  let rs = query("select created_at,case when deleted_at is null then body else coalesce(removed_body,'') end from chat_messages where room_id=? and member_digest=? and kind='msg' order by id desc limit 1", [PInt(room_id), PStr(member_digest)], [ColInt, ColStr])?
+  Ok(first_map(rs, r => (int_at(r, 0), str_at(r, 1))))
+}
+
+## Latest `limit` messages, oldest first.
+pub fn recent(room_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
+  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols())?
+  Ok(list.reverse(map(rs, msg_row)))
+}
+
+## Up to `limit` messages older than `before_id`, oldest first.
+pub fn before(room_id: Int, before_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
+  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and id<? order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols())?
+  Ok(list.reverse(map(rs, msg_row)))
+}
+
+pub fn has_older(room_id: Int, id: Int) -> Result[Bool, String] !Db !io = {
+  let n = scalar_int("select count(*) from chat_messages where room_id=? and id<?", [PInt(room_id), PInt(id)])?
+  Ok(n > 0)
+}
+
+## Messages (new or turned into tombstones) whose seq is past the cursor, in seq order.
+pub fn changes_after(room_id: Int, after_seq: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
+  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and seq>? order by seq,id limit ?", [PInt(room_id), PInt(after_seq), PInt(limit)], msg_cols())?
+  Ok(map(rs, msg_row))
+}
+
+pub fn count_changes_after(room_id: Int, after_seq: Int) -> Result[Int, String] !Db !io =
+  scalar_int("select count(*) from chat_messages where room_id=? and seq>?", [PInt(room_id), PInt(after_seq)])
+
+## Turn a message into a tombstone and advance the room cursor so pollers see it.
+## `by` is 'admin' or 'self'. The original text is kept for `evidence_days`
+## (0 keeps nothing). None when the message is gone or already deleted.
+pub fn soft_delete(id: Int, by: String, now: Int) -> Result[Option[Message], String] !Db !io = {
+  match message_by_id(id)? {
+    None -> Ok(None)
+    Some(m) -> {
+      if m.deleted_at != None { return Ok(None) }
+      let conf = settings()?
+      let keep = setting(conf, "evidence_days") > 0
+      let seq = bump_seq(m.room_id, now, false)?
+      let size = scalar_int("select length(cast(body as blob)) from chat_messages where id=?", [PInt(id)])?
+      let kept: SqlV = if keep { PStr(m.body) } else { PNull }
+      let _u = exec("update chat_messages set removed_body=?,body='',deleted_at=?,deleted_by=?,seq=? where id=?", [kept, PInt(now), PStr(by), PInt(seq), PInt(id)])?
+      add_stored(0 - size)?
+      Ok(Some(Message { ..m, body = "", seq = seq, deleted_at = Some(now), deleted_by = Some(by), removed_body = if keep { Some(m.body) } else { None } }))
+    }
+  }
+}
+
+## Physically remove a room's messages, all of them or those older than `before_id`.
+## Removing all of them also moves `reset_seq`, which tells pollers to reload.
+pub fn purge_room(room_id: Int, before_id: Option[Int], now: Int) -> Result[Int, String] !Db !io = {
+  let limit = unwrap_or(before_id, 9000000000000000000)
+  let size = scalar_int("select coalesce(sum(length(cast(body as blob))),0) from chat_messages where room_id=? and id<?", [PInt(room_id), PInt(limit)])?
+  let n = exec("delete from chat_messages where room_id=? and id<?", [PInt(room_id), PInt(limit)])?
+  add_stored(0 - size)?
+  if before_id == None {
+    let seq = bump_seq(room_id, now, false)?
+    let _r = exec("update chat_rooms set reset_seq=? where id=?", [PInt(seq), PInt(room_id)])?
+  }
+  Ok(n)
+}
+
+# ---- JSON ----
+
+## Message as the public sees it. A tombstone carries no text and the stored
+## original (removed_body) never appears here; `admin` adds it and the digests' short forms.
+pub fn message_json(m: Message, admin: Bool) -> Json = {
+  let deleted = m.deleted_at != None
+  let base: List[(String, Json)] = [
+    ("id", jint(m.id)), ("seq", jint(m.seq)), ("kind", jstr(m.kind)), ("nick", jstr(m.nick)), ("tag", jstr(m.tag)),
+    ("body", jstr(if deleted { "" } else { m.body })), ("created_at", jint(m.created_at)), ("deleted", jbool(deleted)),
+  ]
+  let gone: List[(String, Json)] = if deleted { [("deleted_by", jstr(unwrap_or(m.deleted_by, "admin")))] } else { [] }
+  let extra: List[(String, Json)] = if admin {
+    [("removed_body", jopt_str(m.removed_body))]
+  } else { [] }
+  obj(base ++ gone ++ extra)
+}
+
+# ---- retention ----
+
+## Rows deleted for one room: older than its retention, then past its message cap.
+## At most `cap` rows per call so a single transaction stays short.
+pub fn trim_room(r: Room, conf: Map[String, Int], now: Int, cap: Int) -> Result[Int, String] !Db !io = {
+  let days = unwrap_or(r.retention_days, setting(conf, "retention_days"))
+  let keep = unwrap_or(r.max_messages, setting(conf, "max_messages"))
+  var removed = 0
+  if days > 0 {
+    let cut = now - days * 86400
+    removed = removed + delete_ids("select id from chat_messages where room_id=? and created_at<? order by id limit ?", [PInt(r.id), PInt(cut), PInt(cap)])?
+  }
+  if keep > 0 && removed < cap {
+    removed = removed + delete_ids("select id from chat_messages where room_id=? and id<=(select id from chat_messages where room_id=? order by id desc limit 1 offset ?) order by id limit ?", [PInt(r.id), PInt(r.id), PInt(keep), PInt(cap - removed)])?
+  }
+  Ok(removed)
+}
+
+fn delete_ids(pick: String, ps: List[SqlV]) -> Result[Int, String] !Db !io = {
+  let ids = query(pick, ps, [ColInt])?
+  if len(ids) == 0 { return Ok(0) }
+  var total = 0
+  var bytes = 0
+  for row in ids {
+    let id = int_at(row, 0)
+    bytes = bytes + scalar_int("select length(cast(body as blob)) from chat_messages where id=?", [PInt(id)])?
+    total = total + exec("delete from chat_messages where id=?", [PInt(id)])?
+  }
+  add_stored(0 - bytes)?
+  Ok(total)
+}
+
+## One bounded cleanup step over every room plus expiry of kept originals.
+## Returns the number of rows touched; call until it returns 0.
+pub fn cleanup_step(now: Int, cap: Int) -> Result[Int, String] !Db !io = {
+  let conf = settings()?
+  var touched = 0
+  for r in all_rooms()? {
+    if touched < cap { touched = touched + trim_room(r, conf, now, cap - touched)? }
+  }
+  if touched < cap {
+    let cut = now - setting(conf, "evidence_days") * 86400
+    touched = touched + exec("update chat_messages set removed_body=null where id in (select id from chat_messages where removed_body is not null and deleted_at<=? limit ?)", [PInt(cut), PInt(cap - touched)])?
+  }
+  Ok(touched)
+}
+
+## Once-per-run housekeeping: expired bans, spent daily counters, and the
+## authoritative recount of stored bytes.
+pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
+  let _b = exec("delete from chat_bans where expires_at is not null and expires_at<=?", [PInt(now)])?
+  let _c = exec("delete from chat_budgets where day>0 and day<?", [PInt(now / 86400 - 1)])?
+  let _s = recount_stored()?
+  Ok(())
+}

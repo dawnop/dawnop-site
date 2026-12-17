@@ -1,0 +1,36 @@
+use std/io
+use db/db.{config}
+use db/runtime.{with_db}
+use db/sql.{exec, scalar_int}
+
+fn temp_db() -> DbConfig !io = {
+  let path = match io.with_fs_real(() => io.temp_file("", "chat-maint-")) { Ok(p) -> p
+    Err(e) -> panic(e.message) }
+  config(path, "")
+}
+
+# `migrate` itself needs the site's base tables (created by the original
+# application), so these tests install only the chat schema it would add.
+test "cleanup_chat works through a backlog bigger than one batch and reports the total" {
+  let db = temp_db()
+  let made = with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema))
+  assert made == Ok(())
+  let seeded = with_db(without_extension(db), () => exec("with recursive n(i) as (select 1 union all select i+1 from n where i<1200) insert into chat_messages(room_id,seq,kind,nick,tag,body,member_digest,source_digest,created_at) select 1,i,'msg','n','t','xy','m','s',100 from n", []))
+  assert seeded == Ok(1200)
+  assert cleanup_chat(db) == Ok(1200)
+  let left = with_db(without_extension(db), () => scalar_int("select count(*) from chat_messages", []))
+  assert left == Ok(0)
+  # nothing left to do the second time, and the stored counter is back to zero
+  assert cleanup_chat(db) == Ok(0)
+  let bytes = with_db(without_extension(db), () => scalar_int("select bytes from chat_budgets where day=0 and source='stored'", []))
+  assert bytes == Ok(0)
+}
+
+test "cleanup_chat on an untouched board removes nothing and keeps the room" {
+  let db = temp_db()
+  let made = with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema))
+  assert made == Ok(())
+  assert cleanup_chat(db) == Ok(0)
+  let rooms = with_db(without_extension(db), () => scalar_int("select count(*) from chat_rooms", []))
+  assert rooms == Ok(1)
+}

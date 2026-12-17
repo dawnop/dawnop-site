@@ -1,0 +1,339 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use json/value.{JObj}
+
+fn fresh() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => ensure_schema())
+  c
+}
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(e) -> panic(e) }
+
+fn board_id(c: DbConn) -> Int !io = match must(with_jdbc(c, () => room_by_slug("board"))) { Some(r) -> r.id
+  None -> panic("no board") }
+
+fn post(c: DbConn, room: Int, member: String, body: String, now: Int) -> Message !io =
+  must(with_jdbc(c, () => insert_message(room, "msg", "n", "tag" ++ member, body, member, "src", "", now)))
+
+fn count(c: DbConn, sql: String) -> Int !io = must(with_jdbc(c, () => scalar_int(sql, [])))
+
+fn stored(c: DbConn) -> Int !io = must(with_jdbc(c, () => stored_bytes()))
+
+fn put_setting(c: DbConn, key: String, v: Int) -> Unit !io = must(with_jdbc(c, () => save_setting(key, v)))
+
+test "schema creation is idempotent and seeds the board exactly once" {
+  let c = fresh()
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert count(c, "select count(*) from chat_rooms") == 1
+  match must(with_jdbc(c, () => room_by_slug("board"))) {
+    Some(r) -> {
+      assert r.name == "留言板"
+      assert r.kind == "public"
+      assert r.listed
+      assert r.state == "open"
+      assert r.seq == 0
+      assert r.retention_days == None
+      assert r.max_messages == None
+      assert r.pw_hash == None
+    }
+    None -> { assert false }
+  }
+}
+
+test "an edited board survives a later migration" {
+  let c = fresh()
+  let _e = must(with_jdbc(c, () => exec("update chat_rooms set name='Guestbook',state='locked' where slug='board'", [])))
+  let _s = must(with_jdbc(c, () => ensure_schema()))
+  match must(with_jdbc(c, () => room_by_slug("board"))) {
+    Some(r) -> {
+      assert r.name == "Guestbook"
+      assert r.state == "locked"
+    }
+    None -> { assert false }
+  }
+}
+
+test "the schema has no reports table and keeps the dedupe index partial" {
+  let c = fresh()
+  assert count(c, "select count(*) from sqlite_master where name='chat_reports'") == 0
+  assert count(c, "select count(*) from sqlite_master where name='chat_messages_dedupe' and sql like '%client_id <> ''''%'") == 1
+}
+
+test "every setting default sits inside its own range and keys are unique" {
+  for spec in LIMITS {
+    let (k, d, lo, hi) = spec
+    assert d >= lo
+    assert d <= hi
+    assert len(filter(LIMITS, s => { let (k2, _a, _b, _c) = s
+      k2 == k })) == 1
+  }
+}
+
+test "settings fall back to the design defaults and saved values win" {
+  let c = fresh()
+  let conf = must(with_jdbc(c, () => settings()))
+  assert setting(conf, "max_chars") == 1000
+  assert setting(conf, "retention_days") == 30
+  assert setting(conf, "max_messages") == 5000
+  assert setting(conf, "evidence_days") == 30
+  assert setting(conf, "room_token_days") == 7
+  assert setting(conf, "max_waiters") == 300
+  assert setting(conf, "guest_create") == 0
+  assert setting(conf, "max_links") == 3
+  put_setting(c, "max_chars", 500)
+  put_setting(c, "max_chars", 600)
+  let again = must(with_jdbc(c, () => settings()))
+  assert setting(again, "max_chars") == 600
+  assert setting(again, "max_links") == 3
+}
+
+test "posting advances the cursor and the stored-byte counter" {
+  let c = fresh()
+  let b = board_id(c)
+  let m1 = post(c, b, "m1", "你好", 1000)
+  let m2 = post(c, b, "m1", "abc", 1001)
+  assert m1.seq == 1
+  assert m2.seq == 2
+  assert m2.id > m1.id
+  assert stored(c) == 9
+  match must(with_jdbc(c, () => room_by_id(b))) {
+    Some(r) -> {
+      assert r.seq == 2
+      assert r.last_msg_at == Some(1001)
+    }
+    None -> { assert false }
+  }
+}
+
+test "history comes oldest first, pages by id and reports whether more exist" {
+  let c = fresh()
+  let b = board_id(c)
+  let ms = map(range(0, 7), i => post(c, b, "m", "t${i}", 1000 + i))
+  let latest = must(with_jdbc(c, () => recent(b, 3)))
+  assert map(latest, m => m.body) == ["t4", "t5", "t6"]
+  let older = must(with_jdbc(c, () => before(b, latest[0].id, 3)))
+  assert map(older, m => m.body) == ["t1", "t2", "t3"]
+  assert must(with_jdbc(c, () => has_older(b, older[0].id)))
+  let oldest = must(with_jdbc(c, () => before(b, older[0].id, 3)))
+  assert map(oldest, m => m.body) == ["t0"]
+  assert not must(with_jdbc(c, () => has_older(b, oldest[0].id)))
+  assert len(ms) == 7
+}
+
+test "changes_after is exclusive of the cursor and orders by seq" {
+  let c = fresh()
+  let b = board_id(c)
+  let _a = post(c, b, "m", "a", 1000)
+  let m2 = post(c, b, "m", "b", 1001)
+  let _c = post(c, b, "m", "c", 1002)
+  let got = must(with_jdbc(c, () => changes_after(b, m2.seq, 10)))
+  assert map(got, m => m.body) == ["c"]
+  assert must(with_jdbc(c, () => count_changes_after(b, 0))) == 3
+  assert len(must(with_jdbc(c, () => changes_after(b, 3, 10)))) == 0
+  assert len(must(with_jdbc(c, () => changes_after(b, 0, 2)))) == 2
+}
+
+test "deleting moves the message to a tombstone, advances seq and is visible to a poller" {
+  let c = fresh()
+  let b = board_id(c)
+  let m1 = post(c, b, "m", "secret words", 1000)
+  let m2 = post(c, b, "m", "keep", 1001)
+  let cursor = m2.seq
+  match must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100))) {
+    Some(t) -> {
+      assert t.body == ""
+      assert t.deleted_at == Some(1100)
+      assert t.deleted_by == Some("admin")
+      assert t.removed_body == Some("secret words")
+      assert t.seq == cursor + 1
+    }
+    None -> { assert false }
+  }
+  let seen = must(with_jdbc(c, () => changes_after(b, cursor, 10)))
+  assert len(seen) == 1
+  assert seen[0].id == m1.id
+  assert seen[0].deleted_at == Some(1100)
+  assert stored(c) == 4
+  assert must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1200))) == None
+  assert must(with_jdbc(c, () => soft_delete(99999, "admin", 1200))) == None
+}
+
+test "the public JSON never carries the removed text and the admin JSON does" {
+  let c = fresh()
+  let b = board_id(c)
+  let m1 = post(c, b, "m", "private text", 1000)
+  let t = match must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100))) { Some(x) -> x
+    None -> panic("gone") }
+  match message_json(t, false) {
+    JObj(o) -> {
+      assert not map.has(o, "removed_body")
+      assert map.get(o, "body") == Some(jstr(""))
+      assert map.get(o, "deleted") == Some(jbool(true))
+      assert map.get(o, "deleted_by") == Some(jstr("admin"))
+    }
+    _ -> { assert false }
+  }
+  match message_json(t, true) {
+    JObj(o) -> { assert map.get(o, "removed_body") == Some(jstr("private text")) }
+    _ -> { assert false }
+  }
+  match message_json(m1, false) {
+    JObj(o) -> {
+      assert map.get(o, "deleted") == Some(jbool(false))
+      assert not map.has(o, "deleted_by")
+      assert not map.has(o, "member_digest")
+      assert not map.has(o, "source_digest")
+    }
+    _ -> { assert false }
+  }
+}
+
+test "with evidence_days 0 a deleted message keeps no original at all" {
+  let c = fresh()
+  let b = board_id(c)
+  put_setting(c, "evidence_days", 0)
+  let m1 = post(c, b, "m", "gone for good", 1000)
+  match must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100))) {
+    Some(t) -> { assert t.removed_body == None }
+    None -> { assert false }
+  }
+  assert count(c, "select count(*) from chat_messages where removed_body is not null") == 0
+}
+
+test "a kept original is cleared once evidence_days have passed and not before" {
+  let c = fresh()
+  let b = board_id(c)
+  # keep the row itself forever so only the kept original ages out
+  put_setting(c, "retention_days", 0)
+  let m1 = post(c, b, "m", "old news", 1000)
+  let _d = must(with_jdbc(c, () => soft_delete(m1.id, "admin", 2000)))
+  let day = 86400
+  assert must(with_jdbc(c, () => cleanup_step(2000 + 29 * day, 100))) == 0
+  assert count(c, "select count(*) from chat_messages where removed_body is not null") == 1
+  assert must(with_jdbc(c, () => cleanup_step(2000 + 30 * day, 100))) == 1
+  assert count(c, "select count(*) from chat_messages where removed_body is not null") == 0
+  assert count(c, "select count(*) from chat_messages") == 1
+}
+
+test "purging everything moves reset_seq, purging before an id keeps the newer rows" {
+  let c = fresh()
+  let b = board_id(c)
+  let _a = post(c, b, "m", "a", 1000)
+  let m2 = post(c, b, "m", "b", 1001)
+  let _c = post(c, b, "m", "c", 1002)
+  assert must(with_jdbc(c, () => purge_room(b, Some(m2.id), 1500))) == 1
+  assert count(c, "select count(*) from chat_messages") == 2
+  match must(with_jdbc(c, () => room_by_id(b))) { Some(r) -> { assert r.reset_seq == 0 }
+    None -> { assert false } }
+  assert must(with_jdbc(c, () => purge_room(b, None, 1600))) == 2
+  assert count(c, "select count(*) from chat_messages") == 0
+  assert stored(c) == 0
+  match must(with_jdbc(c, () => room_by_id(b))) {
+    Some(r) -> {
+      assert r.reset_seq == r.seq
+      assert r.seq == 4
+    }
+    None -> { assert false }
+  }
+}
+
+test "the same client_id from the same member cannot be stored twice but is findable" {
+  let c = fresh()
+  let b = board_id(c)
+  let first = must(with_jdbc(c, () => insert_message(b, "msg", "n", "t", "hello", "m1", "s", "cid-1", 1000)))
+  assert with_jdbc(c, () => insert_message(b, "msg", "n", "t", "hello", "m1", "s", "cid-1", 1001)) != Ok(first)
+  assert count(c, "select count(*) from chat_messages") == 1
+  match must(with_jdbc(c, () => by_client_id(b, "m1", "cid-1"))) {
+    Some(m) -> { assert m.id == first.id }
+    None -> { assert false }
+  }
+  assert must(with_jdbc(c, () => by_client_id(b, "m2", "cid-1"))) == None
+  # empty client_ids are not deduplicated
+  let _x = must(with_jdbc(c, () => insert_message(b, "msg", "n", "t", "a", "m1", "s", "", 1002)))
+  let _y = must(with_jdbc(c, () => insert_message(b, "msg", "n", "t", "a", "m1", "s", "", 1003)))
+  assert count(c, "select count(*) from chat_messages") == 3
+}
+
+test "last_post sees the member's newest message even after it was deleted" {
+  let c = fresh()
+  let b = board_id(c)
+  let _a = post(c, b, "m", "first", 1000)
+  let second = post(c, b, "m", "second", 1010)
+  assert must(with_jdbc(c, () => last_post(b, "m"))) == Some((1010, "second"))
+  let _d = must(with_jdbc(c, () => soft_delete(second.id, "admin", 1011)))
+  assert must(with_jdbc(c, () => last_post(b, "m"))) == Some((1010, "second"))
+  assert must(with_jdbc(c, () => last_post(b, "nobody"))) == None
+}
+
+test "retention deletes only rows older than the room's days and never moves seq" {
+  let c = fresh()
+  let b = board_id(c)
+  let day = 86400
+  let now = 100 * day
+  let _old = post(c, b, "m", "old", now - 40 * day)
+  let _mid = post(c, b, "m", "mid", now - 10 * day)
+  let _new = post(c, b, "m", "new", now - 1)
+  let before_seq = match must(with_jdbc(c, () => room_by_id(b))) { Some(r) -> r.seq
+    None -> -1 }
+  assert must(with_jdbc(c, () => cleanup_step(now, 100))) == 1
+  assert map(must(with_jdbc(c, () => recent(b, 10))), m => m.body) == ["mid", "new"]
+  match must(with_jdbc(c, () => room_by_id(b))) { Some(r) -> { assert r.seq == before_seq }
+    None -> { assert false } }
+  assert stored(c) == 6
+}
+
+test "a room can override retention and the cap, and 0 means unlimited" {
+  let c = fresh()
+  let b = board_id(c)
+  let day = 86400
+  let now = 100 * day
+  let _a = post(c, b, "m", "a", now - 40 * day)
+  let _b = post(c, b, "m", "b", now - 20 * day)
+  # room override of 15 days beats the 30 day default
+  let _o = must(with_jdbc(c, () => exec("update chat_rooms set retention_days=15 where id=?", [PInt(b)])))
+  assert must(with_jdbc(c, () => cleanup_step(now, 100))) == 2
+  # 0 on the room = never expires even though the global default would
+  let _c = post(c, b, "m", "c", now - 90 * day)
+  let _p = must(with_jdbc(c, () => exec("update chat_rooms set retention_days=0 where id=?", [PInt(b)])))
+  assert must(with_jdbc(c, () => cleanup_step(now, 100))) == 0
+  assert count(c, "select count(*) from chat_messages") == 1
+  # global 0 = unlimited for rooms that do not override
+  let _n = must(with_jdbc(c, () => exec("update chat_rooms set retention_days=null where id=?", [PInt(b)])))
+  put_setting(c, "retention_days", 0)
+  assert must(with_jdbc(c, () => cleanup_step(now, 100))) == 0
+}
+
+test "the message cap keeps the newest rows and a cleanup step is bounded" {
+  let c = fresh()
+  let b = board_id(c)
+  put_setting(c, "max_messages", 3)
+  let _ms = map(range(0, 10), i => post(c, b, "m", "t${i}", 1000 + i))
+  # at most 4 rows per step
+  assert must(with_jdbc(c, () => cleanup_step(2000, 4))) == 4
+  assert count(c, "select count(*) from chat_messages") == 6
+  assert must(with_jdbc(c, () => cleanup_step(2000, 4))) == 3
+  assert map(must(with_jdbc(c, () => recent(b, 10))), m => m.body) == ["t7", "t8", "t9"]
+  assert must(with_jdbc(c, () => cleanup_step(2000, 4))) == 0
+  assert stored(c) == 6
+}
+
+test "cleanup_finish drops expired bans and spent counters and recounts stored bytes" {
+  let c = fresh()
+  let b = board_id(c)
+  let day = 86400
+  let now = 50 * day
+  let _m = post(c, b, "m", "12345", now)
+  let _b1 = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,created_at,expires_at) values('source','x',1,?)", [PInt(now - 1)])))
+  let _b2 = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,created_at,expires_at) values('source','y',1,?)", [PInt(now + 1)])))
+  let _b3 = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,created_at,expires_at) values('member','z',1,null)", [])))
+  let _g1 = must(with_jdbc(c, () => exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(?,'a',1,1,1,1)", [PInt(now / day - 3)])))
+  let _g2 = must(with_jdbc(c, () => exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(?,'a',1,1,1,1)", [PInt(now / day)])))
+  # corrupt the counter, then let the recount repair it
+  let _w = must(with_jdbc(c, () => exec("update chat_budgets set bytes=999 where day=0 and source='stored'", [])))
+  let _f = must(with_jdbc(c, () => cleanup_finish(now)))
+  assert count(c, "select count(*) from chat_bans") == 2
+  assert count(c, "select count(*) from chat_budgets where source='a'") == 1
+  assert stored(c) == 5
+}
