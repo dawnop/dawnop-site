@@ -1,6 +1,19 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { Edit, Document, FolderOpened, Link, Setting } from '@element-plus/icons-vue'
+import {
+  Edit,
+  Document,
+  FolderOpened,
+  Link,
+  Setting,
+  House,
+  Collection,
+  PriceTag,
+  MagicStick,
+  Odometer,
+  Connection,
+  CopyDocument,
+} from '@element-plus/icons-vue'
 import { articlesApi, pagesApi } from '../../api'
 const stats = ref({})
 const loading = ref(false)
@@ -17,6 +30,21 @@ const links = [
   { label: '文件', to: '/admin/files', icon: FolderOpened },
   { label: '上传链接', to: '/admin/drops', icon: Link },
   { label: '全局设置', to: '/admin/settings', icon: Setting },
+]
+const features = [
+  { label: '站点首页', desc: '前台', to: '/', icon: House },
+  { label: '剪贴板', desc: '公开页', to: '/paste', icon: CopyDocument },
+  { label: '剪贴板管理', desc: '后台', to: '/admin/pastes', icon: Document },
+  { label: '组网客户端', desc: '公开页', to: '/net', icon: Connection },
+  { label: '组网管理', desc: '后台', to: '/admin/net', icon: Connection },
+  { label: '上传链接', desc: '后台', to: '/admin/drops', icon: Link },
+  { label: '文件管理', desc: '后台', to: '/admin/files', icon: FolderOpened },
+  { label: '文章', desc: '后台', to: '/admin/articles', icon: Document },
+  { label: '页面', desc: '后台', to: '/admin/pages', icon: Collection },
+  { label: '标签', desc: '后台', to: '/admin/tags', icon: PriceTag },
+  { label: '可视化', desc: '后台', to: '/admin/viz', icon: MagicStick },
+  { label: '监控', desc: '后台', to: '/admin/monitor', icon: Odometer },
+  { label: '全局设置', desc: '后台', to: '/admin/settings', icon: Setting },
 ]
 async function load() {
   loading.value = true
@@ -48,6 +76,16 @@ onMounted(load)
     <p v-if="error" role="alert" class="load-error">
       统计加载失败 <el-button text @click="load">重试</el-button>
     </p>
+    <section class="card features">
+      <h2>功能入口</h2>
+      <div class="feature-grid">
+        <router-link v-for="f in features" :key="f.to" :to="f.to" class="feature">
+          <el-icon><component :is="f.icon" /></el-icon>
+          <span class="f-label">{{ f.label }}</span>
+          <span class="f-desc">{{ f.desc }}</span>
+        </router-link>
+      </div>
+    </section>
     <section class="card quick">
       <h2>快捷入口</h2>
       <div class="links">
@@ -87,6 +125,10 @@ onMounted(load)
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.features {
+  margin-bottom: 24px;
+}
+.features h2,
 .quick h2 {
   font-size: 14px;
   font-weight: 600;
@@ -121,6 +163,37 @@ onMounted(load)
   margin-left: auto;
   color: var(--muted);
 }
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.feature {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--fg);
+  font-size: 14px;
+  text-align: center;
+}
+.feature:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: #bae0ff;
+}
+.feature .el-icon {
+  color: var(--accent);
+  font-size: 24px;
+}
+.f-desc {
+  color: var(--muted);
+  font-size: 12px;
+}
 .load-error {
   color: var(--muted);
   font-size: 13px;
@@ -131,6 +204,9 @@ onMounted(load)
   }
 }
 @media (max-width: 768px) {
+  .feature-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .stat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;

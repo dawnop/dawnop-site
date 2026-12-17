@@ -45,7 +45,7 @@ function pageName(id) {
 }
 
 function articleUrl(slug) {
-  return `${location.origin}/article/${slug}`
+  return `/article/${slug}`
 }
 
 async function load() {
@@ -215,13 +215,11 @@ onMounted(load)
         />
         <el-table-column label="链接" :width="colW['链接']" min-width="110" show-overflow-tooltip>
           <template #default="{ row }">
-            <a
-              :href="articleUrl(row.slug)"
-              target="_blank"
-              rel="noopener"
+            <router-link
+              :to="articleUrl(row.slug)"
               class="slug-link"
               :title="row.published ? '' : '草稿：仅登录后凭直链可预览，前台列表不可见'"
-              >/article/{{ row.slug }}</a
+              >/article/{{ row.slug }}</router-link
             >
             <span v-if="!row.published" class="draft-tag">草稿预览</span>
           </template>
@@ -296,9 +294,7 @@ onMounted(load)
       <el-empty v-if="!items.length && !loading" description="还没有文章" :image-size="80" />
       <el-card v-for="row in items" :key="row.id" shadow="never" class="m-card">
         <div class="m-card-head">
-          <a :href="articleUrl(row.slug)" target="_blank" rel="noopener" class="m-title">{{
-            row.title
-          }}</a>
+          <router-link :to="articleUrl(row.slug)" class="m-title">{{ row.title }}</router-link>
           <el-tag :type="row.published ? 'primary' : 'info'" size="small" effect="light">
             {{ row.published ? '已发布' : '草稿' }}
           </el-tag>

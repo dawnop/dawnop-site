@@ -50,7 +50,7 @@ watch(
 
 // 顶栏右上下拉（移动端把「查看站点 / 退出」收起）
 function onTopCmd(cmd) {
-  if (cmd === 'site') window.open('/', '_blank', 'noopener')
+  if (cmd === 'site') router.push('/')
   else if (cmd === 'logout') logout()
 }
 
@@ -173,7 +173,7 @@ function logout() {
       </div>
       <div class="right">
         <template v-if="!isMobile">
-          <a href="/" target="_blank" rel="noopener" class="topbar-link">查看站点 ↗</a>
+          <router-link to="/" class="topbar-link">查看站点</router-link>
           <span class="account">管理员</span>
           <el-button size="small" @click="logout">退出登录</el-button>
         </template>
@@ -183,7 +183,7 @@ function logout() {
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="site">查看站点 ↗</el-dropdown-item>
+              <el-dropdown-item command="site">查看站点</el-dropdown-item>
               <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>

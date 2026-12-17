@@ -17,6 +17,12 @@
   box-sizing: border-box;
 }
 
+/* 去掉双击缩放，保留双指缩放 */
+html,
+body {
+  touch-action: manipulation;
+}
+
 body {
   margin: 0;
   line-height: 1.6;
@@ -47,3 +53,18 @@ a {
 /* 原生控件（button/input/select/textarea/label）样式已交由 Element Plus 接管，
    不再在此定义全局规则，避免高特指度覆盖 .el-* 组件。md-editor-v3
    自带样式，不受影响。 */
+
+/* iOS Safari 在聚焦字号 < 16px 的输入框时会自动放大页面；触屏设备一律 16px */
+@media (hover: none) and (pointer: coarse), (max-width: 768px) {
+  input,
+  textarea,
+  select,
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__input,
+  .el-select__selected-item,
+  .el-input-number .el-input__inner,
+  .cm-content {
+    font-size: 16px !important;
+  }
+}
