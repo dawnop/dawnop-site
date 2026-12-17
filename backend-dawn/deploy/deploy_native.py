@@ -127,6 +127,7 @@ def successful_jobs(jobs):
         "secrets",
         "frontend",
         "python-backend",
+        "backup-mutants",
     }
     names = {job["name"] for job in jobs}
     if (

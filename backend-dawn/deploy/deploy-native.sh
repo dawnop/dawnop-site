@@ -40,7 +40,7 @@ download() {
 # This trusted entrypoint pins the helper's Git blob independently of downloads.
 # Update the pin in the same commit whenever deploy_native.py changes. Invoke the
 # entrypoint from the requested commit; older helper versions fail closed.
-EXPECTED_HELPER_BLOB="8304c3cac55be3654c9fb6eba1f53d41c88ff6ed"
+EXPECTED_HELPER_BLOB="24035205b062b9124d88a6beb85333e889845e60"
 download "https://raw.githubusercontent.com/dawnop/dawnop-site/$1/backend-dawn/deploy/deploy_native.py" -o "$NATIVE_TMP/install.py"
 python3 - "$NATIVE_TMP/install.py" "$EXPECTED_HELPER_BLOB" <<'PY'
 import hashlib
