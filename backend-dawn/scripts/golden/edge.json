@@ -2602,29 +2602,74 @@
     }
    }
   },
-  "chat.messages.wait_short_poll": {
+  "chat.messages.wait_with_news": {
    "method": "GET",
-   "path": "/api/chat/rooms/board/messages?after=2&wait=5",
+   "path": "/api/chat/rooms/board/messages?after=0&wait=5",
    "status": 200,
    "headers": {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store"
    },
    "body": {
-    "items": [],
+    "items": [
+     {
+      "id": 1,
+      "seq": 1,
+      "kind": "msg",
+      "nick": "小明",
+      "tag": "3e7q4d",
+      "body": "你好 https://dawnop.com",
+      "created_at": "<ts>",
+      "deleted": false
+     },
+     {
+      "id": 2,
+      "seq": 2,
+      "kind": "msg",
+      "nick": "小红",
+      "tag": "zsdn6w",
+      "body": "line one\nline two",
+      "created_at": "<ts>",
+      "deleted": false
+     }
+    ],
     "cursor": 2,
     "more": false,
     "more_before": false,
     "reset": false,
     "gap": false,
     "waited": false,
-    "retry_ms": 3000,
+    "retry_ms": 0,
     "room": {
      "state": "open",
      "name": "留言板",
      "topic": "留下你想说的话",
      "slowmode_s": 30
     }
+   }
+  },
+  "chat.messages.wait_bad_source": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board/messages?after=2&wait=5",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "来源地址无效"
+   }
+  },
+  "chat.messages.wait_unknown_room": {
+   "method": "GET",
+   "path": "/api/chat/rooms/no-such-room/messages?after=0&wait=5",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
    }
   },
   "chat.messages.method_not_allowed": {

@@ -13,6 +13,7 @@ use api/api_viz
 use api/api_fm
 use api/api_paste
 use api/api_chat
+use util/chat_hub.{ChatHub, no_wait_hub}
 use api/api_drop
 use api/api_net
 use util/tailcat.{TcConfig}
@@ -68,9 +69,9 @@ pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
   Application { port = port, origin = origin, auth = a, monitor = moncfg, tailcat = tc }
 }
 
-pub fn app_routes(app: Application, http: HttpCell) -> List[Route] = app_routes_with_download(app, http, None)
+pub fn app_routes(app: Application, http: HttpCell) -> List[Route] = app_routes_with_download(app, http, None, no_wait_hub())
 
-pub fn app_routes_with_download(app: Application, http: HttpCell, download_origin: Option[String]) -> List[Route] = {
+pub fn app_routes_with_download(app: Application, http: HttpCell, download_origin: Option[String], hub: ChatHub) -> List[Route] = {
   let a = app.auth
   let db = a.db
   let moncfg = app.monitor
@@ -78,7 +79,7 @@ pub fn app_routes_with_download(app: Application, http: HttpCell, download_origi
   let respack_cell = new_cell(db, "respack.v1")
   let space_cell = new_cell(db, "space.v1")
   let cpu_cell = new_cell(db, "cpu.v1")
-  api_articles.routes(a) ++ api_settings.routes(a) ++ api_tags.routes(a) ++ api_pages.routes(a) ++ api_viz.routes(a) ++ api_fm.routes_with_download(a, http, space_cell, respack_cell, download_origin) ++ api_drop.routes(a, http) ++ api_net.routes(a, app.tailcat) ++ api_paste.routes(a) ++ api_chat.routes(a) ++ mon_routes(a, http, moncfg, mon_cell, respack_cell, cpu_cell) ++ api_public.routes(db, a) ++ routes(a) ++ dav_routes_with_download(a, http, download_origin)
+  api_articles.routes(a) ++ api_settings.routes(a) ++ api_tags.routes(a) ++ api_pages.routes(a) ++ api_viz.routes(a) ++ api_fm.routes_with_download(a, http, space_cell, respack_cell, download_origin) ++ api_drop.routes(a, http) ++ api_net.routes(a, app.tailcat) ++ api_paste.routes(a) ++ api_chat.routes(a, hub) ++ mon_routes(a, http, moncfg, mon_cell, respack_cell, cpu_cell) ++ api_public.routes(db, a) ++ routes(a) ++ dav_routes_with_download(a, http, download_origin)
 }
 
 fn parse_or(s: String, fallback: Int) -> Int = match parse_int(s) { Some(n) -> n

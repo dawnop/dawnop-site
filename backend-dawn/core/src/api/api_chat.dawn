@@ -1,6 +1,9 @@
 # Public chat endpoints: room list, room, history/incremental reads and posting.
 # Every response is Cache-Control: no-store (content can be deleted at any time).
-# Reads never wait yet: `wait` is accepted and answered as a short poll.
+# An incremental read with `wait` is a long poll: the room's wake-up ticket is
+# taken before the database is read, no connection is held while waiting, and
+# every write that changes what a room shows calls `notify` after it committed.
+use std/io
 use std/io.{eprintln}
 use std/map
 use web/types.{Request, Response, HttpError, Handler, http_error, body_text, headers_all, json_ok, json_response, with_header, param, query, query_int_bounded}
@@ -8,7 +11,8 @@ use web/router.{Route, route_get, route_post, body_limit}
 use json/value.{Json, JStr, JArr}
 use util/jsonread.{body_obj}
 use util/jsonx.{obj, jint, jbool, fastapi_errors}
-use util/clock.{system_s}
+use util/clock.{system_s, sleep_ms}
+use util/chat_hub.{ChatHub, Ticket}
 use db/runtime.{with_db}
 use db/sql.{Db}
 use svc/auth.{Auth}
@@ -74,11 +78,21 @@ fn json_body(req: Request) -> Result[Map[String, Json], HttpError] !io =
   }
 
 # Rooms a caller may open without a password. Password rooms are not reachable
-# until room tokens exist, and answer exactly like an unknown slug.
-fn open_room(a: Auth, slug: String) -> Result[Room, HttpError] !io =
-  match db(a, () => repo_chat.room_by_slug(slug))? {
-    Some(r) -> if r.kind == "public" { Ok(r) } else { Err(refusal(chat.gated())) }
+# until room tokens exist, and answer exactly like an unknown slug. The settings
+# come from the same connection.
+fn open_room(a: Auth, slug: String) -> Result[(Room, Map[String, Int]), HttpError] !io =
+  match db(a, () => opened(slug))? {
+    Some((r, c)) -> if r.kind == "public" { Ok((r, c)) } else { Err(refusal(chat.gated())) }
     None -> Err(refusal(chat.gated()))
+  }
+
+fn opened(slug: String) -> Result[Option[(Room, Map[String, Int])], String] !Db !io =
+  match repo_chat.room_by_slug(slug)? {
+    None -> Ok(None)
+    Some(r) -> {
+      let c = repo_chat.settings()?
+      Ok(Some((r, c)))
+    }
   }
 
 fn listing() -> Result[(List[Room], Map[String, Int]), String] !Db !io = {
@@ -96,8 +110,7 @@ fn list_rooms(a: Auth) -> Handler = _req => {
 
 fn get_room(a: Auth) -> Handler = req => {
   let slug = fenced(param(req, "slug"))?
-  let r = open_room(a, slug)?
-  let conf = db(a, () => repo_chat.settings())?
+  let (r, conf) = open_room(a, slug)?
   Ok(reply(repo_chat.room_json(r, repo_chat.setting(conf, "max_chars"), None)))
 }
 
@@ -148,7 +161,49 @@ fn load_page(room_id: Int, limit: Int, before: Int, after: Int, has_after: Bool)
     }
   }
 
-fn messages(a: Auth) -> Handler = req => {
+## Waiting at the end of an incremental read: the pause that merges a burst of
+## messages into one answer, and what a client is told when waiting was refused.
+const COALESCE_MS: Int = 150
+const REFUSED_RETRY_MS: Int = 5000
+
+type Polled = { room: Room, page: Page, waited: Bool, retry_ms: Int }
+
+# Is there anything the client does not have yet? A moved cursor with no rows
+# (the room was locked or renamed) counts: the room object rides every answer.
+fn news(p: Page, after: Int) -> Bool = len(p.items) > 0 || p.more || p.reset || p.gap || p.cursor > after
+
+## The long poll. `read` loads the room and its page from scratch each time it is
+## called (None: the room is gone); it is the only thing that touches the database,
+## and no connection outlives a call of it, so the wait below holds none.
+## Order is the contract: ticket, read, wait, read. A write that commits after
+## the first read completes the ticket, so the wait ends at once instead of
+## sleeping through it. `pause` is the coalescing sleep, injected for tests.
+fn poll(hub: ChatHub, source: String, room_id: Int, after: Int, wait_ms: Int, max_total: Int, max_each: Int,
+  read: fn() -> Result[Option[(Room, Page)], HttpError] !io, pause: fn(Int) -> Unit !io) -> Result[Option[Polled], HttpError] !io = {
+  let wanting = wait_ms > 0 && max_total > 0
+  let ticket: Option[Ticket] = if wanting { Some((hub.ticket)(room_id)) } else { None }
+  match read()? {
+    None -> Ok(None)
+    Some((r, p)) -> match ticket {
+      None -> Ok(Some(Polled { room = r, page = p, waited = false, retry_ms = if wait_ms > 0 && not news(p, after) { REFUSED_RETRY_MS } else { 0 } }))
+      Some(tk) -> if news(p, after) { Ok(Some(Polled { room = r, page = p, waited = false, retry_ms = 0 })) }
+      else if not (hub.enter)(source, max_total, max_each) { Ok(Some(Polled { room = r, page = p, waited = false, retry_ms = REFUSED_RETRY_MS })) }
+      else {
+        let woke = (tk.wait)(wait_ms)
+        (hub.leave)(source)
+        if woke { pause(COALESCE_MS) }
+        match read()? {
+          None -> Ok(None)
+          Some((r2, p2)) -> Ok(Some(Polled { room = r2, page = p2, waited = true, retry_ms = 0 }))
+        }
+      }
+    }
+  }
+}
+
+fn pause_real(ms: Int) -> Unit !io = io.with_clock_real(() => sleep_ms(ms))
+
+fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
   let slug = fenced(param(req, "slug"))?
   let limit = fenced(query_int_bounded(req, "limit", 50, 1, 100, fmt = fastapi_errors()))?
   let before = fenced(query_int_bounded(req, "before", 0, 1, 9000000000000000000, fmt = fastapi_errors()))?
@@ -156,22 +211,26 @@ fn messages(a: Auth) -> Handler = req => {
   let after = fenced(query_int_bounded(req, "after", 0, 0, 9000000000000000000, fmt = fastapi_errors()))?
   let wait = fenced(query_int_bounded(req, "wait", 0, 0, 25, fmt = fastapi_errors()))?
   if has_after && query(req, "before") != None { return Err(no_store(http_error(422, "after 与 before 不能同时给"))) }
-  let room = open_room(a, slug)?
-  let page = db(a, () => load_page(room.id, limit, before, after, has_after))?
-  match page {
+  let (room, conf) = open_room(a, slug)?
+  # Only an incremental read can wait; the source is only needed to count the waiter.
+  let waits = has_after && wait > 0
+  let source = if waits { source_of(req)? } else { "" }
+  let wait_s = if wait < repo_chat.setting(conf, "max_wait_s") { wait } else { repo_chat.setting(conf, "max_wait_s") }
+  let read = () => db(a, () => load_page(room.id, limit, before, after, has_after))
+  let got = poll(hub, source, room.id, after, if waits { wait_s * 1000 } else { 0 }, repo_chat.setting(conf, "max_waiters"), repo_chat.setting(conf, "max_waiters_per_source"), read, pause_real)?
+  match got {
     None -> Err(refusal(chat.gated()))
-    Some((r, p)) -> Ok(reply(obj([
-      ("items", JArr(map(p.items, m => repo_chat.message_json(m, false)))),
-      ("cursor", jint(p.cursor)), ("more", jbool(p.more)), ("more_before", jbool(p.more_before)),
-      ("reset", jbool(p.reset)), ("gap", jbool(p.gap)),
-      # Long polling is not wired yet: a request that asks to wait is told to come back.
-      ("waited", jbool(false)), ("retry_ms", jint(if wait > 0 { 3000 } else { 0 })),
-      ("room", obj([("state", JStr(r.state)), ("name", JStr(r.name)), ("topic", JStr(r.topic)), ("slowmode_s", jint(r.slowmode_s))])),
+    Some(g) -> Ok(reply(obj([
+      ("items", JArr(map(g.page.items, m => repo_chat.message_json(m, false)))),
+      ("cursor", jint(g.page.cursor)), ("more", jbool(g.page.more)), ("more_before", jbool(g.page.more_before)),
+      ("reset", jbool(g.page.reset)), ("gap", jbool(g.page.gap)),
+      ("waited", jbool(g.waited)), ("retry_ms", jint(g.retry_ms)),
+      ("room", obj([("state", JStr(g.room.state)), ("name", JStr(g.room.name)), ("topic", JStr(g.room.topic)), ("slowmode_s", jint(g.room.slowmode_s))])),
     ])))
   }
 }
 
-fn post_message(a: Auth) -> Handler = req => {
+fn post_message(a: Auth, hub: ChatHub) -> Handler = req => {
   let slug = fenced(param(req, "slug"))?
   let key = member_key(req)?
   let source = source_of(req)?
@@ -182,6 +241,8 @@ fn post_message(a: Auth) -> Handler = req => {
   let now = system_s()
   match db(a, () => chat.post(a.secret, source, slug, key, nick, text, cid, now))? {
     Ok(p) -> {
+      # After the commit, so a woken poll finds the row; a replay changed nothing.
+      if not p.replay { (hub.notify)(p.message.room_id) }
       let j = obj([("message", repo_chat.message_json(p.message, false)), ("cursor", jint(p.message.seq))])
       Ok(plain(json_response(if p.replay { 200 } else { 201 }, j)))
     }
@@ -189,9 +250,9 @@ fn post_message(a: Auth) -> Handler = req => {
   }
 }
 
-pub fn routes(a: Auth) -> List[Route] = [
+pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
   route_get("/api/chat/rooms", list_rooms(a)),
   route_get("/api/chat/rooms/{slug}", get_room(a)),
-  route_get("/api/chat/rooms/{slug}/messages", messages(a)),
-  body_limit(route_post("/api/chat/rooms/{slug}/messages", post_message(a)), 8192),
+  route_get("/api/chat/rooms/{slug}/messages", messages(a, hub)),
+  body_limit(route_post("/api/chat/rooms/{slug}/messages", post_message(a, hub)), 8192),
 ]

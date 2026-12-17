@@ -1,5 +1,6 @@
 use db/jdbc.{DbConn, open, with_jdbc}
-use db/sql.{exec, PInt}
+use db/sql.{exec, PInt, PStr, ColStr, str_at}
+use db/sql
 
 fn mem() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
@@ -114,4 +115,141 @@ test "tombstones travel through an incremental read" {
   assert p.items[0].id == 2
   assert p.items[0].deleted_at == Some(5000)
   assert p.cursor == r2.seq
+}
+
+# ---- long polling: the order of ticket, read, wait and read is the contract ----
+
+fn note(log: DbConn, what: String) -> Unit !io = {
+  let _n = must(with_jdbc(log, () => exec("insert into ev(what) values(?)", [PStr(what)])))
+  ()
+}
+
+fn events(log: DbConn) -> List[String] !io =
+  map(must(with_jdbc(log, () => sql.query("select what from ev order by n", [], [ColStr]))), r => str_at(r, 0))
+
+# A hub that logs every call. `wait` returns `woke` after running `during`, which
+# stands in for the post that arrives while the request is parked.
+fn spy_hub(log: DbConn, admit: Bool, woke: Bool, during: fn() -> Unit !io) -> ChatHub = ChatHub {
+  ticket = _room => { note(log, "ticket")
+    Ticket { wait = _ms => { note(log, "wait")
+      during()
+      woke } } },
+  notify = _room => (),
+  enter = (_s, _t, _e) => { note(log, "enter")
+    admit },
+  leave = _s => note(log, "leave"),
+  waiting = _room => 0,
+}
+
+fn spy_log() -> DbConn !io = {
+  let l = open("jdbc:sqlite::memory:")
+  let _t = must(with_jdbc(l, () => exec("create table ev(n integer primary key autoincrement, what text)", [])))
+  l
+}
+
+fn reader(c: DbConn, log: DbConn, after: Int) -> fn() -> Result[Option[(Room, Page)], HttpError] !io = () => {
+  note(log, "read")
+  match db_read(c, after) { Ok(v) -> Ok(v)
+    Err(e) -> Err(http_error(500, e)) }
+}
+
+fn db_read(c: DbConn, after: Int) -> Result[Option[(Room, Page)], String] !io = with_jdbc(c, () => load_page(1, 50, 0, after, true))
+
+fn no_pause(log: DbConn) -> fn(Int) -> Unit !io = ms => note(log, "pause${ms}")
+
+fn run_poll(hub: ChatHub, c: DbConn, log: DbConn, after: Int, wait_ms: Int, max_total: Int) -> Polled !io =
+  match poll(hub, "src", 1, after, wait_ms, max_total, 6, reader(c, log, after), no_pause(log)) {
+    Ok(Some(g)) -> g
+    _ -> panic("poll failed")
+  }
+
+fn add_message(c: DbConn, seq: Int) -> Unit !io = {
+  let _m = must(with_jdbc(c, () => exec("insert into chat_messages(room_id,seq,kind,nick,tag,body,member_digest,source_digest,created_at) values(1,?,'msg','n','t','late','m','s',9999)", [PInt(seq)])))
+  let _r = must(with_jdbc(c, () => exec("update chat_rooms set seq=? where id=1", [PInt(seq)])))
+  ()
+}
+
+test "a long poll takes its ticket before the first read and re-reads after the wait" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => add_message(c, 4))
+  let g = run_poll(hub, c, log, 3, 5000, 300)
+  assert events(log) == ["ticket", "read", "enter", "wait", "leave", "pause150", "read"]
+  assert g.waited
+  assert g.retry_ms == 0
+  assert bodies(g.page) == ["late"]
+  assert g.page.cursor == 4
+}
+
+test "a message that lands between the ticket and the first read is returned without waiting" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => ())
+  # the room is ahead of the cursor: the first read already has news
+  let g = run_poll(hub, c, log, 1, 5000, 300)
+  assert events(log) == ["ticket", "read"]
+  assert not g.waited
+  assert g.retry_ms == 0
+  assert len(g.page.items) == 2
+}
+
+test "a wait that times out re-reads without the coalescing pause" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, false, () => ())
+  let g = run_poll(hub, c, log, 3, 5000, 300)
+  assert events(log) == ["ticket", "read", "enter", "wait", "leave", "read"]
+  assert g.waited
+  assert len(g.page.items) == 0
+}
+
+test "wait zero never takes a ticket, enters or waits" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => ())
+  let g = run_poll(hub, c, log, 3, 0, 300)
+  assert events(log) == ["read"]
+  assert not g.waited
+  assert g.retry_ms == 0
+}
+
+test "a refused admission answers at once with a retry hint and never waits" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, false, true, () => ())
+  let g = run_poll(hub, c, log, 3, 5000, 300)
+  assert events(log) == ["ticket", "read", "enter"]
+  assert not g.waited
+  assert g.retry_ms == 5000
+}
+
+test "waiting switched off in the settings takes no ticket and tells the client to come back" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => ())
+  let g = run_poll(hub, c, log, 3, 5000, 0)
+  assert events(log) == ["read"]
+  assert not g.waited
+  assert g.retry_ms == 5000
+}
+
+test "a room deleted while parked ends the poll as gone and still frees the waiter slot" {
+  let c = mem()
+  let _r = fill(c, 3)
+  let log = spy_log()
+  let hub = spy_hub(log, true, true, () => {
+    let _d = must(with_jdbc(c, () => exec("delete from chat_rooms where id=1", [])))
+    ()
+  })
+  match poll(hub, "src", 1, 3, 5000, 300, 6, reader(c, log, 3), no_pause(log)) {
+    Ok(None) -> { }
+    _ -> { assert false }
+  }
+  assert events(log) == ["ticket", "read", "enter", "wait", "leave", "pause150", "read"]
 }
