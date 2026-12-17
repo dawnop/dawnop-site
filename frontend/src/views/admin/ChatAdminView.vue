@@ -1,7 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
-import { RefreshRight } from '@element-plus/icons-vue'
+import { RefreshRight, Lock } from '@element-plus/icons-vue'
+import { ElMessageBox } from 'element-plus'
 import { chatAdmin as api } from '../../api/chatApi'
 import { confirmDanger } from '../../utils/confirm'
 import { fmtBytes, fmtDateTime } from '../../utils/format'
@@ -59,6 +60,8 @@ const dialog = ref(false)
 const editing = ref(null) // 正在编辑的房间；null = 新建
 const saving = ref(false)
 const blank = () => ({
+  kind: 'public',
+  password: '',
   slug: '',
   name: '',
   topic: '',
@@ -71,10 +74,42 @@ const blank = () => ({
 })
 const form = ref(blank())
 
-function openCreate() {
+// Crockford base32，10 位约 50 位熵，显示为 xxxxx-xxxxx
+const B32 = '0123456789abcdefghjkmnpqrstvwxyz'
+function randomB32(n) {
+  const bytes = new Uint8Array(n)
+  crypto.getRandomValues(bytes)
+  return [...bytes].map((b) => B32[b % 32]).join('')
+}
+function genPassword() {
+  const s = randomB32(10)
+  return `${s.slice(0, 5)}-${s.slice(5)}`
+}
+let listedPassword = false
+let slowPassword = 3
+async function openCreate() {
   editing.value = null
   form.value = blank()
   dialog.value = true
+  try {
+    const st = await api.settings()
+    listedPassword = !!st.listed_password
+    slowPassword = st.slowmode_password ?? 3
+  } catch {
+    listedPassword = false
+  }
+}
+function onKind(kind) {
+  const f = form.value
+  if (kind === 'password') {
+    f.listed = listedPassword
+    f.slowmode_s = slowPassword
+    if (!f.slug) f.slug = 'r-' + randomB32(8)
+    if (!f.password) f.password = genPassword()
+  } else {
+    f.listed = true
+    f.slowmode_s = 3
+  }
 }
 function openEdit(r) {
   editing.value = r
@@ -102,13 +137,17 @@ async function save() {
     const body = { ...f, name: f.name.trim(), topic: f.topic.trim() }
     if (editing.value) {
       delete body.slug
+      delete body.kind
+      delete body.password
       await api.updateRoom(editing.value.id, body)
     } else {
       body.slug = body.slug.trim()
+      if (body.kind !== 'password') delete body.password
       await api.createRoom(body)
     }
     ElMessage.success('已保存')
     dialog.value = false
+    if (!editing.value && f.kind === 'password') showSecret(body.slug, f.password)
     reload()
   } catch {
     /* 拦截器已提示 */
@@ -116,6 +155,88 @@ async function save() {
     saving.value = false
   }
 }
+// ---- 密码：一次性展示 / 修改 / 去掉 / 请出 ----
+const secret = ref(null) // {link, password}
+function showSecret(slug, password) {
+  secret.value = { link: `${location.origin}/chat/${slug}`, password }
+}
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动选择')
+  }
+}
+const pwDialog = ref(null) // {room, password}
+function openPassword(r) {
+  pwDialog.value = { room: r, password: genPassword() }
+}
+async function savePassword() {
+  const { room, password } = pwDialog.value
+  if (!password.trim()) return
+  if (room.kind === 'password') {
+    const ok = await confirmDanger('所有人需要输入新密码。', '修改密码', {
+      confirmText: '修改',
+      danger: false,
+    })
+    if (!ok) return
+  }
+  saving.value = true
+  try {
+    await api.setPassword(room.id, password)
+    pwDialog.value = null
+    showSecret(room.slug, password)
+    reload()
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    saving.value = false
+  }
+}
+async function evict(r) {
+  const ok = await confirmDanger(
+    '所有人需要重新输入密码，密码不变。',
+    `请出「${r.name}」的所有人`,
+    {
+      confirmText: '请出',
+    },
+  )
+  if (!ok) return
+  try {
+    await api.evictRoom(r.id)
+    ElMessage.success('已请出')
+    reload()
+  } catch {
+    /* 同上 */
+  }
+}
+async function clearPassword(r) {
+  try {
+    await ElMessageBox.prompt(
+      `去掉密码后，房间里的全部历史消息对任何人可见。输入房间名「${r.name}」确认。`,
+      '去掉密码',
+      {
+        type: 'warning',
+        confirmButtonText: '去掉密码',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+        inputValidator: (v) => v === r.name || '房间名不符',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await api.setPassword(r.id, null)
+    ElMessage.success('已去掉密码')
+    reload()
+  } catch {
+    /* 同上 */
+  }
+}
+const pwdAction = (cmd, r) => ({ password: openPassword, evict, clear: clearPassword })[cmd]?.(r)
+
 async function toggleLock(r) {
   const locking = r.state !== 'locked'
   try {
@@ -194,9 +315,15 @@ async function say() {
             </el-table-column>
             <el-table-column prop="slug" label="slug" width="110" show-overflow-tooltip />
             <el-table-column label="类型" width="72">
-              <template #default="{ row }">{{
-                row.kind === 'password' ? '密码' : '公开'
-              }}</template>
+              <template #default="{ row }">
+                <span
+                  v-if="row.kind === 'password'"
+                  class="ca-lock"
+                  :title="row.pw_changed_at ? `密码更新于 ${fmtDateTime(row.pw_changed_at)}` : ''"
+                  ><el-icon><Lock /></el-icon>密码</span
+                >
+                <template v-else>公开</template>
+              </template>
             </el-table-column>
             <el-table-column label="列表" width="62">
               <template #default="{ row }">{{ row.listed ? '是' : '否' }}</template>
@@ -221,13 +348,34 @@ async function say() {
             <el-table-column label="最近发言" width="156">
               <template #default="{ row }">{{ fmtDateTime(row.last_msg_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="230" fixed="right">
+            <el-table-column label="操作" width="300" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
                 <el-button link type="primary" @click="toggleLock(row)">
                   {{ row.state === 'locked' ? '解锁' : '锁定' }}
                 </el-button>
                 <el-button link type="primary" @click="purge(row)">清空</el-button>
+                <el-dropdown
+                  class="ca-dd"
+                  v-if="row.slug !== 'board' || row.kind === 'password'"
+                  trigger="click"
+                  @command="(c) => pwdAction(c, row)"
+                >
+                  <el-button link type="primary">密码</el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="password">{{
+                        row.kind === 'password' ? '修改密码' : '设置密码'
+                      }}</el-dropdown-item>
+                      <el-dropdown-item v-if="row.kind === 'password'" command="evict"
+                        >全员请出</el-dropdown-item
+                      >
+                      <el-dropdown-item v-if="row.kind === 'password'" command="clear"
+                        >去掉密码</el-dropdown-item
+                      >
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
                 <el-button
                   link
                   type="danger"
@@ -285,8 +433,25 @@ async function say() {
       :width="isMobile ? '94%' : '520px'"
     >
       <el-form :model="form" label-width="104px" :label-position="isMobile ? 'top' : 'right'">
+        <el-form-item v-if="!editing" label="类型">
+          <el-radio-group v-model="form.kind" @change="onKind">
+            <el-radio-button value="public">公开</el-radio-button>
+            <el-radio-button value="password">密码</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="!editing && form.kind === 'password'" label="密码">
+          <div class="ca-pw">
+            <el-input v-model="form.password" maxlength="128" aria-label="房间密码" />
+            <el-button @click="form.password = genPassword()">生成</el-button>
+          </div>
+        </el-form-item>
         <el-form-item v-if="!editing" label="slug">
-          <el-input v-model="form.slug" maxlength="32" placeholder="地址里的名字，如 dawn" />
+          <div class="ca-pw">
+            <el-input v-model="form.slug" maxlength="32" placeholder="地址里的名字，如 dawn" />
+            <el-button v-if="form.kind === 'password'" @click="form.slug = 'r-' + randomB32(8)"
+              >随机</el-button
+            >
+          </div>
         </el-form-item>
         <el-form-item label="名称">
           <el-input v-model="form.name" maxlength="40" />
@@ -332,10 +497,95 @@ async function say() {
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      :model-value="!!pwDialog"
+      :title="pwDialog?.room.kind === 'password' ? '修改密码' : '设置密码'"
+      :width="isMobile ? '94%' : '420px'"
+      @update:model-value="pwDialog = null"
+    >
+      <div v-if="pwDialog" class="ca-pw">
+        <el-input v-model="pwDialog.password" maxlength="128" aria-label="新密码" />
+        <el-button @click="pwDialog.password = genPassword()">生成</el-button>
+      </div>
+      <template #footer>
+        <el-button @click="pwDialog = null">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="saving"
+          :disabled="!pwDialog?.password.trim()"
+          @click="savePassword"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      :model-value="!!secret"
+      title="房间已加密"
+      :width="isMobile ? '94%' : '460px'"
+      @update:model-value="secret = null"
+    >
+      <template v-if="secret">
+        <p class="ca-secret-tip">链接与密码分开发送。关闭后无法再看到密码。</p>
+        <div class="ca-secret">
+          <span class="ca-secret-label">链接</span>
+          <code>{{ secret.link }}</code>
+          <el-button size="small" @click="copy(secret.link)">复制</el-button>
+        </div>
+        <div class="ca-secret">
+          <span class="ca-secret-label">密码</span>
+          <code>{{ secret.password }}</code>
+          <el-button size="small" @click="copy(secret.password)">复制</el-button>
+        </div>
+      </template>
+      <template #footer>
+        <el-button type="primary" @click="secret = null">完成</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style>
+.ca-dd {
+  margin: 0 12px;
+  vertical-align: baseline;
+}
+.ca-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ca-pw {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.ca-secret-tip {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ca-secret {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ca-secret-label {
+  flex: none;
+  width: 32px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ca-secret code {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
 .chat-admin > .el-card + .el-card {
   margin-top: 16px;
 }

@@ -187,6 +187,14 @@ const sections = [
       { key: 'chat_slowmode_password', label: '密码房默认慢速', min: 0, max: 3600, unit: '秒' },
       { key: 'chat_room_token_days', label: '房间令牌有效期', min: 1, max: 30, unit: '天' },
       {
+        key: 'chat_listed_password',
+        label: '新密码房进列表',
+        switch: true,
+        min: 0,
+        max: 1,
+        tip: '建密码房时的默认值，关闭则只能凭链接进入。',
+      },
+      {
         key: 'chat_guest_create',
         label: '访客建房',
         switch: true,
@@ -204,9 +212,71 @@ const sections = [
       },
       { key: 'chat_max_waiters_per_source', label: '单来源等待名额', min: 1, max: 50, unit: '个' },
       { key: 'chat_max_wait_s', label: '单次最长等待', min: 0, max: 60, unit: '秒' },
+      {
+        key: 'chat_join_room_source_minute',
+        label: '入房尝试 / 房间 / 来源 / 分钟',
+        min: 1,
+        max: 60,
+        unit: '次',
+        advanced: true,
+      },
+      {
+        key: 'chat_join_room_source_day',
+        label: '入房尝试 / 房间 / 来源 / 天',
+        min: 1,
+        max: 2000,
+        unit: '次',
+        advanced: true,
+      },
+      {
+        key: 'chat_join_source_minute',
+        label: '入房尝试 / 来源 / 分钟',
+        min: 1,
+        max: 600,
+        unit: '次',
+        advanced: true,
+      },
+      {
+        key: 'chat_join_source_day',
+        label: '入房尝试 / 来源 / 天',
+        min: 1,
+        max: 20000,
+        unit: '次',
+        advanced: true,
+      },
+      {
+        key: 'chat_join_room_fail_hour',
+        label: '单房错误密码 / 小时',
+        min: 1,
+        max: 1000,
+        unit: '次',
+        advanced: true,
+        tip: '全部来源合计，满了该房暂停验证。',
+      },
+      {
+        key: 'chat_join_fail_global_minute',
+        label: '全站错误密码 / 分钟',
+        min: 1,
+        max: 6000,
+        unit: '次',
+        advanced: true,
+      },
+      {
+        key: 'chat_join_hash_global_minute',
+        label: '全站密码校验 / 分钟',
+        min: 1,
+        max: 2000,
+        unit: '次',
+        advanced: true,
+        tip: 'CPU 上限，满了暂停入房。调到 1 可近似关闭新入房。',
+      },
     ],
   },
 ]
+const advancedOpen = reactive({})
+const hasAdvanced = (section) => section.fields.some((f) => f.advanced)
+const shownFields = (section) =>
+  section.fields.filter((f) => !f.advanced || advancedOpen[section.key])
 const sourceOf = (s) => (s.key === 'paste' || s.key === 'chat' ? s.key : 'admin')
 const CHAT_PREFIX = 'chat_'
 let chatRaw = {}
@@ -329,7 +399,7 @@ onMounted(async () => {
         @submit.prevent="save(section)"
       >
         <div class="settings-fields">
-          <el-form-item v-for="field in section.fields" :key="field.key" :label="field.label">
+          <el-form-item v-for="field in shownFields(section)" :key="field.key" :label="field.label">
             <el-switch
               v-if="field.switch"
               v-model="form[field.key]"
@@ -367,6 +437,14 @@ onMounted(async () => {
             </template>
           </el-form-item>
         </div>
+        <el-button
+          v-if="hasAdvanced(section)"
+          link
+          type="primary"
+          class="settings-advanced"
+          @click="advancedOpen[section.key] = !advancedOpen[section.key]"
+          >{{ advancedOpen[section.key] ? '收起高级' : '高级：入房限流' }}</el-button
+        >
         <footer class="settings-footer">
           <span class="save-state" :class="{ 'is-dirty': dirty(section) }">{{
             dirty(section) ? '未保存' : ready[section.key] ? '已保存' : '加载中'
@@ -453,6 +531,9 @@ onMounted(async () => {
   color: var(--muted);
   line-height: 1.6;
   font-size: 12px;
+}
+.settings-advanced {
+  margin-bottom: 8px;
 }
 .settings-footer {
   border-top: 1px solid var(--border);
