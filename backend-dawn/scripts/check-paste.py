@@ -23,15 +23,28 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def within_minute(seconds):
-    """Sleep into the next UTC minute unless `seconds` still fit in this one.
+def within(period, seconds):
+    """Sleep past the next UTC `period` boundary unless `seconds` still fit before it.
 
-    The throttle windows are keyed by UTC minute, so a burst or a pin that
-    straddles a boundary sees a fresh window and a 429 turns into a 403.
+    The throttle windows are keyed by UTC minute, hour or day, so a burst or a
+    pin that straddles a boundary sees a fresh window and a 429 turns into a
+    403 (or 200).
     """
-    left = 60 - time.time() % 60
+    left = period - time.time() % period
     if left < seconds:
         time.sleep(left + 0.2)
+
+
+def within_minute(seconds):
+    within(60, seconds)
+
+
+def within_hour(seconds):
+    within(3600, seconds)
+
+
+def within_day(seconds):
+    within(86400, seconds)
 
 
 def main():
@@ -686,7 +699,8 @@ def main():
             assert post("x", password=None, source=s)["has_password"] is False
             # Guessing is throttled per (paste, source), before bcrypt, and survives a restart.
             guess_src = "203.0.113.5"
-            within_minute(10)
+            within_minute(20)
+            within_day(30)
             codes = [
                 fetch(
                     "/" + lk["id"] + "/unlock",
@@ -759,6 +773,7 @@ def main():
             sql("delete from paste_budgets where source like 'unlock-%'")
             # Distributed guessing: wrong guesses on one paste from many sources cool that
             # paste down for the hour, right passwords included, and nothing else.
+            within_hour(30)
             cd = post("cooling body", password="cooldown-pw", source=s)
             cd2 = post("other body", password="cooldown-pw", source=s)
             for i in range(5):
@@ -811,6 +826,7 @@ def main():
             )
             # A tripped global fuse never refuses a right password: guesses at nothing get
             # the usual 403, honest readers of a paste that is not itself cooling get in.
+            within_day(30)
             sql("delete from paste_budgets where source='unlock-g'")
             sql(
                 "insert into paste_budgets(day,source,count,bytes,minute,minute_count) values(?,?,?,?,?,?)",
