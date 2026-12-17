@@ -1,15 +1,8 @@
 // dawnnet 客户端的发布信息，公开下载页 /net 的唯一数据源。
 // 发新版客户端时同改 DAWNNET_VERSION 与 client/VERSION（CI 校验一致）（并把产物与 SHA256SUMS 传到对应 CDN 目录）。
 
-export const DAWNNET_VERSION = '0.2.1'
+export const DAWNNET_VERSION = '0.3.0'
 export const DAWNNET_CDN = 'https://cdn.dawnop.com/dawnnet'
-
-// Windows 版是否内嵌 EasyTier。官方 Windows 包里的 Packet.dll 属于 Npcap，许可禁止未授权
-// 再分发；关闭 faketcp 特性也去不掉这个依赖（v2.6.4 在 Windows 上无条件调用 pnet，不止
-// faketcp 用到它），故 Windows 版不内嵌 easytier，详见 client/THIRD_PARTY/README.md。
-// 但 Tailcat 远程控制（remote / connect）不需要 EasyTier，所以 Windows 版照常提供下载，
-// 页面只对组网（join）说明需自备 easytier。
-export const DAWNNET_WINDOWS_BUNDLED = false
 
 // 与 client/scripts/build.sh 产出的文件名一一对应：dawnnet-<os>-<arch>[.exe]
 export const DAWNNET_PLATFORMS = [

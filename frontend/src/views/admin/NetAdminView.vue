@@ -1,7 +1,7 @@
 <script setup>
-// 组网管理：签发 / 吊销 8 位入网码，查看已入网设备并可踢出。
-// 入网码交给持有者，由客户端换一把设备凭据；这里只管发码与管人。
-import { ref, reactive, computed, onMounted } from 'vue'
+// 入网码管理：签发 / 吊销 8 位入网码，查看远程会话并可强制关闭。
+// 入网码交给持有者，由客户端 dawnnet remote 公布本机；这里只管发码与管会话。
+import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { RefreshRight, Plus, MoreFilled } from '@element-plus/icons-vue'
 import { netApi } from '../../api'
@@ -13,14 +13,10 @@ import { fmtDateTime } from '../../utils/format'
 const isMobile = useIsMobile()
 
 const tokens = ref([])
-const devices = ref([])
 const remotes = ref([])
 const loading = ref(true)
-// 入网码接口 503 = EasyTier 与中继都没配，页面只给提示；
-// 设备（EasyTier）与远程会话（中继）两半各自 503 时只隐藏对应卡片
+// 接口 503 = 远程控制的中继没配，页面只给提示
 const unavailable = ref(false)
-const devicesOff = ref(false)
-const remotesOff = ref(false)
 
 const STATUS = {
   active: { text: '有效', type: 'primary' },
@@ -29,8 +25,6 @@ const STATUS = {
   exhausted: { text: '次数用完', type: 'warning' },
 }
 const statusOf = (s) => STATUS[s] || { text: s || '未知', type: 'info' }
-const deviceStatus = (s) =>
-  s === 'active' ? { text: '凭据有效', type: 'primary' } : { text: '凭据已过期', type: 'info' }
 
 const REMOTE_STATUS = {
   active: { text: '在线', type: 'success' },
@@ -50,19 +44,11 @@ function ago(sec) {
 async function load() {
   loading.value = true
   unavailable.value = false
-  // 三组接口分开取：各自被 503 时只关掉自己那一块
-  const [t, d, r] = await Promise.allSettled([
-    netApi.listTokens(),
-    netApi.listDevices(),
-    netApi.listRemotes(),
-  ])
+  // 两组接口分开取；其余错误由拦截器提示
+  const [t, r] = await Promise.allSettled([netApi.listTokens(), netApi.listRemotes()])
   const off = (x) => x.status === 'rejected' && x.reason?.response?.status === 503
-  // 其余错误由拦截器提示
   if (t.status === 'fulfilled') tokens.value = t.value
   else if (off(t)) unavailable.value = true
-  devicesOff.value = off(d)
-  remotesOff.value = off(r)
-  if (d.status === 'fulfilled') devices.value = d.value
   if (r.status === 'fulfilled') remotes.value = r.value
   loading.value = false
 }
@@ -82,9 +68,6 @@ async function closeRemoteRow(row) {
   }
   load()
 }
-
-// token 以 XXXX-XXXX 显示，设备按所用入网码的备注标注来源
-const noteOfToken = (id) => tokens.value.find((t) => t.id === id)?.note || ''
 
 async function copy(text, done = '已复制') {
   try {
@@ -135,7 +118,7 @@ async function submitCreate() {
 
 async function revoke(row) {
   const ok = await confirmDanger(
-    `吊销入网码 ${row.token} 后不能再用来加入；已入网的设备不受影响，需在下方单独移除。`,
+    `吊销入网码 ${row.token} 后不能再用来公布或查询；已在线的会话会在下一次心跳时结束。`,
     '吊销入网码',
     { confirmText: '吊销' },
   )
@@ -148,40 +131,6 @@ async function revoke(row) {
   }
   load()
 }
-
-async function removeDevice(row) {
-  const ok = await confirmDanger(
-    `移除设备「${row.name}」：撤销它的凭据（约 5 秒内断线）并删除记录。`,
-    '移除设备',
-    { confirmText: '移除' },
-  )
-  if (!ok) return
-  try {
-    await netApi.deleteDevice(row.id)
-    ElMessage.success('已移除')
-  } catch (e) {
-    // 节点不可达（502/504）时凭据可能仍有效，让管理员明确选择是否只删记录
-    const status = e?.response?.status
-    if (status === 502 || status === 504) {
-      const force = await confirmDanger(
-        '组网节点没有响应，凭据未能撤销，设备可能仍能入网。仍要删除记录吗？',
-        '节点不可达',
-        { confirmText: '仍然删除' },
-      )
-      if (force) {
-        try {
-          await netApi.deleteDevice(row.id, true)
-          ElMessage.warning('记录已删除，凭据未撤销')
-        } catch {
-          // 拦截器已提示
-        }
-      }
-    }
-  }
-  load()
-}
-
-const empty = computed(() => !tokens.value.length && !devices.value.length)
 
 function tokenCmd(cmd, row) {
   if (cmd === 'copy') copy(row.token)
@@ -197,8 +146,8 @@ onMounted(load)
       v-if="unavailable"
       type="warning"
       :closable="false"
-      title="组网功能未配置"
-      description="服务器既没有配置 EasyTier（EASYTIER_CLI、EASYTIER_NETWORK_NAME、EASYTIER_PEERS），也没有配置远程控制的中继（TAILCAT_DERP_HOST、TAILCAT_DERP_PORT），入网码、设备与远程会话暂不可用。"
+      title="远程控制未配置"
+      description="服务器没有配置远程控制的中继（TAILCAT_DERP_HOST、TAILCAT_DERP_PORT），入网码与远程会话暂不可用。"
     />
     <template v-else>
       <el-card shadow="never">
@@ -206,7 +155,7 @@ onMounted(load)
           <div class="toolbar">
             <span class="title">入网码</span>
             <span class="muted tip"
-              >持有者用客户端 dawnnet join 换取设备凭据，或 dawnnet remote 公布本机供远程连接</span
+              >持有者用客户端 dawnnet remote 公布本机，管理员用 dawnnet connect 连过来</span
             >
             <router-link to="/admin/settings?section=net" class="defaults-link"
               >默认值与授权公钥</router-link
@@ -294,7 +243,7 @@ onMounted(load)
         </div>
       </el-card>
 
-      <el-card v-if="!remotesOff" shadow="never" class="devices">
+      <el-card shadow="never" class="remotes">
         <template #header>
           <div class="toolbar">
             <span class="title">远程会话</span>
@@ -360,76 +309,6 @@ onMounted(load)
           </div>
         </div>
       </el-card>
-
-      <el-card v-if="!devicesOff" shadow="never" class="devices">
-        <template #header>
-          <div class="toolbar">
-            <span class="title">已入网设备</span>
-            <span class="muted tip">共 {{ devices.length }} 台</span>
-          </div>
-        </template>
-        <el-table
-          v-if="!isMobile"
-          v-loading="loading"
-          :data="devices"
-          border
-          empty-text="还没有设备入网"
-        >
-          <el-table-column label="设备名" min-width="160" show-overflow-tooltip prop="name" />
-          <el-table-column label="设备 ID" width="150" show-overflow-tooltip>
-            <template #default="{ row }"
-              ><code class="code">{{ row.device_id.slice(0, 12) }}</code></template
-            >
-          </el-table-column>
-          <el-table-column label="入网码备注" min-width="120" show-overflow-tooltip>
-            <template #default="{ row }">{{ noteOfToken(row.token_id) || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="凭据" width="130">
-            <template #default="{ row }">
-              <el-tag :type="deviceStatus(row.status).type" size="small" disable-transitions>{{
-                deviceStatus(row.status).text
-              }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="凭据到期" width="150">
-            <template #default="{ row }">{{ fmtDateTime(row.expires_at) }}</template>
-          </el-table-column>
-          <el-table-column label="加入时间" width="150">
-            <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="90" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="danger" @click="removeDevice(row)">移除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <div v-else v-loading="loading" class="m-list">
-          <el-empty
-            v-if="!devices.length && !loading"
-            description="还没有设备入网"
-            :image-size="80"
-          />
-          <div v-for="row in devices" :key="row.id" class="m-row">
-            <div class="m-info">
-              <div class="m-head">
-                <span class="m-label">{{ row.name }}</span>
-                <el-tag :type="deviceStatus(row.status).type" size="small" disable-transitions>{{
-                  deviceStatus(row.status).text
-                }}</el-tag>
-              </div>
-              <div class="muted m-line">
-                <code class="code">{{ row.device_id.slice(0, 12) }}</code> ·
-                {{ fmtDateTime(row.created_at) }} 加入
-              </div>
-            </div>
-            <el-button size="small" type="danger" plain @click="removeDevice(row)">移除</el-button>
-          </div>
-        </div>
-      </el-card>
-      <p v-if="empty && !loading" class="muted hint">
-        签发入网码后，把它发给要入网的人；他在客户端输入后设备会出现在这里。
-      </p>
     </template>
 
     <el-dialog
@@ -479,10 +358,6 @@ onMounted(load)
 }
 .muted {
   color: var(--muted);
-}
-.hint {
-  font-size: 0.85rem;
-  margin: 0;
 }
 .code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

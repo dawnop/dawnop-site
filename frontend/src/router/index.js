@@ -55,7 +55,7 @@ const routes = [
   {
     path: '/net',
     name: 'net',
-    meta: { title: '组网客户端' },
+    meta: { title: '远程控制客户端' },
     component: () => import('../views/NetView.vue'),
   },
 

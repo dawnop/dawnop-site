@@ -57,19 +57,11 @@ const sections = [
   },
   {
     key: 'net',
-    title: '组网',
-    hint: '入网码与设备凭据的默认值，创建入网码时预填；已签发的保持原值。授权公钥会随入网响应发给新设备。',
+    title: '入网码',
+    hint: '入网码的默认值，创建入网码时预填；已签发的保持原值。授权公钥会在远程控制登记时发给被控端。',
     fields: [
       { key: 'net_token_expiry_hours', label: '入网码有效期', min: 1, max: 720, unit: '小时' },
       { key: 'net_token_uses', label: '入网码可用次数', min: 1, max: 1000, unit: '次' },
-      {
-        key: 'net_device_ttl_days',
-        label: '设备凭据有效期',
-        min: 1,
-        max: 365,
-        unit: '天',
-        tip: '到期后设备需重新用入网码加入。',
-      },
       {
         key: 'net_authorized_keys',
         label: '远程控制授权公钥',

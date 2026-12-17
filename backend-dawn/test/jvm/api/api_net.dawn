@@ -1,10 +1,10 @@
 use std/str
 use std/bytes
-use site_core/util/errkind.{upstream, timeout}
-test "the join code is read from its header only, and once" {
+use site_core/util/errkind.{conflict}
+test "the code is read from its header only, and once" {
   let none: Map[String, List[String]] = map.empty()
   let base = Request {
-    method = "POST", path = "/api/net/join", raw_path = "/api/net/join", params = none,
+    method = "POST", path = "/api/net/remote/lookup", raw_path = "/api/net/remote/lookup", params = none,
     query = map.from([("token", ["t"])]),
     headers = map.from([("authorization", ["Bearer t"]), ("x-drop-token", ["t"])]),
     body = bytes.utf8(""), body_file = None, route = None,
@@ -24,42 +24,23 @@ test "each refusal kind has its own status" {
   assert refusal_error(Invalid("x")).status == 400
   assert refusal_error(Unprocessable("x")).status == 422
   assert net_error(Failed("database is locked")).status == 500
-  assert net_error(Failed(upstream("node refused"))).status == 502
-  assert net_error(Failed(timeout("node silent"))).status == 504
+  assert net_error(Failed(conflict("busy"))).status == 409
 }
 
-test "the joiner is told the status of a failure, never its text" {
-  let leaky = Failed(upstream("easytier-cli exited with status 1: /opt/secret/path"))
-  assert public_error(leaky).status == 502
+test "a public caller is told the status of a failure, never its text" {
+  let leaky = Failed("SQLITE_BUSY: /opt/secret/path")
+  assert public_error(leaky).status == 500
   assert not str.contains(public_error(leaky).message, "secret")
-  assert public_error(Failed(timeout("easytier-cli timed out after 15s"))).status == 504
-  assert public_error(Failed("SQLITE_BUSY")).status == 500
   assert public_error(Failed("SQLITE_BUSY")).message == "服务器内部错误"
-  # refusals are the joiner's to read and pass through as written
+  # refusals are the caller's to read and pass through as written
   assert public_error(Refused(Gone("加入码已过期"))).message == "加入码已过期"
-}
-
-test "an unconfigured node answers 503 before anything else runs" {
-  let off = EtConfig { cli = "", rpc = "127.0.0.1:15888", network_name = "", peers = [] }
-  let none: Map[String, List[String]] = map.empty()
-  let req = Request {
-    method = "POST", path = "/api/net/join", raw_path = "/api/net/join", params = none, query = none, headers = none,
-    body = bytes.utf8(""), body_file = None, route = None,
-  }
-  match serving(off, req, _r => { panic("the body must not run") }) {
-    Err(e) -> {
-      assert e.status == 503
-    }
-    Ok(_) -> { assert false }
-  }
 }
 
 test "an unavailable service answers 503" {
   assert refusal_error(Unavailable("x")).status == 503
 }
 
-test "the remote routes are gated by the relay settings, not by EasyTier" {
-  let et_off = EtConfig { cli = "", rpc = "127.0.0.1:15888", network_name = "", peers = [] }
+test "the net routes are gated by the relay settings" {
   let tc_off = TcConfig { derp_host = "", derp_port = 0, cert_pin = "", stun_port = 3478 }
   let tc_on = TcConfig { derp_host = "derp.example", derp_port = 8443, cert_pin = "", stun_port = 3478 }
   let none: Map[String, List[String]] = map.empty()
@@ -67,37 +48,35 @@ test "the remote routes are gated by the relay settings, not by EasyTier" {
     method = "POST", path = "/api/net/remote/register", raw_path = "/api/net/remote/register", params = none, query = none, headers = none,
     body = bytes.utf8(""), body_file = None, route = None,
   }
-  match serving_remote(et_off, tc_off, req, _r => { panic("the body must not run") }) {
+  match serving_remote(tc_off, req, _r => { panic("the body must not run") }) {
     Err(e) -> {
       assert e.status == 503
       assert e.headers == [("Cache-Control", "no-store")]
     }
     Ok(_) -> { assert false }
   }
-  match serving_remote(et_off, tc_on, req, _r => Ok(json_ok(JNull))) {
+  match serving_remote(tc_on, req, _r => Ok(json_ok(JNull))) {
     Ok(_r) -> { assert true }
     Err(_e) -> { assert false }
   }
   # a refusal from inside the route is not cacheable either
-  match serving_remote(et_off, tc_on, req, _r => Err(http_error(404, "x"))) {
+  match serving_remote(tc_on, req, _r => Err(http_error(404, "x"))) {
     Err(e) -> {
       assert e.status == 404
       assert e.headers == [("Cache-Control", "no-store")]
     }
     Ok(_) -> { assert false }
   }
-  # the codes themselves are served when either half is configured
-  match serving_codes(et_off, tc_on, req, _r => Ok(json_ok(JNull))) {
+  # the code-management routes depend on the same settings
+  match serving_codes(tc_on, req, _r => Ok(json_ok(JNull))) {
     Ok(_r) -> { assert true }
     Err(_e) -> { assert false }
   }
-  match serving_codes(et_off, tc_off, req, _r => { panic("the body must not run") }) {
-    Err(e) -> { assert e.status == 503 }
-    Ok(_) -> { assert false }
-  }
-  # devices still need EasyTier
-  match serving(et_off, req, _r => { panic("the body must not run") }) {
-    Err(e) -> { assert e.status == 503 }
+  match serving_codes(tc_off, req, _r => { panic("the body must not run") }) {
+    Err(e) -> {
+      assert e.status == 503
+      assert e.headers == []
+    }
     Ok(_) -> { assert false }
   }
 }

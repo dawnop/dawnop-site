@@ -1,4 +1,4 @@
-// Package sshd is a deliberately small SSH server for "dawnnet join --remote".
+// Package sshd is a deliberately small SSH server for "dawnnet remote".
 //
 // It accepts public-key logins from a fixed key set and offers exactly two
 // things on a session channel: "exec" (run one command, no terminal) and the

@@ -53,9 +53,7 @@ def go(*args, goos=None, goarch=None):
 
 
 def packages(goos, goarch):
-    out = go(
-        "list", "-deps", "-tags", "noembed", "-json", ".", goos=goos, goarch=goarch
-    )
+    out = go("list", "-deps", "-json", ".", goos=goos, goarch=goarch)
     dec = json.JSONDecoder()
     pos = 0
     while pos < len(out):

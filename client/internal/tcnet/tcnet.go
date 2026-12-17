@@ -1,5 +1,5 @@
 // Package tcnet is the Tailcat transport of "dawnnet remote" and "dawnnet
-// connect": an experimental alternative to the EasyTier network.
+// connect": remote control over the Tailcat transport.
 //
 // The remote side runs a tailcat.Server with an ephemeral identity and exposes
 // a net.Listener on virtual port SSHPort; dawnnet's own sshd (internal/sshd)
@@ -214,7 +214,7 @@ func probeRelay(ctx context.Context, s *tailcat.Server, d DERP, ks *tailcat.KeyS
 // CheckAddrRelay refuses an address whose embedded relay is not the one in d:
 // exactly one region with exactly one node, that node's host, port and
 // certificate pin equal to d's, and no switch that turns certificate checks
-// off. An address carries its own relay details and whoever holds a join code
+// off. An address carries its own relay details and whoever holds a code
 // can publish any address, so a client that dials one must first make sure it
 // would only talk to the site's relay.
 func CheckAddrRelay(addr tailcat.Addr, d DERP) error {

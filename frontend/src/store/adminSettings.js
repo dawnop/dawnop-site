@@ -16,7 +16,6 @@ const defaults = {
   drop_total_max_mb: 1024,
   net_token_expiry_hours: 24,
   net_token_uses: 1,
-  net_device_ttl_days: 30,
   net_authorized_keys: '',
 }
 export const adminSettings = reactive({ values: { ...defaults }, ready: false })

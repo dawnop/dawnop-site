@@ -1,5 +1,5 @@
-// Package tlsroots supplies the certificate pool used to talk to the join
-// service.
+// Package tlsroots supplies the certificate pool used to talk to the dawnop
+// server.
 //
 // Design: the pool is the union of the system roots and a small built-in set
 // (the ISRG roots that Let's Encrypt chains end in, see scripts/fetch-roots.sh).

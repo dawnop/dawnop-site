@@ -40,7 +40,7 @@ backend-dawn/   Dawn 后端。core/src 共享全部路由、业务与可移植 D
                 scripts/native-package 与 deploy/native-package.md 提供私有 SQLite 包、真单元验收和 0% 候选安装
 backend/        FastAPI 实现：回滚目标 + 契约参照
 frontend/       Vue 3 + Vite
-client/         dawnnet 组网客户端（Go，MIT；内置 EasyTier v2.6.4，LGPL-3.0）。构建与端到端见 client/README.md
+client/         dawnnet 远程控制客户端（Go，MIT；remote / connect）。构建与端到端见 client/README.md
 deploy/         nginx / systemd / 证书 / vaultwarden
 docs/           设计文档、文章、viz 组件
 scripts/        工具链解析（fetch-dawn.sh）+ 四个门禁：服务器身份 / Claude 署名 / 服务器

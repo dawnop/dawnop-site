@@ -88,11 +88,11 @@ dawnop-site/
 │   │   ├── router/ store/      # 公开+受保护路由 / 登录态与共享后台配置
 │   │   └── hljs.js setupMdEditor.js  # 按需高亮语言 / 编辑器初始化
 │   ├── package.json vite.config.js
-├── client/                     # dawnnet 组网客户端（Go，MIT）：join/status/leave，内嵌 EasyTier 与 --remote SSH
-│   ├── main.go internal/       # token 归一化、join 接口、et 参数与进程、sshd、state；roots.pem 内置 ISRG 根
-│   ├── scripts/                # fetch-easytier.sh（钉 v2.6.4 + sha256，二进制不入库）/ build.sh / fetch-roots.sh
-│   ├── e2e/                    # 本机端到端：真 easytier 服务节点 + 假 join 服务
-│   └── THIRD_PARTY/            # EasyTier LGPL-3.0 全文与源码地址、Go 依赖许可
+├── client/                     # dawnnet 远程控制客户端（Go，MIT）：remote / connect，Tailcat 传输 + 内置 SSH 服务
+│   ├── main.go cmd_remote.go internal/  # token 归一化、netapi（/api/net/remote 客户端）、sshd、tcnet；roots.pem 内置 ISRG 根
+│   ├── scripts/                # build.sh / fetch-roots.sh / third_party.py
+│   ├── e2e/                    # 本机端到端：真 derper + ssh/sftp（tailcat.sh）、真后端 jar（remote-r1.sh）
+│   └── THIRD_PARTY/            # Go 依赖许可
 ├── deploy/                     # nginx 配置不在本仓库，在 ~/workspace/dawnop-ops/（私有，不推送）
 │   ├── fail2ban/               # dav 鉴权爆破 jail（**已上线** 2026-07-18，enabled=true）
 │   ├── vaultwarden/            # vault.dawnop.com 相关件
@@ -209,34 +209,24 @@ dawnop-site/
   且该 location 须 `proxy_request_buffering off`（否则 nginx 先替匿名请求把体收完），见 `deploy/README.md`。
   WebDAV 除 OPTIONS 外同样先鉴权再读体，PUT 后端上限 512MiB。
 
-- **组网（net，`api/api_net.dawn` + `svc/net.dawn` + `util/easytier.dawn`）**：管理员签发 8 位入网码
-  （Crockford base32，显示 `XXXX-XXXX`，输入归一：大写、去横杠、I/L→1、O→0），持有者（匿名）用它向
-  EasyTier 服务器节点换一把**设备凭据**入网；network_secret 永不下发。管理端 `POST/GET /api/net/tokens`、
-  `POST /api/net/tokens/revoke`、`GET /api/net/devices`、`POST /api/net/devices/delete`（需鉴权）；公开端
-  `POST /api/net/join`，只认请求头 `X-Net-Token`，体 `{name}`，回 `{device_id, network_name, credential,
-  peers, ssh_authorized_keys, expires_at}`（`no-store`，凭据私钥只此一次，不落库不进日志）。库里存明文与
-  `sha256`；未知码 404，过期/吊销/用尽 410。join 先只读复核码，再在**任何事务之外**调 `easytier-cli credential generate`
-  （外部命令不得持有 SQLite 写锁；节点卡住也不阻塞其它写），失败回 502 且不扣次数不留设备；随后一个短的即时事务复核状态、
-  用带条件的 UPDATE 扣次数、写设备行，这一步输了（并发抢最后一次、期间被吊销/过期）就对刚铸的凭据补一次 `revoke`
-  （补偿失败只记日志，仍回原本的 410/404），不留下无设备行的有效凭据；删设备先
-  `credential revoke`（实测 ≤5 s 断线）再删行，凭据已自然过期的不调，`force` 容节点不可达。EasyTier 经
-  `EasyTier` 效果调用（照 `Upstream`），生产 handler 用 `io.Proc` 以参数数组执行
-  `timeout 15 easytier-cli -p <rpc> ...`（不经 shell；JVM 与 native 共用 core 里这一份）。
-  配置键 `EASYTIER_CLI`/`EASYTIER_NETWORK_NAME`/`EASYTIER_PEERS`（逗号分隔，下发给设备）/`EASYTIER_RPC`
-  （默认 `127.0.0.1:15888`）；缺一则整组路由回 503，其它功能不受影响。两张表 `net_tokens`/`net_devices` 由 Dawn
-  的 `--migrate` 建（FastAPI 冻结，回滚时这组端点不存在）。入网码只有 40 位，靠过期/次数/吊销与生产 nginx 对 join
-  的限流兜底。后台页 `/admin/net`；设置里的 `net_token_expiry_hours`/`net_token_uses`/`net_device_ttl_days` 与文本项
-  `net_authorized_keys`（远程控制授权公钥）见全局设置。契约：qiniu 套配假 `easytier-cli`
-  （`scripts/fake_easytier_cli.sh`）跑全流程含竞态，其余套钉 503。
+- **入网码（net，`api/api_net.dawn` + `svc/net.dawn`）**：管理员签发 8 位入网码
+  （Crockford base32，显示 `XXXX-XXXX`，输入归一：大写、去横杠、I/L→1、O→0），持有者（匿名）用它做远程控制
+  （见下一条）。管理端 `POST/GET /api/net/tokens`、`POST /api/net/tokens/revoke`（需鉴权）。库里存明文与
+  `sha256`；未知码 404，过期/吊销/用尽 410。使用次数用带条件的 UPDATE 在即时事务里扣，竞争只一个赢。
+  配置只看 Tailcat 中继（`TAILCAT_DERP_HOST`/`TAILCAT_DERP_PORT`），缺一则整组 `/api/net` 路由回 503，其它功能不受影响。
+  表 `net_tokens` 由 Dawn 的 `--migrate` 建（FastAPI 冻结，回滚时这组端点不存在）；`--migrate` 同时 `drop table if exists
+  net_devices`（已下线的 EasyTier 设备表）。入网码只有 40 位，靠过期/次数/吊销与生产 nginx 对公开端点的限流兜底。
+  后台页 `/admin/net`；设置里的 `net_token_expiry_hours`/`net_token_uses` 与文本项 `net_authorized_keys`（远程控制
+  授权公钥）见全局设置。曾经的 EasyTier 组网（`join`/设备）已于 2026-12 整条下线，由远程控制取代。
 
-- **远程会话（net 的第二种用法，`svc/net.dawn` 的 remote 一节，表 `net_remotes`）**：同一个 8 位码，持码机器
+- **远程会话（`svc/net.dawn` 的 remote 一节，表 `net_remotes`）**：同一个 8 位码，持码机器
   （`dawnnet remote <码>`）公布自己的 Tailcat 地址，操作者（`dawnnet connect <码>`）取回后经自建 derper
   中继 ssh/sftp。公开端只认 `X-Net-Token`：`GET /api/net/remote/config`（给授权公钥与中继，不扣次数，因为
   中继写在地址里、要先于地址）、`POST /api/net/remote/register`（扣一次次数，写会话行）、`.../heartbeat`
   （20 秒一次，410 = 会话已被结束，客户端据此退出）、`.../close`、`GET .../lookup`（只列心跳在 60 秒内的，
   不扣次数；用尽的码仍可 lookup，吊销/过期的回 410）。管理端 `GET /api/net/remotes`（不含地址）、
   `POST /api/net/remotes/close`（强制关闭 = 删行）。配置键 `TAILCAT_DERP_HOST/PORT/CERT_PIN/STUN_PORT`，缺
-  主机或端口则这组端点 503；不依赖 EasyTier，签发码的三个管理端点在二者任一已配置时可用。会话最长 12 小时且
+  主机或端口则整组 `/api/net` 端点 503。会话最长 12 小时且
   不超过码的过期。同码同名的新注册会在同一事务里顶替旧会话（旧端下次心跳得 410 退出），`connect` 遇重名取最近心跳者并提示。后台 `/admin/net` 有「远程会话」卡片。e2e：`client/e2e/remote-r1.sh`（CI 的 `remote-e2e`）。
   部署与 nginx 限流见 `deploy/README.md`。
 - 全局设置：`GET/PUT /api/settings`（需鉴权）→ key-value 存 `settings` 表与 DEFAULTS 合并；
@@ -348,10 +338,9 @@ pytest                                  # 全量
 pytest tests/test_articles.py::test_x   # 单个测试
 
 # ---- 客户端 dawnnet（Go 1.27.4，不用 Python）----
-client/scripts/fetch-easytier.sh        # 先取钉死版本的 EasyTier（校验 sha256），产物在 .gitignore
-cd client && go vet ./... && go test ./...     # 无 EasyTier 时加 -tags noembed
+cd client && gofmt -l . && go vet ./... && go test ./...
 client/scripts/build.sh                 # 五平台交叉编译到 client/dist/ + SHA256SUMS；版本默认读 client/VERSION（须与 frontend/src/utils/dawnnet.js 一致，CI 校验）
-client/e2e/run.sh <dawnnet> <easytier目录>  # 端到端；WSL2 上加 E2E_SOCKS_LISTEN=0.0.0.0
+client/e2e/tailcat.sh                    # remote/connect 端到端：本地 derper + ssh/sftp
 client/e2e/remote-r1.sh                  # 凭码远程控制：真后端 jar + 本地 derper（需先 build.sh，或设 JAR）
 
 # ---- 前端 ----
@@ -420,13 +409,9 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**15 个并行分片**，
   跑九个变异体 harness 共 161 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
   `python-backend`（**钉 Python 3.10**，对齐生产 + ruff，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python-backend 的末步）、`frontend`（lint/format/build）。
-  `client`（Go 客户端 `dawnnet`：fetch 钉版 EasyTier → gofmt/vet/test → 五平台交叉编译，产物传 artifact；
+  `client`（Go 客户端 `dawnnet`：gofmt/vet/test → tailcat 端到端 → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
   任一红都别合。
-  Windows 版 dawnnet 暂不内嵌 EasyTier：官方 Windows 包的 `easytier-core.exe` 依赖 Npcap 的 `Packet.dll`
-  （许可禁止未授权再分发），且 v2.6.4 在 Windows 上无条件调用 pnet（不止 faketcp 特性），关闭 faketcp
-  去不掉这个依赖，故未设自编译 workflow；用户需自备官方 easytier 配合 `--easytier-bin`，详见
-  `client/THIRD_PARTY/README.md`。
   > **变异体矩阵是分片跑的，加变异体要顺手看一眼 job 数**。单个变异体约 52s（实测
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的

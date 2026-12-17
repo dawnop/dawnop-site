@@ -9,8 +9,7 @@
 #
 # usage: client/e2e/tailcat.sh [path-to-dawnnet]
 #
-# Without an argument it builds dawnnet (-tags noembed, no EasyTier bundle
-# needed). derper is built at the tailscale.com version pinned in go.mod. Set
+# Without an argument it builds dawnnet. derper is built at the tailscale.com version pinned in go.mod. Set
 # FORCE_DERP=1 to forbid direct paths so all traffic goes through the relay.
 # Everything lives in a temp dir that is removed on exit.
 set -euo pipefail
@@ -45,7 +44,7 @@ free_port() {
 bin="${1:-}"
 if [ -z "$bin" ]; then
   bin="$work/dawnnet"
-  (cd "$client" && CGO_ENABLED=0 go build -tags noembed -o "$bin" .)
+  (cd "$client" && CGO_ENABLED=0 go build -o "$bin" .)
 fi
 [ -x "$bin" ] || fail "no executable at $bin"
 
