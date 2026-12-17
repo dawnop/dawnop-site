@@ -26,11 +26,11 @@ pub fn hmac_sha256_b64url_nopad(key: String, msg: String) -> String =
 
 ## HMAC-SHA1, URL-safe base64 with padding (qiniu signatures).
 pub fn hmac_sha1_b64url(key: String, msg: String) -> String =
-  pad4(bytes.to_base64(hmac.mac_sha1(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.UrlRaw))
+  bytes.to_base64(hmac.mac_sha1(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.Url)
 
 ## URL-safe base64 of a UTF-8 string, with padding (qiniu policy blobs).
 pub fn b64url_encode(s: String) -> String =
-  pad4(bytes.to_base64(bytes.utf8(s), enc = bytes.UrlRaw))
+  bytes.to_base64(bytes.utf8(s), enc = bytes.Url)
 
 ## URL-safe base64 without padding (JWT segments).
 pub fn b64url_encode_nopad(s: String) -> String =
