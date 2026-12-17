@@ -26,6 +26,8 @@ HEADERS_KEPT = ("cache-control", "retry-after", "content-type")
 STAMPS = ("created_at", "last_msg_at", "updated_at", "deleted_at", "expires_at")
 # Only the JVM arm can count waiters; the native arm answers null.
 ARM_DEPENDENT = ("online", "waiters")
+# A room created without a slug gets `r-` and eight Crockford base32 characters.
+RANDOM_SLUG = re.compile(r"r-[0-9A-HJKMNP-TV-Z]{8}")
 
 
 def raw(base, method, path, headers=None, body=None, extra_pairs=()):
@@ -56,7 +58,7 @@ def raw(base, method, path, headers=None, body=None, extra_pairs=()):
 
 
 def scrub(value):
-    """Wall-clock stamps become a marker (or stay null), at any depth."""
+    """Wall-clock stamps and drawn slugs become a marker (or stay null), at any depth."""
     if isinstance(value, list):
         return [scrub(v) for v in value]
     if isinstance(value, dict):
@@ -66,6 +68,8 @@ def scrub(value):
                 if k in ARM_DEPENDENT
                 else "<ts>"
                 if k in STAMPS and v is not None
+                else "<random-slug>"
+                if k == "slug" and isinstance(v, str) and RANDOM_SLUG.fullmatch(v)
                 else scrub(v)
             )
             for k, v in value.items()
@@ -89,13 +93,23 @@ def post_headers(key=KEY_A, ip=IP_A):
 
 
 def chat_cases(g, base, token):
+    issued = []  # every room token a recorded answer carried, newest last
+    drawn = []  # every server-drawn room slug a recorded answer carried, newest last
+
     def record(name, method, path, headers=None, body=None, extra=(), slow=False):
         status, kept, text = raw(base, method, path, headers, body, extra)
         try:
             parsed = json.loads(text)
         except ValueError:
             parsed = text
+        drawn.extend(RANDOM_SLUG.findall(text))
         parsed = scrub(parsed)
+        if isinstance(parsed, dict) and "room_token" in parsed:
+            # The token is keyed by the server secret and the room's creation second, so its
+            # bytes differ per run; its shape is the contract. A wrong shape stays visible.
+            if re.fullmatch(r"\d{10}\.[0-9a-f]{64}", str(parsed["room_token"])):
+                issued.append(parsed["room_token"])
+                parsed = {**parsed, "room_token": "<room-token>"}
         if slow:
             kept, parsed = slow_mode_free(kept, parsed)
         g.case(
@@ -650,3 +664,250 @@ def chat_cases(g, base, token):
     )
     record("chat.admin.settings.restore", "PUT", settings, auth, current)
     record("chat.admin.stats", "GET", admin + "/stats", auth)
+
+    # ---- password rooms (P2) ----
+    # Every join below comes from its own address: the per-(room, source) tier would
+    # otherwise stop the sequence after five guesses, and the budgets are not what is recorded here.
+    joiner = iter(range(1, 250))
+
+    def from_new_ip():
+        return {"X-Real-IP": f"198.51.100.{next(joiner)}"}
+
+    def join(name, slug, body, headers=None, extra=(), method="POST"):
+        return record(
+            name,
+            method,
+            f"/api/chat/rooms/{slug}/join",
+            headers if headers is not None else from_new_ip(),
+            body,
+            extra,
+        )
+
+    def seen(token_value):
+        h = {"X-Real-IP": IP_A}
+        if token_value is not None:
+            h["X-Room-Token"] = token_value
+        return h
+
+    def noauth(name, method, path):
+        record(f"chat.admin.noauth.{name}", method, admin + path, None, {})
+
+    noauth("password", "POST", "/rooms/1/password")
+    noauth("evict", "POST", "/rooms/1/evict")
+    noauth("token", "POST", "/rooms/1/token")
+
+    # creating
+    status, made = record(
+        "chat.admin.pw.create",
+        "POST",
+        admin + "/rooms",
+        auth,
+        {
+            "slug": "night-owls",
+            "name": "夜猫子",
+            "kind": "password",
+            "password": "secret123",
+            "slowmode_s": 0,
+        },
+    )
+    owls_id = made["id"] if status == 201 else 0
+    owls = f"{admin}/rooms/{owls_id}"
+    status, random_room = record(
+        "chat.admin.pw.create_random_slug",
+        "POST",
+        admin + "/rooms",
+        auth,
+        {"name": "无名", "kind": "password", "password": "another-pass"},
+    )
+    random_id = random_room["id"] if status == 201 else 0
+    random_slug = drawn[-1] if drawn else "no-such-random-room"
+    record(
+        "chat.admin.pw.create_without_password",
+        "POST",
+        admin + "/rooms",
+        auth,
+        {"slug": "no-pass", "name": "x", "kind": "password"},
+    )
+    record(
+        "chat.admin.pw.create_short_password",
+        "POST",
+        admin + "/rooms",
+        auth,
+        {"slug": "short-pass", "name": "x", "kind": "password", "password": "12345"},
+    )
+    record(
+        "chat.admin.pw.update_refuses_password",
+        "PUT",
+        owls,
+        auth,
+        {"password": "sneaky-change"},
+    )
+    record("chat.admin.pw.rooms_list", "GET", admin + "/rooms", auth)
+
+    # the join endpoint's refusals
+    join("chat.join.not_json", "night-owls", b"{nope")
+    join("chat.join.no_password", "night-owls", {})
+    join("chat.join.password_type", "night-owls", {"password": 5})
+    join("chat.join.empty", "night-owls", {"password": ""})
+    join("chat.join.too_long", "night-owls", {"password": "字" * 129})
+    join(
+        "chat.join.bad_source",
+        "night-owls",
+        {"password": "secret123"},
+        {"X-Real-IP": "not-an-ip"},
+    )
+    join(
+        "chat.join.source_twice",
+        "night-owls",
+        {"password": "secret123"},
+        {},
+        [("X-Real-IP", "198.51.100.250"), ("X-Real-IP", "198.51.100.251")],
+    )
+    join("chat.join.method_not_allowed", "night-owls", None, {}, method="GET")
+    # unknown, public and wrong must be the same bytes; the golden holds them side by side
+    join("chat.join.unknown_room", "no-such-pw-room", {"password": "secret123"})
+    join("chat.join.public_room", "board", {"password": "secret123"})
+    join("chat.join.wrong_password", "night-owls", {"password": "not-the-one"})
+    join("chat.join.ok", "night-owls", {"password": "secret123"})
+    token1 = issued[-1] if issued else "<none>"
+
+    # what the token opens
+    room_path = "/api/chat/rooms/night-owls"
+    record("chat.pw.room_no_token", "GET", room_path, seen(None))
+    record("chat.pw.room_bad_token", "GET", room_path, seen("1.deadbeef"))
+    record(
+        "chat.pw.room_token_twice",
+        "GET",
+        room_path,
+        {"X-Real-IP": IP_A},
+        extra=[("X-Room-Token", token1), ("X-Room-Token", token1)],
+    )
+    record("chat.pw.room_ok", "GET", room_path, seen(token1))
+    record("chat.pw.messages_no_token", "GET", room_path + "/messages", seen(None))
+    record("chat.pw.messages_empty", "GET", room_path + "/messages", seen(token1))
+    record(
+        "chat.pw.post_no_token",
+        "POST",
+        room_path + "/messages",
+        post_headers(),
+        {"nick": "a", "body": "hi"},
+    )
+    record(
+        "chat.pw.post_bad_token",
+        "POST",
+        room_path + "/messages",
+        {**post_headers(), "X-Room-Token": "1.deadbeef"},
+        {"nick": "a", "body": "hi"},
+    )
+    record(
+        "chat.pw.post_ok",
+        "POST",
+        room_path + "/messages",
+        {**post_headers(), "X-Room-Token": token1},
+        {"nick": "猫头鹰", "body": "夜里好"},
+    )
+    record("chat.pw.messages_after_post", "GET", room_path + "/messages", seen(token1))
+    record(
+        "chat.pw.wait_no_token",
+        "GET",
+        room_path + "/messages?after=0&wait=5",
+        seen(None),
+    )
+    record(
+        "chat.pw.wait_with_news",
+        "GET",
+        room_path + "/messages?after=0&wait=5",
+        seen(token1),
+    )
+    record(
+        "chat.pw.token_of_another_room",
+        "GET",
+        f"/api/chat/rooms/{random_slug}",
+        seen(token1),
+    )
+
+    # listing: a password room shows only as a stub, and only when listed
+    record("chat.rooms.list_password_unlisted", "GET", "/api/chat/rooms")
+    record("chat.admin.pw.list_it", "PUT", owls, auth, {"listed": True})
+    record("chat.rooms.list_password_stub", "GET", "/api/chat/rooms")
+
+    # changing the password, evicting, and taking the password away
+    record(
+        "chat.admin.pw.change_short",
+        "POST",
+        owls + "/password",
+        auth,
+        {"password": "12345"},
+    )
+    record(
+        "chat.admin.pw.change_type",
+        "POST",
+        owls + "/password",
+        auth,
+        {"password": 12345678},
+    )
+    record(
+        "chat.admin.pw.change",
+        "POST",
+        owls + "/password",
+        auth,
+        {"password": "second-secret"},
+    )
+    record("chat.pw.room_after_change", "GET", room_path, seen(token1))
+    join("chat.join.old_password", "night-owls", {"password": "secret123"})
+    join("chat.join.new_password", "night-owls", {"password": "second-secret"})
+    token2 = issued[-1] if issued else "<none>"
+    record("chat.pw.room_new_token", "GET", room_path, seen(token2))
+    record("chat.admin.pw.evict", "POST", owls + "/evict", auth, {})
+    record("chat.pw.room_after_evict", "GET", room_path, seen(token2))
+    record(
+        "chat.pw.post_after_evict",
+        "POST",
+        room_path + "/messages",
+        {**post_headers(), "X-Room-Token": token2},
+        {"nick": "猫头鹰", "body": "still here?"},
+    )
+    join("chat.join.after_evict", "night-owls", {"password": "second-secret"})
+    token3 = issued[-1] if issued else "<none>"
+    record("chat.pw.room_after_rejoin", "GET", room_path, seen(token3))
+    record("chat.admin.pw.evict_public", "POST", admin + "/rooms/1/evict", auth, {})
+    record(
+        "chat.admin.pw.board_password",
+        "POST",
+        admin + "/rooms/1/password",
+        auth,
+        {"password": "board-secret"},
+    )
+    record(
+        "chat.admin.pw.unknown_room",
+        "POST",
+        admin + "/rooms/9999/password",
+        auth,
+        {"password": "whatever-pw"},
+    )
+    record("chat.admin.pw.evict_unknown", "POST", admin + "/rooms/9999/evict", auth, {})
+    record("chat.admin.pw.clear", "POST", owls + "/password", auth, {"password": None})
+    record("chat.pw.room_cleared_no_token", "GET", room_path, seen(None))
+    record(
+        "chat.pw.messages_cleared_with_old_token",
+        "GET",
+        room_path + "/messages",
+        seen(token3),
+    )
+    join("chat.join.cleared_room", "night-owls", {"password": "second-secret"})
+    record("chat.rooms.list_cleared", "GET", "/api/chat/rooms")
+    record(
+        "chat.admin.pw.set_again",
+        "POST",
+        owls + "/password",
+        auth,
+        {"password": "third-secret"},
+    )
+    record("chat.pw.room_set_again_old_token", "GET", room_path, seen(token3))
+    record(
+        "chat.admin.pw.delete_rooms",
+        "POST",
+        f"{admin}/rooms/{random_id}/delete",
+        auth,
+        {},
+    )
