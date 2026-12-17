@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Cross-compiles dawnnet for every shipped platform into client/dist/ and writes
-# dist/SHA256SUMS. Needs the bundles from fetch-easytier.sh. Pure Go
-# (CGO_ENABLED=0), so one host builds all targets.
+# dist/SHA256SUMS. Pure Go (CGO_ENABLED=0), so one host builds all targets.
 #
 # usage: client/scripts/build.sh [version]
 #

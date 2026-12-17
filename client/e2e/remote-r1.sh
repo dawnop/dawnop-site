@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check of remote control by join code (R1), with the real backend:
+# End-to-end check of remote control by code (R1), with the real backend:
 #
 #   dawnnet remote CODE --> backend (/api/net/remote/*) <-- dawnnet connect CODE
 #          \________ derper on 127.0.0.1 (relay) ________/
@@ -68,7 +68,7 @@ field() { admin remotes | python3 -c "import json,sys; d=json.load(sys.stdin)['i
 bin="${1:-}"
 if [ -z "$bin" ]; then
   bin="$work/dawnnet"
-  (cd "$client" && CGO_ENABLED=0 go build -tags noembed -o "$bin" .)
+  (cd "$client" && CGO_ENABLED=0 go build -o "$bin" .)
 fi
 [ -x "$bin" ] || fail "no executable at $bin"
 

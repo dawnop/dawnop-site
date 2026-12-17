@@ -1,7 +1,7 @@
 package main
 
-// Prototype: remote control over the Tailcat transport instead of EasyTier.
-// See README.md, "Tailcat prototype".
+// Remote control over the Tailcat transport: `remote` publishes a machine,
+// `connect` reaches it. See README.md.
 
 import (
 	"bufio"
@@ -24,17 +24,17 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	"github.com/dawnop/dawnop-site/client/internal/joinapi"
+	"github.com/dawnop/dawnop-site/client/internal/netapi"
 	"github.com/dawnop/dawnop-site/client/internal/sshd"
 	"github.com/dawnop/dawnop-site/client/internal/tcnet"
 	"github.com/dawnop/dawnop-site/client/internal/token"
 )
 
 const tailcatUsage = `
-remote control (experimental, EasyTier is unaffected):
+remote control:
   dawnnet remote CODE [--name NAME] [--server URL]
         let the administrator run commands and use sftp on this machine; the
-        join code publishes this machine for as long as the process runs
+        code publishes this machine for as long as the process runs
   dawnnet connect CODE [--name NAME] [--listen 127.0.0.1:2222] [--server URL]
         look the remote up by its code, forward a local port to its ssh
         server, then use plain ssh/sftp (--name picks one when several are up)
@@ -140,7 +140,7 @@ func splitArgs(fs *flag.FlagSet, args []string) (string, error) {
 
 // hint words a server refusal for the person at the keyboard.
 func hint(err error) error {
-	var ae *joinapi.APIError
+	var ae *netapi.APIError
 	if errors.As(err, &ae) {
 		if h := ae.Hint(); h != "" {
 			return fmt.Errorf("%s (%d): %s", h, ae.Status, ae.Detail)
@@ -163,7 +163,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 	}
 	byCode := arg != ""
 	if byCode && *keysSrc != "" {
-		return errors.New("give either a join code or --authorized-keys, not both")
+		return errors.New("give either a code or --authorized-keys, not both")
 	}
 	if !byCode && *keysSrc == "" {
 		return errors.New("usage: dawnnet remote CODE   (or --authorized-keys FILE|URL for a hand-passed address)")
@@ -173,8 +173,8 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 
 	var (
 		lines   []string
-		cfg     *joinapi.RemoteConfig
-		api     *joinapi.Remote
+		cfg     *netapi.RemoteConfig
+		api     *netapi.Remote
 		code    string
 		derpSet = t.derp.HostPort != ""
 	)
@@ -187,7 +187,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 				*name = "remote"
 			}
 		}
-		api = &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
+		api = &netapi.Remote{HC: netapi.NewHTTPClient(), Server: *server, Code: code}
 		if cfg, err = api.Config(ctx); err != nil {
 			return hint(err)
 		}
@@ -241,7 +241,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 
 	// Publish only once the server is listening, so the address works the
 	// moment someone looks it up.
-	var reg *joinapi.Registered
+	var reg *netapi.Registered
 	if byCode {
 		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		reg, err = api.Register(rctx, *name, string(r.Addr), ssh.HostKey)
@@ -293,7 +293,7 @@ func cmdRemote(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stdout, "\nstopping ...")
 		return nil
 	case err := <-ended:
-		if joinapi.IsGone(err) {
+		if netapi.IsGone(err) {
 			fmt.Fprintln(stdout, "\nthe server ended this session; stopping ...")
 			return nil
 		}
@@ -312,8 +312,8 @@ func displayCode(code string) string {
 
 // newestPerName keeps one session per name, the one with the latest LastSeen,
 // and says so on stderr when it drops a duplicate.
-func newestPerName(in []joinapi.Session, stderr io.Writer) []joinapi.Session {
-	var out []joinapi.Session
+func newestPerName(in []netapi.Session, stderr io.Writer) []netapi.Session {
+	var out []netapi.Session
 	idx := map[string]int{}
 	for _, s := range in {
 		i, ok := idx[s.Name]
@@ -337,8 +337,8 @@ func newestPerName(in []joinapi.Session, stderr io.Writer) []joinapi.Session {
 // question only when --name was given and matches. Otherwise an interactive
 // terminal gets the name and host key fingerprint and has to answer y, and a
 // non-interactive run is refused.
-func pickSession(items []joinapi.Session, name string, in io.Reader, interactive bool, stdout, stderr io.Writer) (joinapi.Session, error) {
-	var match []joinapi.Session
+func pickSession(items []netapi.Session, name string, in io.Reader, interactive bool, stdout, stderr io.Writer) (netapi.Session, error) {
+	var match []netapi.Session
 	for _, s := range items {
 		if name == "" || s.Name == name {
 			match = append(match, s)
@@ -352,7 +352,7 @@ func pickSession(items []joinapi.Session, name string, in io.Reader, interactive
 		return match[0], nil
 	case len(match) == 1:
 		if !interactive {
-			return joinapi.Session{}, fmt.Errorf("refusing to pick the only remote (%q) without --name: pass --name %s, or run in a terminal to confirm it", match[0].Name, match[0].Name)
+			return netapi.Session{}, fmt.Errorf("refusing to pick the only remote (%q) without --name: pass --name %s, or run in a terminal to confirm it", match[0].Name, match[0].Name)
 		}
 		fp := "none published"
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(match[0].HostKey)); err == nil {
@@ -362,11 +362,11 @@ func pickSession(items []joinapi.Session, name string, in io.Reader, interactive
 		fmt.Fprint(stdout, "Connect to this remote? Anyone holding the code can register one. [y/N] ")
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
-			return joinapi.Session{}, errors.New("not confirmed")
+			return netapi.Session{}, errors.New("not confirmed")
 		}
 		return match[0], nil
 	case len(match) == 0 && len(items) == 0:
-		return joinapi.Session{}, errors.New("no remote is online under this code (is `dawnnet remote` running on the other machine?)")
+		return netapi.Session{}, errors.New("no remote is online under this code (is `dawnnet remote` running on the other machine?)")
 	case len(match) == 0:
 		fmt.Fprintf(stderr, "no remote named %q; online:\n", name)
 	default:
@@ -375,7 +375,7 @@ func pickSession(items []joinapi.Session, name string, in io.Reader, interactive
 	for _, s := range items {
 		fmt.Fprintf(stderr, "  %s\n", s.Name)
 	}
-	return joinapi.Session{}, errors.New("choose a remote with --name")
+	return netapi.Session{}, errors.New("choose a remote with --name")
 }
 
 func cmdConnect(args []string, stdout, stderr io.Writer) error {
@@ -404,11 +404,11 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 
 	// An 8-character code is looked up; anything longer is the address itself.
 	var (
-		api     *joinapi.Remote
+		api     *netapi.Remote
 		hostKey string
 	)
 	if code, err := token.Normalize(addr); err == nil {
-		api = &joinapi.Remote{HC: joinapi.NewHTTPClient(), Server: *server, Code: code}
+		api = &netapi.Remote{HC: netapi.NewHTTPClient(), Server: *server, Code: code}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		items, err := api.Lookup(lctx)
 		cancel()

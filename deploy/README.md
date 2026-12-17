@@ -542,27 +542,14 @@ KEEP 必须至少为 1；单引号与空格路径按 SQL 参数绑定，不经�
 
 ---
 
-## 六、组网节点与客户端发布
-
-### 服务端节点
-
-生产跑一个独立的 EasyTier v2.6.4 节点（systemd 单元 `dawnop-easytier`，监听 11010），启动参数
-`--no-tun --secure-mode --private-mode`：它只做中继与凭据签发，不加入业务流量。`network_secret`
-只经单元的 `EnvironmentFile=` 进进程环境、不出现在命令行，也**从不下发给设备**；设备入网拿到的是
-节点用 `easytier-cli credential` 现签的短期凭据。云厂商防火墙需放行 `11010/tcp` 与 `11010/udp`。
-
-后端通过四个配置键接入（写在后端 `.env`）：
-`EASYTIER_CLI`（`easytier-cli` 路径）、`EASYTIER_RPC`（节点 RPC 地址）、`EASYTIER_NETWORK_NAME`
-（须与节点的网络名一致）、`EASYTIER_PEERS`（下发给设备的节点地址）。未配置时 `/api/net/*` 回 503。
-`POST /api/net/join` 是匿名端点，在 nginx 里有独立的按 IP 限流（zone 见主配置），不要把限流挂到
-`/api/` 整体上。
+## 六、远程控制与客户端发布
 
 ### 远程控制（`dawnnet remote` / `connect`，Tailcat 传输）
 
-入网码的第二种用法：持码机器公布自己的 Tailcat 地址，管理员侧用同一个码取回地址并经 ssh/sftp 控制。
+持码机器公布自己的 Tailcat 地址，管理员侧用同一个码取回地址并经 ssh/sftp 控制。
 后端只存地址与心跳（表 `net_remotes`，由 `--migrate` 建），不碰流量；流量走自建 derper 中继。
 后端配置键（写在后端 `.env`，**缺主机或端口则 `/api/net/remote/*` 与 `/api/net/remotes*` 回 503**，
-其它功能不受影响；入网码的签发/吊销只要 EasyTier 或中继任一已配置就可用）：
+其它功能不受影响；入网码的签发/吊销也依赖它）：
 
 - `TAILCAT_DERP_HOST` 中继主机名或 IP，`TAILCAT_DERP_PORT` 中继 TLS 端口（必须配置）；
 - `TAILCAT_DERP_CERT_PIN` 自签证书时的 `sha256-raw:<hex>`（derper 启动日志里的 `CertName`），中继用
@@ -573,8 +560,7 @@ KEEP 必须至少为 1；单引号与空格路径按 SQL 参数绑定，不经�
 授权公钥复用全局设置的 `net_authorized_keys`（为空则 register/config 回 503，不扣次数）。会话最长
 12 小时（并不超过入网码的过期时间），心跳 20 秒一次，3 个周期（60 秒）没有心跳即不再被 lookup 返回。
 新端点：`GET /api/net/remote/config`、`POST /api/net/remote/{register,heartbeat,close}`、
-`GET /api/net/remote/lookup`，全部匿名、只认 `X-Net-Token`。**nginx 建议**：像 `/api/net/join` 一样
-给 `/api/net/remote/` 一个独立的按 IP 限流 zone（码只有 40 位，lookup/config 是猜码的探针；
+`GET /api/net/remote/lookup`，全部匿名、只认 `X-Net-Token`。**nginx 建议**：给 `/api/net/remote/` 一个独立的按 IP 限流 zone（码只有 40 位，lookup/config 是猜码的探针；
 heartbeat 每台 3 次/分钟，故 burst 要留余量，建议 `rate=30r/m burst=20` 量级），响应（含 404/410/503 等错误）都带
 `Cache-Control: no-store`，不要在 nginx 里缓存。register 另收一个可选的 `host_key`（`ssh-ed25519` 公钥行，
 会话行里存 `host_key` 列），lookup 原样返回，供 `connect` 钉住 ssh 主机密钥；后端不解析地址，地址内中继
@@ -590,7 +576,7 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
    `--version`（本机能跑的平台至少跑一个）和 `licenses`。
 2. 只为页面会展示下载的平台生成 `SHA256SUMS`（标准 `sha256sum` 输出，文件名即
    `dawnnet-<os>-<arch>[.exe]`）。五个平台（含 `dawnnet-windows-amd64.exe`）页面都提供下载，
-   都要放进去；Windows 版不内嵌 EasyTier，只支持远程控制，组网需自备 easytier。
+   都要放进去。
 3. 传到服务器的 `/var/www/dawnop/dawnnet/<版本>/`（二进制 + `SHA256SUMS`）。**这个目录在
    `dist/` 之外**，前端部署的 `rsync --delete` 碰不到它；nginx 用 `location ^~ /dawnnet/`
    的 `alias` 同时在主站（同源提供 `SHA256SUMS`）和 `cdn.dawnop.com`（提供二进制，路径含版本号、

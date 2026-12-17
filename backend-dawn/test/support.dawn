@@ -45,5 +45,3 @@ pub fn peer(mode: String, status: Int, body: String, delay: Int) -> (Int, Int) !
 }
 pub fn stop(port: Int) -> Unit !io = { let _ = call(["stop", to_string(port)])
   () }
-
-pub fn fake_cli() -> String = FAKE_CLI

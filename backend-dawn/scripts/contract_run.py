@@ -225,14 +225,10 @@ def run_arm(args, arm, work):
                         f"DAWN_DOWNLOAD_HANDOFF=on\nDAWN_DOWNLOAD_ORIGIN={origin}\n"
                     )
                 contract_download.prepare_rows(db, origin)
-                # A fake easytier-cli so the net routes are configured here; the
+                # A Tailcat relay so the net routes are configured here; the
                 # plain suites run without it and pin the 503 answers.
-                fake_cli = work / "fake-easytier-cli"
-                shutil.copy2(HERE / "fake_easytier_cli.sh", fake_cli)
                 with envf.open("a") as target:
                     target.write(
-                        f"EASYTIER_CLI={fake_cli}\nEASYTIER_NETWORK_NAME=contract-net\n"
-                        "EASYTIER_PEERS=tcp://203.0.113.9:11010,udp://203.0.113.9:11010\n"
                         "TAILCAT_DERP_HOST=derp.contract.test\nTAILCAT_DERP_PORT=8443\n"
                         "TAILCAT_DERP_CERT_PIN=sha256-raw:00ff\nTAILCAT_DERP_STUN_PORT=3478\n"
                     )
@@ -333,7 +329,6 @@ def run_arm(args, arm, work):
                 senv["FAKE_QINIU"] = fake_base
                 senv["CONTRACT_QINIU_CONFIGURED"] = "1"
                 senv["CONTRACT_DB_PATH"] = str(db)
-                senv["CONTRACT_FAKE_ET"] = str(work / "fake-easytier-cli")
                 senv["CONTRACT_REPRESENTATION_EVIDENCE"] = str(
                     work / "representation.json"
                 )

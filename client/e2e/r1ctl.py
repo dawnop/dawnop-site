@@ -7,10 +7,10 @@ as its administrator.
       included, no object store) and runs the schema migration. Prints the path
       of the .env.
   r1ctl.py admin BASE keys FILE          set net_authorized_keys from FILE
-  r1ctl.py admin BASE issue [USES]       issue a join code, print it
+  r1ctl.py admin BASE issue [USES]       issue a code, print it
   r1ctl.py admin BASE remotes            print the remote sessions as JSON
   r1ctl.py admin BASE close ID           force a session closed
-  r1ctl.py admin BASE revoke ID          revoke a join code
+  r1ctl.py admin BASE revoke ID          revoke a code
 
 The fixture comes from backend-dawn/scripts (the same one the contract suites
 use), so the admin account is its FIXTURE_USER.

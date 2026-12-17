@@ -1,41 +1,34 @@
-# Network join tokens ("net"): a short code an admin hands to someone, which
-# that person trades once (or a few times) for an EasyTier credential that lets
-# one device onto the private network.
+# Network codes ("net"): a short code an admin hands to someone. Its holder
+# uses it for a remote-control session (see "remote sessions" below): the
+# machine publishes the Tailcat address it listens on, the operator looks it up.
 #
 # Threat model, which every function below is written against: whoever holds a
-# join token is anonymous and untrusted. They can obtain a device credential,
-# and nothing else; the network secret never leaves the server node.
+# code is anonymous and untrusted. A code on its own reveals at most that a
+# machine is there; the remote's sshd only admits the admin's keys.
 #
 # How that is held:
-#   * The token is 8 characters of Crockford base32 (40 bits). That is short
+#   * The code is 8 characters of Crockford base32 (40 bits). That is short
 #     enough to type, so it is NOT a strong secret by itself: it is bounded by
 #     expiry, a use count, revocation and (in production) a request rate limit
-#     on the join route. Lookups match sha256(normalized token); the plaintext
+#     on the public routes. Lookups match sha256(normalized code); the plaintext
 #     is kept so the admin can show the code again.
 #   * It is read from `X-Net-Token` and nowhere else (api/api_net).
-#   * Every join re-judges the token from the database against the Clock inside
+#   * Every use re-judges the code from the database against the Clock inside a
 #     short immediate transaction: known, not revoked, not expired, uses left.
-#     The use is charged and the device row written in that same transaction.
-#     The credential is minted BEFORE it and outside any transaction (an external
-#     command must never run under the SQLite write lock); a node that refuses
-#     the mint spends nothing, and a join that loses the transaction revokes the
-#     credential it minted.
-#   * A device credential's secret is returned once and never stored or logged.
 use std/str
 use std/list
 use std/char
 use db/sql.{Db, with_immediate_tx}
 use db/runtime.{with_db}
 use svc/auth.{Auth}
-use repo/repo_net.{NetToken, NetDevice, NetRemote, NetRemoteRow, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use, insert_device, device_by_id, list_devices, delete_device,
+use repo/repo_net.{NetToken, NetRemote, NetRemoteRow, insert_token, token_by_hash, token_by_id, list_tokens, revoke_token, charge_use,
   insert_remote, supersede_remotes, purge_remotes, touch_remote, delete_remote_of, live_remotes, list_remotes, delete_remote }
 use repo/repo_settings.{setting_int, setting_text}
 use std/io
-use std/io.{Random, random_bytes, eprintln}
+use std/io.{Random, random_bytes}
 use std/bytes
 use util/crypto.{sha256_hex, uuid_hex}
 use util/clock.{now_s}
-use util/easytier.{EasyTier, Credential, et_generate, et_revoke}
 
 # ---- limits ----
 
@@ -43,7 +36,7 @@ pub const MIN_EXPIRES_S: Int = 60
 pub const MAX_EXPIRES_S: Int = 2592000 # 30 days
 pub const MAX_USES: Int = 1000
 pub const MAX_NOTE_CHARS: Int = 100
-pub const MAX_DEVICE_NAME_CHARS: Int = 64
+pub const MAX_MACHINE_NAME_CHARS: Int = 64
 pub const TOKEN_LEN: Int = 8
 
 # The longest a raw token header is looked at; anything longer cannot be a code
@@ -64,9 +57,8 @@ pub type Refusal =
   | Unprocessable(detail: String)
   | Unavailable(detail: String)
 
-## Either a refusal, or something broke (a database error, the node refusing a
-## credential; the message keeps its errkind tag so the edge can tell 502 from
-## 504).
+## Either a refusal, or something broke (a database error; the message keeps
+## its errkind tag so the edge can map it).
 pub type NetErr =
   | Refused(r: Refusal)
   | Failed(msg: String)
@@ -80,9 +72,6 @@ pub type NetStatus =
 ## What an admin asked for when issuing a token, after the edge applied the
 ## defaults.
 pub type NetSpec = { note: String, expires_in_s: Int, max_uses: Int }
-
-## What a successful join hands back. `secret` is the credential's secret.
-pub type Joined = { device: NetDevice, credential: Credential }
 
 fn db[T](r: Result[T, String]) -> Result[T, NetErr] =
   match r {
@@ -162,7 +151,7 @@ pub fn status_text(s: NetStatus) -> String =
   }
 
 # The refusal an unusable token answers with. Every one of them is a 410: the
-# code is known, and it no longer admits a join.
+# code is known, and it no longer admits anything.
 fn unusable(s: NetStatus) -> Option[Refusal] =
   match s {
     Active -> None
@@ -183,14 +172,14 @@ pub fn spec_refusal(s: NetSpec) -> Option[String] =
     None
   }
 
-## The device name a joiner may give, trimmed, or why not. One line of text,
+## The machine name a remote may give, trimmed, or why not. One line of text,
 ## no control characters.
-pub fn device_name(raw: String) -> Result[String, String] = {
+pub fn machine_name(raw: String) -> Result[String, String] = {
   let name = str.trim(raw)
   if name == "" {
     Err("name 不能为空")
-  } else if len(code_points(name)) > MAX_DEVICE_NAME_CHARS {
-    Err("name 不能超过 ${to_string(MAX_DEVICE_NAME_CHARS)} 个字符")
+  } else if len(code_points(name)) > MAX_MACHINE_NAME_CHARS {
+    Err("name 不能超过 ${to_string(MAX_MACHINE_NAME_CHARS)} 个字符")
   } else if list.any(code_points(name), c => is_control(char.code(c))) {
     Err("name 不能包含控制字符")
   } else {
@@ -201,13 +190,10 @@ pub fn device_name(raw: String) -> Result[String, String] = {
 # C0, DEL and C1.
 fn is_control(n: Int) -> Bool = n < 0x20 || (n >= 0x7F && n <= 0x9F)
 
-## The lines of an authorized_keys text a device should trust: blank lines and
+## The lines of an authorized_keys text a remote should trust: blank lines and
 ## comments dropped, each line trimmed.
 pub fn key_lines(text: String) -> List[String] =
   filter(map(str.split(text, "\n"), l => str.trim(l)), l => l != "" && not str.starts_with(l, "#"))
-
-## Whether a device credential has run out on its own at `now`.
-pub fn device_lapsed(d: NetDevice, now: Int) -> Bool = now >= d.expires_at
 
 # ---- resolving a token ----
 
@@ -222,77 +208,7 @@ fn known_token(raw: String) -> Result[NetToken, NetErr] !Db !io = {
   }
 }
 
-# ---- join ----
-
-## POST /api/net/join: trade a code for a device credential. The caller has
-## already checked that EasyTier is configured. `ttl_s` is how long the minted
-## credential lives.
-##
-## No SQLite write lock is held while the external command runs: the code is
-## judged read-only, the credential is minted outside any transaction (a stuck
-## node must not make every other writer on the site wait out its busy timeout),
-## and only then does a short immediate transaction re-judge the code, charge
-## the use and write the device. See `complete_join` for what undoes the mint
-## when that last step loses.
-pub fn join_device(a: Auth, raw_token: String, raw_name: String, ttl_s: Int) -> Result[Joined, NetErr] !EasyTier !Random !io.Clock !io = {
-  let t = with_db(a.db, () => known_token(raw_token))?
-  match unusable(status_of(t, now_s())) {
-    Some(r) -> return Err(Refused(r))
-    None -> ()
-  }
-  let name = match device_name(raw_name) {
-    Ok(n) -> n
-    Err(m) -> return Err(Refused(Invalid(m)))
-  }
-  let device_id = uuid_hex()
-  # a refused mint costs nothing: no use spent, no device row
-  let cred = match et_generate(device_id, ttl_s) {
-    Ok(c) -> c
-    Err(m) -> return Err(Failed(m))
-  }
-  with_db(a.db, () => complete_join(t.id, name, device_id, ttl_s, cred))
-}
-
-## The second half of a join: one short immediate transaction that re-judges the
-## code (it may have been revoked, expired or spent by a racing join since the
-## read-only check), charges the use and writes the device. When that does not
-## happen, the credential minted before it is revoked again so no live
-## credential is left without a device row. A failing revoke is logged and the
-## caller still gets the refusal it would have got.
-fn complete_join(token_id: Int, name: String, device_id: String, ttl_s: Int, cred: Credential) -> Result[Joined, NetErr] !Db !io.Clock !EasyTier !io = {
-  let now = now_s()
-  match settle(with_immediate_tx(() => join_tx(token_id, name, device_id, ttl_s, now))) {
-    Ok(d) -> Ok(Joined { device = d, credential = cred })
-    Err(e) -> {
-      match et_revoke(device_id) {
-        Ok(_u) -> ()
-        Err(m) -> eprintln("net join: could not revoke the credential of a failed join (${device_id}): ${m}")
-      }
-      Err(e)
-    }
-  }
-}
-
-fn join_tx(token_id: Int, name: String, device_id: String, ttl_s: Int, now: Int) -> Result[Result[NetDevice, Refusal], String] !Db !io = {
-  match token_by_id(token_id)? {
-    None -> Ok(Err(NotFound("加入码不存在")))
-    Some(t) ->
-      match unusable(status_of(t, now)) {
-        Some(r) -> Ok(Err(r))
-        None -> {
-          # the statement re-checks every condition, so a racing join that took
-          # the last use between the read above and here loses cleanly
-          if not charge_use(token_id, now)? {
-            Ok(Err(Gone("加入码的次数已用尽")))
-          } else {
-            Ok(Ok(insert_device(device_id, token_id, name, now + ttl_s)?))
-          }
-        }
-      }
-  }
-}
-
-## The authorized_keys lines to send a joining device (settings text).
+## The authorized_keys lines a remote must trust (settings text).
 pub fn authorized_keys(a: Auth) -> Result[List[String], NetErr] !io =
   match with_db(a.db, () => setting_text("net_authorized_keys")) {
     Ok(t) -> Ok(key_lines(t))
@@ -310,13 +226,6 @@ pub fn default_expires_s(a: Auth) -> Result[Int, NetErr] !io =
 
 pub fn default_max_uses(a: Auth) -> Result[Int, NetErr] !io =
   db(with_db(a.db, () => setting_int("net_token_uses", 1)))
-
-## How long a minted credential lives, from the global settings.
-pub fn credential_ttl_s(a: Auth) -> Result[Int, NetErr] !io =
-  match with_db(a.db, () => setting_int("net_device_ttl_days", 30)) {
-    Ok(d) -> Ok(d * 86400)
-    Err(m) -> Err(Failed(m))
-  }
 
 ## POST /api/net/tokens: issue a token.
 pub fn create_token(a: Auth, s: NetSpec) -> Result[NetToken, NetErr] !Random !io.Clock !io = {
@@ -338,50 +247,15 @@ pub fn list_all(a: Auth) -> Result[List[(NetToken, NetStatus)], NetErr] !io.Cloc
   }
 }
 
-## POST /api/net/tokens/revoke. Devices that already joined keep their
-## credentials; remove those individually.
+## POST /api/net/tokens/revoke.
 pub fn revoke(a: Auth, id: Int) -> Result[Unit, NetErr] !io = {
   let found = db(with_db(a.db, () => revoke_token(id)))?
   if found { Ok(()) } else { Err(Refused(NotFound("加入码不存在"))) }
 }
 
-## GET /api/net/devices.
-pub fn devices(a: Auth) -> Result[List[NetDevice], NetErr] !io =
-  db(with_db(a.db, () => list_devices()))
-
-## POST /api/net/devices/delete: revoke the device's credential on the node,
-## then drop its row. See `cut_off` for when the node is not asked.
-pub fn remove_device(a: Auth, id: Int, force: Bool) -> Result[Unit, NetErr] !EasyTier !io.Clock !io = {
-  let found = db(with_db(a.db, () => device_by_id(id)))?
-  match found {
-    None -> Err(Refused(NotFound("设备不存在")))
-    Some(d) -> {
-      let _c = cut_off(d, now_s(), force)?
-      let _gone = db(with_db(a.db, () => delete_device(id)))?
-      Ok(())
-    }
-  }
-}
-
-## Cut a device off the network. A credential that already ran out on its own is
-## not revoked (nothing left to cut off). `force` goes on when the node cannot
-## be reached, for a device whose node-side state is already gone; without it
-## the failure stops the delete, so the row is not forgotten while the
-## credential still works.
-fn cut_off(d: NetDevice, now: Int, force: Bool) -> Result[Unit, NetErr] !EasyTier =
-  if device_lapsed(d, now) {
-    Ok(())
-  } else {
-    match et_revoke(d.device_id) {
-      Ok(_u) -> Ok(())
-      Err(m) -> if force { Ok(()) } else { Err(Failed(m)) }
-    }
-  }
-
 # ---- remote sessions ----
 #
-# A second use of the same code: instead of a device credential, the holder is a
-# machine that wants to be remote-controlled. `dawnnet remote <code>` publishes
+# The holder of a code is a machine that wants to be remote-controlled. `dawnnet remote <code>` publishes
 # the Tailcat address it listens on; `dawnnet connect <code>` looks it up. The
 # address on its own is useless to a stranger (the remote's sshd only admits the
 # admin's keys), so the code only has to keep strangers from learning that a
@@ -489,7 +363,7 @@ pub fn remote_keys(a: Auth, raw_token: String) -> Result[List[String], NetErr] !
 ## and writes the row.
 pub fn register_remote(a: Auth, raw_token: String, raw_name: String, raw_address: String, raw_host_key: String) -> Result[(NetRemote, List[String]), NetErr] !Random !io.Clock !io = {
   let t = with_db(a.db, () => known_token(raw_token))?
-  let name = match device_name(raw_name) {
+  let name = match machine_name(raw_name) {
     Ok(n) -> n
     Err(m) -> return Err(Refused(Invalid(m)))
   }

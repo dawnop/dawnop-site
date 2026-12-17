@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dawnop/dawnop-site/client/internal/joinapi"
+	"github.com/dawnop/dawnop-site/client/internal/netapi"
 )
 
 func TestSplitArgsAnyOrder(t *testing.T) {
@@ -32,16 +32,16 @@ func TestSplitArgsAnyOrder(t *testing.T) {
 }
 
 func TestPickSession(t *testing.T) {
-	one := []joinapi.Session{{Name: "a", Address: "tc1"}}
-	two := []joinapi.Session{{Name: "a", Address: "tc1"}, {Name: "b", Address: "tc2"}}
+	one := []netapi.Session{{Name: "a", Address: "tc1"}}
+	two := []netapi.Session{{Name: "a", Address: "tc1"}, {Name: "b", Address: "tc2"}}
 	var out, errb bytes.Buffer
-	pick := func(items []joinapi.Session, name, input string, tty bool) (joinapi.Session, error) {
+	pick := func(items []netapi.Session, name, input string, tty bool) (netapi.Session, error) {
 		out.Reset()
 		errb.Reset()
 		return pickSession(items, name, strings.NewReader(input), tty, &out, &errb)
 	}
 	// Duplicate names: the most recently seen wins, and it is said so.
-	dup := []joinapi.Session{{Name: "w", Address: "old", LastSeen: 5}, {Name: "w", Address: "new", LastSeen: 9}, {Name: "w", Address: "older", LastSeen: 1}}
+	dup := []netapi.Session{{Name: "w", Address: "old", LastSeen: 5}, {Name: "w", Address: "new", LastSeen: 9}, {Name: "w", Address: "older", LastSeen: 1}}
 	if s, err := pick(dup, "w", "", false); err != nil || s.Address != "new" || !strings.Contains(errb.String(), "most recently") {
 		t.Errorf("duplicate names: %+v %v %q", s, err, errb.String())
 	}
@@ -58,7 +58,7 @@ func TestPickSession(t *testing.T) {
 	}
 	// With a terminal: name and fingerprint shown, y required.
 	hk := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-	withKey := []joinapi.Session{{Name: "a", Address: "tc1", HostKey: hk}}
+	withKey := []netapi.Session{{Name: "a", Address: "tc1", HostKey: hk}}
 	if s, err := pick(withKey, "", "y\n", true); err != nil || s.Address != "tc1" ||
 		!strings.Contains(out.String(), "SHA256:") || !strings.Contains(out.String(), "a\n") {
 		t.Errorf("confirmed: %+v %v %q", s, err, out.String())

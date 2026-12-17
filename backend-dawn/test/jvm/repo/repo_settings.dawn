@@ -34,8 +34,6 @@ test "net defaults are held to their ranges" {
   assert check_setting("net_token_expiry_hours", 720) == Ok(true)
   assert check_setting("net_token_expiry_hours", 721) == Err("net_token_expiry_hours 应为 1~720 的整数")
   assert check_setting("net_token_uses", 0) == Err("net_token_uses 应为 1~1000 的整数")
-  assert check_setting("net_device_ttl_days", 365) == Ok(true)
-  assert check_setting("net_device_ttl_days", 366) == Err("net_device_ttl_days 应为 1~365 的整数")
 }
 
 test "the authorized keys setting takes keys, comments and blanks, nothing else" {

@@ -1867,7 +1867,7 @@ def main():  # noqa: C901 - a case list; splitting it would only hide the order
     drop_cases(g, B, token, auth, fake, fake_base, db_path)
     import contract_net
 
-    contract_net.run(g, B, token, db_path, os.environ["CONTRACT_FAKE_ET"])
+    contract_net.run(g, B, token, db_path)
     import contract_representation
 
     contract_representation.run(g, B, token, auth, fake, db_path, fake_base)

@@ -1,4 +1,4 @@
-// Package token normalizes the 8 character join code the way the server does.
+// Package token normalizes the 8 character code the way the server does.
 package token
 
 import (
@@ -15,8 +15,8 @@ const Len = 8
 // maxRaw bounds what we are willing to look at, same idea as the server.
 const maxRaw = 64
 
-// ErrInvalid is returned when the input cannot be a join code.
-var ErrInvalid = errors.New("invalid join code: expected 8 characters like ABCD-EFGH")
+// ErrInvalid is returned when the input cannot be a code.
+var ErrInvalid = errors.New("invalid code: expected 8 characters like ABCD-EFGH")
 
 // Normalize upper-cases the input, drops dashes and spaces, reads I and L as 1
 // and O as 0, and checks the result is exactly 8 alphabet characters.

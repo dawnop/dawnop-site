@@ -1,4 +1,4 @@
-package joinapi
+package netapi
 
 import (
 	"context"

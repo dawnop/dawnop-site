@@ -10,7 +10,6 @@ import {
   dawnnetFile,
   dawnnetUrl,
   isAvailable,
-  DAWNNET_WINDOWS_BUNDLED,
   sumsUrl,
   parseSums,
 } from '../utils/dawnnet'
@@ -33,17 +32,15 @@ const rows = DAWNNET_PLATFORMS.map((p) => ({
   url: dawnnetUrl(p),
   ok: isAvailable(p),
 }))
-
-const EASYTIER_SRC = 'https://github.com/EasyTier/EasyTier/tree/v2.6.4'
 </script>
 
 <template>
-  <ToolLayout name="组网">
+  <ToolLayout name="远程控制">
     <header class="net-intro">
       <h1 class="tool-heading">dawnnet 客户端</h1>
       <p class="net-lead">
-        用管理员给的 8 位加入码，把这台机器接入 dawnop
-        的私有网络，或让管理员远程操作它。单个可执行文件，免安装，默认不需要管理员权限。
+        用管理员给的 8 位入网码，让管理员经 ssh / sftp
+        远程操作这台机器，适合装系统、救援、WinPE。单个可执行文件，免安装，不需要管理员权限。
       </p>
     </header>
 
@@ -78,10 +75,6 @@ const EASYTIER_SRC = 'https://github.com/EasyTier/EasyTier/tree/v2.6.4'
           </tbody>
         </table>
       </div>
-      <p v-if="!DAWNNET_WINDOWS_BUNDLED" class="net-note">
-        Windows 版支持下文的远程控制（<code>remote</code> / <code>connect</code>），但不内嵌
-        EasyTier，组网（<code>join</code>）需要自备 easytier，见下方 WinPE 一节。
-      </p>
       <p class="net-note">
         下载后请核对 SHA-256（Linux / macOS：<code>sha256sum &lt;文件&gt;</code>，Windows：<code
           >certutil -hashfile &lt;文件&gt; SHA256</code
@@ -89,82 +82,12 @@ const EASYTIER_SRC = 'https://github.com/EasyTier/EasyTier/tree/v2.6.4'
       </p>
     </section>
 
-    <section class="tool-panel net-panel" aria-labelledby="net-use">
-      <h2 id="net-use">组网</h2>
-      <p>
-        加入网络，并在本机 <code>127.0.0.1:1080</code> 开一个 SOCKS5
-        网关，经它访问网络里的其他设备：
-      </p>
-      <pre class="net-code">dawnnet join ABCD-EFGH</pre>
-      <p>
-        加入码不区分大小写，横杠可省，<code>I L O</code> 会按
-        <code>1 1 0</code> 处理。成功后会打印虚拟 IP；按 Ctrl-C 退出，或在另一个终端运行：
-      </p>
-      <pre class="net-code">
-dawnnet status
-dawnnet leave</pre>
-
-      <h3>让管理员远程操作这台机器（--remote）</h3>
-      <p>
-        加上 <code>--remote</code> 会在本机 <code>127.0.0.1</code> 启动一个极简 SSH
-        服务，只认管理员的公钥，只支持执行命令和
-        sftp，没有终端和端口转发，每次启动换一把主机密钥（指纹会打印出来）。网络里只有这一个端口可达。它以启动
-        dawnnet 的用户权限运行。
-      </p>
-      <pre class="net-code">dawnnet join ABCD-EFGH --remote</pre>
-      <p>管理员一侧经 SOCKS5 连过来：</p>
-      <pre class="net-code">
-ssh -o ProxyCommand="ncat --proxy 127.0.0.1:1080 --proxy-type socks5 %h %p" \
-    -p &lt;ssh 端口&gt; &lt;用户&gt;@&lt;虚拟 IP&gt; &lt;命令&gt;</pre>
-      <p>没有 ncat 的话，OpenBSD 版 <code>nc</code> 等价：</p>
-      <pre class="net-code">
-ssh -o ProxyCommand="nc -X 5 -x 127.0.0.1:1080 %h %p" \
-    -p &lt;ssh 端口&gt; &lt;用户&gt;@&lt;虚拟 IP&gt; &lt;命令&gt;</pre>
-      <p>
-        Windows 自带的 OpenSSH 客户端没有现成的 SOCKS 工具，可借用 Git for Windows 自带的
-        <code>connect.exe</code>（路径按实际安装位置调整）：
-      </p>
-      <pre class="net-code">
-ssh -o ProxyCommand="\"C:/Program Files/Git/mingw64/bin/connect.exe\" -S 127.0.0.1:1080 %h %p" -p &lt;ssh 端口&gt; &lt;用户&gt;@&lt;虚拟 IP&gt; &lt;命令&gt;</pre>
-
-      <h3>WinPE / 受限环境</h3>
-      <p>
-        不需要安装，也不需要联网之外的任何依赖：把 <code>dawnnet-windows-amd64.exe</code> 放到 U
-        盘或 PE 的可写目录，在命令提示符里直接运行。HTTPS 证书内置，不依赖系统根证书库。
-      </p>
-      <pre class="net-code">
-X:\&gt; dawnnet-windows-amd64.exe join ABCD-EFGH --easytier-bin 目录\easytier-core.exe --remote</pre>
-      <p v-if="!DAWNNET_WINDOWS_BUNDLED" class="net-note">
-        Windows 版的组网需要自备 EasyTier：官方 Windows 包里带的 Packet.dll 属于
-        Npcap，许可不允许我们再分发，而关闭 faketcp 特性也去不掉这个依赖，暂无可行的自编译方案。
-        请自备官方 <code>easytier-core.exe</code> 与 <code>easytier-cli.exe</code>（需自行安装
-        Npcap，放在同一目录），运行
-        <code>dawnnet join ABCD-EFGH --easytier-bin 目录\easytier-core.exe</code>。不想装 Npcap
-        的话，用下面的远程控制，它在 Windows 上不依赖 EasyTier。
-      </p>
-      <h3>其他选项</h3>
-      <ul class="net-opts">
-        <li><code>--name 名称</code> 在管理后台显示的设备名，默认取主机名</li>
-        <li><code>--socks5 端口</code> SOCKS5 端口，默认 1080，<code>0</code> 关闭</li>
-        <li>
-          <code>--tun</code>
-          改为创建虚拟网卡（需要 root / 管理员；Windows 还需要 wintun.dll），整机流量可直接访问网络
-        </li>
-        <li>
-          <code>--ssh-port 端口</code> <code>--remote</code> 的本地端口，默认自动选一个空闲端口
-        </li>
-      </ul>
-      <p class="net-note">
-        <code>leave</code> 只停止本机进程；设备凭据会在到期或被管理员移除时失效。
-      </p>
-    </section>
-
     <section class="tool-panel net-panel" aria-labelledby="net-remote">
       <h2 id="net-remote">远程控制</h2>
       <p>
-        另一种用法：不组网，只让管理员经 ssh / sftp
-        操作一台机器，适合装系统、救援、WinPE。流量走自建中继，两端都不需要公网地址、不需要管理员权限，Windows
-        版也能用（不依赖 EasyTier）。远程控制与组网共用同一种入网码。
+        流量走自建中继，两端都不需要公网地址、不需要管理员权限，Windows
+        版也能用。入网码不区分大小写，横杠可省，<code>I L O</code> 会按 <code>1 1 0</code>
+        处理。
       </p>
       <p>在要被控制的机器上运行（含 WinPE），启动后保持窗口开着：</p>
       <pre class="net-code">dawnnet remote ABCD-EFGH --name pe-box</pre>
@@ -178,6 +101,12 @@ sftp -P 2222 &lt;用户&gt;@127.0.0.1</pre>
         命令已带好主机密钥校验参数，直接照抄即可。被控端只提供执行命令和
         sftp，没有终端；登录用的是管理员在后台设置的公钥，所以只有管理员的私钥能登录。
       </p>
+      <h3>WinPE / 受限环境</h3>
+      <p>
+        不需要安装，也不需要联网之外的任何依赖：把 <code>dawnnet-windows-amd64.exe</code> 放到 U
+        盘或 PE 的可写目录，在命令提示符里直接运行。HTTPS 证书内置，不依赖系统根证书库。
+      </p>
+      <pre class="net-code">X:\&gt; dawnnet-windows-amd64.exe remote ABCD-EFGH --name pe-box</pre>
       <h3>要注意的几点</h3>
       <ul class="net-opts">
         <li>
@@ -221,16 +150,10 @@ sftp -P 2222 &lt;用户&gt;@127.0.0.1</pre>
     <section class="tool-panel net-panel" aria-labelledby="net-lic">
       <h2 id="net-lic">许可与源码</h2>
       <p>
-        dawnnet 以 MIT 许可发布。它内置并原样分发了
-        <a href="https://github.com/EasyTier/EasyTier" target="_blank" rel="noopener">EasyTier</a>
-        v2.6.4（<code>easytier-core</code> / <code>easytier-cli</code>，Windows 版另含
-        <code>wintun.dll</code>），EasyTier 以 GNU LGPL-3.0 许可。dawnnet
-        把它当作独立程序运行，没有链接，也没有修改；该版本的完整源码在
-        <a :href="EASYTIER_SRC" target="_blank" rel="noopener">{{ EASYTIER_SRC }}</a
-        >。用 <code>--easytier-bin</code> 可以换成你自己编译的 <code>easytier-core</code>（<code
-          >easytier-cli</code
-        >
-        放在同一目录）。许可证全文随源码发布在 <code>client/THIRD_PARTY/</code>。
+        dawnnet 以 MIT 许可发布。传输层用了 tailscale 的
+        <a href="https://github.com/tailscale/tailcat" target="_blank" rel="noopener">tailcat</a>
+        库（BSD-3-Clause）及其依赖，许可证全文随源码发布在 <code>client/THIRD_PARTY/</code>，
+        也可以运行 <code>dawnnet licenses</code> 查看。
       </p>
     </section>
   </ToolLayout>

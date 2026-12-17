@@ -1,7 +1,7 @@
-package joinapi
+package netapi
 
 // The remote-session half of the net API: a machine publishes the Tailcat
-// address it listens on under a join code, keeps it alive with heartbeats, and
+// address it listens on under a code, keeps it alive with heartbeats, and
 // the operator looks it up by the same code. See POST /api/net/remote/*.
 
 import (

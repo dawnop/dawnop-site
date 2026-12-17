@@ -21,7 +21,6 @@ pub fn defaults(storage_quota_gb: Int) -> List[(String, Int)] =
     ("drop_total_max_mb", 1024),
     ("net_token_expiry_hours", 24),
     ("net_token_uses", 1),
-    ("net_device_ttl_days", 30),
   ]
 
 ## Text settings: stored like the integers, in the same table. Key and default.
@@ -68,7 +67,6 @@ pub fn range_of(key: String) -> Option[(Int, Int)] =
     "drop_total_max_mb" -> Some((1, 51200))
     "net_token_expiry_hours" -> Some((1, 720))
     "net_token_uses" -> Some((1, 1000))
-    "net_device_ttl_days" -> Some((1, 365))
     _ -> None
   }
 
