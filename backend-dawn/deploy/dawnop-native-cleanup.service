@@ -1,5 +1,5 @@
 [Unit]
-Description=Remove expired public Markdown using the native release
+Description=Remove expired public Markdown and chat messages using the native release
 Conflicts=dawnop-paste-cleanup.service
 After=dawnop-paste-cleanup.service
 
@@ -12,6 +12,7 @@ Environment=DAWNOP_ENV=/opt/dawnop/backend/.env
 Environment=DAWN_DB_PATH=/opt/dawnop/data/dawnop.db
 Environment=DAWN_SIMPLE_EXT=/opt/dawnop-dawn/native/current/extensions/libsimple.so
 ExecStart=/opt/dawnop-dawn/native/current/dawnop-native --cleanup-pastes
+ExecStart=/opt/dawnop-dawn/native/current/dawnop-native --cleanup-chat
 StandardOutput=journal
 StandardError=journal
 # RuntimeMaxSec has no effect for oneshot; bound its start instead.

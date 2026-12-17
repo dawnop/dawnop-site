@@ -218,6 +218,17 @@ def test_backup_service_uses_the_tracked_engine_config():
     assert "RandomizedDelaySec=300" in timer
 
 
+def test_both_cleanup_units_also_clean_chat_after_pastes():
+    """两个 cleanup 单元都要在清剪贴板之后再跑一次 --cleanup-chat（聊天保留期靠它）。"""
+    for name in ["dawnop-paste-cleanup.service", "dawnop-native-cleanup.service"]:
+        text = (REPO / "backend-dawn/deploy" / name).read_text()
+        starts = [l for l in text.splitlines() if l.startswith("ExecStart=")]
+        assert len(starts) == 2, name
+        assert starts[0].endswith(" --cleanup-pastes"), name
+        assert starts[1].endswith(" --cleanup-chat"), name
+        assert starts[0].rsplit(" ", 1)[0] == starts[1].rsplit(" ", 1)[0], name
+
+
 def test_backup_config_matches_packaged_entry_and_cleanup_schedule():
     config = dict(
         line.split("=", 1)
