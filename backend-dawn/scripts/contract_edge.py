@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import contract_chat
 import contract_fixture
 from contract_golden import TRANSPORT_STATUS, Golden, stamp_facts, transport_error
 
@@ -762,6 +763,9 @@ def main():
             )
 
     stamp_cases(g, B, {"Authorization": f"Bearer {token}"})
+
+    # Public chat: runs last because it writes (to tables nothing above reads).
+    contract_chat.chat_cases(g, B)
 
     # /api/fm/stats reports live bucket usage from qiniu; with no credentials the
     # HMAC signer refuses an empty key, and with credentials the number moves.

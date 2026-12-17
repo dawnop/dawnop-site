@@ -1,0 +1,302 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use db/sql.{scalar_int}
+
+const SECRET: String = "unit-test-secret"
+const T0: Int = 1800000000
+const SRC: String = "v4:0a000001"
+
+fn db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  # the seeded board's 30 s slow mode would only get in the way of most tests
+  let _z = with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", []))
+  c
+}
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(e) -> panic(e) }
+
+fn key(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
+
+fn say_as(c: DbConn, source: String, room: String, member: Int, text: String, cid: String, now: Int) -> Result[Posted, Refusal] !io =
+  must(with_jdbc(c, () => post(SECRET, source, room, key(member), "小明", text, cid, now)))
+
+fn say(c: DbConn, member: Int, text: String, now: Int) -> Result[Posted, Refusal] !io = say_as(c, SRC, "board", member, text, "", now)
+
+fn status_of(r: Result[Posted, Refusal]) -> Int = match r { Ok(p) -> if p.replay { 200 } else { 201 }
+  Err(e) -> e.status }
+
+fn n(c: DbConn, sql: String) -> Int !io = must(with_jdbc(c, () => scalar_int(sql, [])))
+
+fn set(c: DbConn, k: String, v: Int) -> Unit !io = must(with_jdbc(c, () => repo_chat.save_setting(k, v)))
+
+fn rows(c: DbConn) -> Int !io = n(c, "select count(*) from chat_messages")
+
+fn retry_of(r: Result[Posted, Refusal]) -> Int = match r { Err(e) -> e.retry
+  Ok(_) -> -1 }
+
+test "nicknames are trimmed, bounded to 24 characters, one line and never staff names" {
+  assert validate_nick("  小明  ") == Ok("小明")
+  assert validate_nick(str.repeat("a", 24)) == Ok(str.repeat("a", 24))
+  for bad in ["", "   ", str.repeat("a", 25), "a\nb", "a\u{0}b", "a\tb"] {
+    match validate_nick(bad) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+  for staff in ["站长", " 站 长 ", "Admin", "ADMIN", "a d m i n", "System", "系统", "管理员", "root", "Administrator"] {
+    match validate_nick(staff) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+  assert validate_nick("admins") == Ok("admins")
+}
+
+test "links are counted case-insensitively and bounded by the setting and the room" {
+  assert count_links("no links") == 0
+  assert count_links("http://a.example and HTTPS://b.example") == 2
+  assert count_links("https://a https://b https://c") == 3
+  assert validate_body("https://a https://b https://c", 1000, 3, true) == Ok("https://a https://b https://c")
+  match validate_body("https://a https://b https://c https://d", 1000, 3, true) { Err(e) -> { assert e.status == 422 }
+    Ok(_) -> { assert false } }
+  match validate_body("see https://a.example", 1000, 3, false) { Err(e) -> { assert e.status == 422 }
+    Ok(_) -> { assert false } }
+  assert validate_body("plain words", 1000, 3, false) == Ok("plain words")
+  assert validate_body("x https://a", 1000, 1, true) == Ok("x https://a")
+  match validate_body("https://a https://b", 1000, 1, true) { Err(e) -> { assert e.status == 422 }
+    Ok(_) -> { assert false } }
+}
+
+test "message bodies are trimmed text bounded in characters, bytes and lines" {
+  assert validate_body("  hello  ", 1000, 3, true) == Ok("hello")
+  assert validate_body(str.repeat("字", 1000), 1000, 3, true) == Ok(str.repeat("字", 1000))
+  for bad in ["", "  \n ", str.repeat("字", 1001), "a\u{0}b", "a\u{7}b", str.repeat("a\n", 20) ++ "a"] {
+    match validate_body(bad, 1000, 3, true) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+  # 20 lines are fine, 21 are not
+  assert validate_body(join(map(range(0, 20), i => "l${i}"), "\n"), 1000, 3, true) == Ok(join(map(range(0, 20), i => "l${i}"), "\n"))
+  # 3000 characters of three bytes each pass the character limit but not the byte ceiling
+  match validate_body(str.repeat("字", 3000), 5000, 3, true) { Err(e) -> { assert e.status == 422 }
+    Ok(_) -> { assert false } }
+  assert validate_body("tab\tand\nnewline", 1000, 3, true) == Ok("tab\tand\nnewline")
+}
+
+test "client ids are short and url-safe" {
+  assert validate_client_id("") == Ok("")
+  assert validate_client_id("6f1c-AB_9") == Ok("6f1c-AB_9")
+  assert validate_client_id(str.repeat("a", 64)) == Ok(str.repeat("a", 64))
+  for bad in [str.repeat("a", 65), "a b", "a/b", "é"] {
+    match validate_client_id(bad) { Err(e) -> { assert e.status == 422 }
+      Ok(_) -> { assert false } }
+  }
+}
+
+test "a post is stored trimmed with its tag, and the member key is not stored" {
+  let c = db()
+  match say(c, 1, "  hello world  ", T0) {
+    Ok(p) -> {
+      assert not p.replay
+      assert p.message.body == "hello world"
+      assert p.message.nick == "小明"
+      assert len(p.message.tag) == 6
+      assert p.message.seq == 1
+      assert p.message.member_digest != key(1)
+    }
+    Err(_) -> { assert false }
+  }
+  assert n(c, "select count(*) from chat_messages where instr(member_digest, 'k1x')>0 or instr(source_digest, '0a000001')>0") == 0
+}
+
+test "a retry with the same client id returns the stored message and writes nothing" {
+  let c = db()
+  let first = say_as(c, SRC, "board", 1, "hi", "cid-1", T0)
+  let again = say_as(c, SRC, "board", 1, "hi", "cid-1", T0 + 1)
+  match (first, again) {
+    (Ok(a), Ok(b)) -> {
+      assert not a.replay
+      assert b.replay
+      assert a.message.id == b.message.id
+    }
+    _ -> { assert false }
+  }
+  assert rows(c) == 1
+  # another member's identical client id is a different message
+  assert status_of(say_as(c, SRC, "board", 2, "hi", "cid-1", T0 + 2)) == 201
+  assert rows(c) == 2
+}
+
+test "an unknown room and a password room answer the same 401" {
+  let c = db()
+  let _p = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,pw_hash,created_at,updated_at) values('secret','S','password','x',1,1)", [])))
+  let a = say_as(c, SRC, "secret", 1, "hi", "", T0)
+  let b = say_as(c, SRC, "no-such-room", 1, "hi", "", T0)
+  assert a == b
+  assert status_of(a) == 401
+  assert rows(c) == 0
+}
+
+test "a malformed member key is a 400 before anything else" {
+  let c = db()
+  for bad in ["", "short", str.repeat("a", 42), str.repeat("a", 44), str.repeat("a", 42) ++ "+", str.repeat("a", 42) ++ " "] {
+    assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", bad, "n", "hi", "", T0)))) == 400
+  }
+  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", str.repeat("a", 43), "n", "hi", "", T0)))) == 201
+}
+
+test "a locked room refuses posts with 423 and a reopened one accepts them" {
+  let c = db()
+  let _l = must(with_jdbc(c, () => exec("update chat_rooms set state='locked'", [])))
+  assert status_of(say(c, 1, "hi", T0)) == 423
+  assert rows(c) == 0
+  let _o = must(with_jdbc(c, () => exec("update chat_rooms set state='open'", [])))
+  assert status_of(say(c, 1, "hi", T0)) == 201
+}
+
+test "bans: by member or source, per room or everywhere, and they lapse" {
+  let c = db()
+  let _r2 = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values('other','O','public',1,1)", [])))
+  let _b = must(with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", [])))
+  let mine = chat_token.member_digest(SECRET, key(1))
+  let src = chat_token.source_digest(SECRET, "v4:0a0000ff")
+  let room1 = n(c, "select id from chat_rooms where slug='board'")
+  let _m = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('member',?,?,1,?)", [PStr(mine), PInt(room1), PInt(T0 + 600)])))
+  let banned = say(c, 1, "hi", T0)
+  assert status_of(banned) == 403
+  assert retry_of(banned) == 600
+  # only that room: the same member may talk elsewhere
+  assert status_of(say_as(c, SRC, "other", 1, "hi", "", T0)) == 201
+  assert status_of(say(c, 2, "hi", T0)) == 201
+  # the ban lapses at its expiry instant
+  assert status_of(say(c, 1, "later", T0 + 600)) == 201
+  let _s = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('source',?,null,1,null)", [PStr(src)])))
+  let forever = say_as(c, "v4:0a0000ff", "other", 3, "hi", "", T0)
+  assert status_of(forever) == 403
+  assert retry_of(forever) == 0
+  assert status_of(say_as(c, "v4:0a0000fe", "other", 3, "hi", "", T0)) == 201
+}
+
+test "slow mode is measured per member and room and refuses until the interval has passed" {
+  let c = db()
+  let _s = must(with_jdbc(c, () => exec("update chat_rooms set slowmode_s=3", [])))
+  assert status_of(say(c, 1, "one", T0)) == 201
+  let early = say(c, 1, "two", T0 + 2)
+  assert status_of(early) == 429
+  assert retry_of(early) == 1
+  assert rows(c) == 1
+  # another member is not slowed by the first
+  assert status_of(say(c, 2, "other", T0 + 2)) == 201
+  assert status_of(say(c, 1, "two", T0 + 3)) == 201
+}
+
+test "an identical message from the same member is refused for a minute" {
+  let c = db()
+  assert status_of(say(c, 1, "same", T0)) == 201
+  assert status_of(say(c, 1, "same", T0 + 59)) == 429
+  assert status_of(say(c, 1, "same", T0 + 60)) == 429
+  assert status_of(say(c, 1, "same", T0 + 61)) == 201
+  # a different member may say the same thing
+  assert status_of(say(c, 2, "same", T0 + 62)) == 201
+}
+
+test "the source per-minute ceiling refuses exactly past the limit and resets next minute" {
+  let c = db()
+  set(c, "source_minute", 3)
+  let base = T0 - T0 % 60
+  assert status_of(say(c, 1, "a", base)) == 201
+  assert status_of(say(c, 2, "b", base + 1)) == 201
+  assert status_of(say(c, 3, "c", base + 2)) == 201
+  let over = say(c, 4, "d", base + 10)
+  assert status_of(over) == 429
+  assert retry_of(over) == 50
+  assert rows(c) == 3
+  assert status_of(say(c, 4, "d", base + 60)) == 201
+  # a different source has its own allowance
+  assert status_of(say_as(c, "v4:0a000002", "board", 5, "e", "", base + 61)) == 201
+}
+
+test "the source per-day and per-day-bytes ceilings" {
+  let c = db()
+  set(c, "source_day", 2)
+  assert status_of(say(c, 1, "a", T0)) == 201
+  assert status_of(say(c, 2, "b", T0 + 61)) == 201
+  let over = say(c, 3, "c", T0 + 122)
+  assert status_of(over) == 429
+  assert retry_of(over) == 86400 - (T0 + 122) % 86400
+  assert status_of(say(c, 3, "c", T0 + 86400)) == 201
+  let d = db()
+  set(d, "source_day_bytes", 10)
+  assert status_of(say(d, 1, "12345", T0)) == 201
+  assert status_of(say(d, 2, "67890", T0 + 61)) == 201
+  assert status_of(say(d, 3, "x", T0 + 122)) == 429
+  assert rows(d) == 2
+}
+
+test "the room per-minute ceiling is shared by every source" {
+  let c = db()
+  set(c, "room_minute", 2)
+  let base = T0 - T0 % 60
+  assert status_of(say_as(c, "v4:0a000001", "board", 1, "a", "", base)) == 201
+  assert status_of(say_as(c, "v4:0a000002", "board", 2, "b", "", base + 1)) == 201
+  assert status_of(say_as(c, "v4:0a000003", "board", 3, "c", "", base + 2)) == 429
+  assert status_of(say_as(c, "v4:0a000003", "board", 3, "c", "", base + 60)) == 201
+}
+
+test "the global per-minute and per-day ceilings answer 503" {
+  let c = db()
+  set(c, "global_minute", 2)
+  let base = T0 - T0 % 60
+  assert status_of(say_as(c, "v4:0a000001", "board", 1, "a", "", base)) == 201
+  assert status_of(say_as(c, "v4:0a000002", "board", 2, "b", "", base + 1)) == 201
+  let over = say_as(c, "v4:0a000003", "board", 3, "c", "", base + 2)
+  assert status_of(over) == 503
+  assert retry_of(over) == 58
+  let d = db()
+  set(d, "global_day", 1)
+  assert status_of(say(d, 1, "a", T0)) == 201
+  assert status_of(say_as(d, "v4:0a000002", "board", 2, "b", "", T0 + 61)) == 503
+  let e = db()
+  set(e, "global_day_bytes", 4)
+  assert status_of(say(e, 1, "abc", T0)) == 201
+  assert status_of(say_as(e, "v4:0a000002", "board", 2, "de", "", T0 + 61)) == 503
+}
+
+test "the stored-bytes ceiling refuses with 503 and a retry hint" {
+  let c = db()
+  set(c, "stored_bytes", 8)
+  assert status_of(say(c, 1, "12345", T0)) == 201
+  let full = say(c, 2, "6789", T0 + 61)
+  assert status_of(full) == 503
+  assert retry_of(full) == 300
+  assert status_of(say(c, 2, "678", T0 + 62)) == 201
+}
+
+test "a refused post leaves messages, budgets and the stored counter exactly as they were" {
+  let c = db()
+  set(c, "source_minute", 1)
+  assert status_of(say(c, 1, "ok", T0)) == 201
+  let budgets = n(c, "select sum(count)*1000 + sum(bytes) from chat_budgets")
+  let seq = n(c, "select seq from chat_rooms where slug='board'")
+  assert status_of(say(c, 2, "refused", T0 + 1)) == 429
+  assert status_of(say(c, 2, "x\u{0}", T0 + 1)) == 422
+  assert status_of(say(c, 2, "https://a https://b https://c https://d", T0 + 1)) == 422
+  assert n(c, "select sum(count)*1000 + sum(bytes) from chat_budgets") == budgets
+  assert n(c, "select seq from chat_rooms where slug='board'") == seq
+  assert rows(c) == 1
+}
+
+test "a post trims the room to its message cap in the same transaction" {
+  let c = db()
+  set(c, "max_messages", 3)
+  set(c, "source_minute", 100)
+  for i in range(0, 6) { let _p = say(c, i + 1, "m${i}", T0 + i * 61) }
+  assert map(must(with_jdbc(c, () => repo_chat.recent(1, 10))), m => m.body) == ["m3", "m4", "m5"]
+}
+
+test "tags are six characters, stable per member and room, and unlinkable across rooms" {
+  let d1 = chat_token.member_digest(SECRET, key(1))
+  let t = chat_token.tag(SECRET, 1, d1)
+  assert len(t) == 6
+  assert t == chat_token.tag(SECRET, 1, d1)
+  assert t != chat_token.tag(SECRET, 2, d1)
+  assert t != chat_token.tag(SECRET, 1, chat_token.member_digest(SECRET, key(2)))
+  assert t != chat_token.tag("another-secret", 1, d1)
+  for c in code_points(t) { assert str.contains("0123456789abcdefghjkmnpqrstvwxyz", str.from_char(c)) }
+}

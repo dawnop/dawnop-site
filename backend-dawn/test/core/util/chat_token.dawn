@@ -1,0 +1,35 @@
+test "member keys are exactly 43 base64url characters" {
+  let ok = str.repeat("aB3-_", 8) ++ "xyz"
+  assert len(ok) == 43
+  assert valid_key(ok)
+  assert not valid_key(str.slice(ok, 0, 42))
+  assert not valid_key(ok ++ "a")
+  assert not valid_key("")
+  for bad in ["+", "/", "=", " ", "\n", "é"] {
+    assert not valid_key(str.slice(ok, 0, 42) ++ bad)
+  }
+}
+
+test "the member digest is keyed by the server secret and the source digest does not rotate" {
+  let k = str.repeat("a", 43)
+  assert member_digest("s1", k) == member_digest("s1", k)
+  assert member_digest("s1", k) != member_digest("s2", k)
+  assert member_digest("s1", k) != member_digest("s1", str.repeat("b", 43))
+  assert len(member_digest("s1", k)) == 64
+  assert source_digest("s1", "v4:0a000001") == source_digest("s1", "v4:0a000001")
+  assert source_digest("s1", "v4:0a000001") != source_digest("s1", "v4:0a000002")
+  assert source_digest("s1", "x") != member_digest("s1", "x")
+}
+
+test "a tag uses only the unambiguous alphabet and varies with room and member" {
+  let d = member_digest("s", str.repeat("a", 43))
+  let seen = map(range(0, 40), room => tag("s", room, d))
+  for t in seen {
+    assert len(t) == 6
+    for c in code_points(t) { assert str.contains("0123456789abcdefghjkmnpqrstvwxyz", str.from_char(c)) }
+  }
+  # 40 rooms into a 30-bit space: collisions would mean the derivation ignores the room
+  assert len(set_of(seen)) == 40
+}
+
+fn set_of(xs: List[String]) -> List[String] = fold(xs, [], (acc, x) => if fold(acc, false, (h, y) => h || y == x) { acc } else { acc ++ [x] })

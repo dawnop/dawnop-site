@@ -1,0 +1,173 @@
+# Public chat: validation and the one admission-and-insert transaction behind
+# POST /api/chat/rooms/{slug}/messages. Counters are checked and charged in the
+# same immediate transaction as the insert (as svc/paste.create does), so a
+# refused request writes nothing and concurrent requests cannot all slip under a
+# ceiling together.
+use std/str
+use std/bytes
+use db/sql.{Db, PStr, PInt, ColInt, query, exec, int_at, first_row, with_immediate_tx}
+use repo/repo_chat.{Message, setting}
+use repo/repo_chat
+use svc/paste
+use util/chat_token
+use util/crypto.{hmac_sha256_hex}
+
+pub type Refusal = { status: Int, message: String, retry: Int }
+fn no(status: Int, message: String, retry: Int) -> Refusal = Refusal { status = status, message = message, retry = retry }
+
+## What a successful post returns: the stored message and whether it was a retry
+## of one already stored (same member, same client_id).
+pub type Posted = { message: Message, replay: Bool }
+
+# ---- limits that are not settings ----
+## UTF-8 ceiling on one message, whatever max_chars says.
+pub const MAX_BODY_BYTES: Int = 8192
+pub const MAX_LINES: Int = 20
+pub const MAX_NICK: Int = 24
+pub const MAX_CLIENT_ID: Int = 64
+## How long an identical message from the same member is refused.
+pub const DUPLICATE_WINDOW_S: Int = 60
+
+## The one answer for an unknown room and a room that needs a password the
+## caller has not proved, so the endpoint does not say which rooms exist.
+pub fn gated() -> Refusal = no(401, "需要房间密码", 0)
+
+# ---- validation ----
+
+fn printable(s: String) -> Bool = paste.valid_text(s) && not str.contains(s, "\n") && not str.contains(s, "\r") && not str.contains(s, "\t")
+
+fn squashed(nick: String) -> String = {
+  let lower = str.to_lower(nick)
+  join(str.split(join(str.split(lower, " "), ""), "\u{3000}"), "")
+}
+
+const RESERVED: List[String] = ["站长", "管理员", "admin", "administrator", "system", "系统", "root"]
+
+## A nickname is 1 to 24 characters after trimming, one line, and not an impersonation of staff.
+pub fn validate_nick(nick: String) -> Result[String, Refusal] = {
+  let n = str.trim(nick)
+  if n == "" || len(code_points(n)) > MAX_NICK || not printable(n) { Err(no(422, "昵称需 1 至 24 字，不能含控制字符或换行", 0)) }
+  else if fold(RESERVED, false, (hit, r) => hit || squashed(n) == r) { Err(no(422, "这个昵称被保留了，请换一个", 0)) }
+  else { Ok(n) }
+}
+
+## Occurrences of http:// and https:// in the text, case-insensitively.
+pub fn count_links(body: String) -> Int = {
+  let lower = str.to_lower(body)
+  len(str.split(lower, "http://")) - 1 + len(str.split(lower, "https://")) - 1
+}
+
+## A message body: trimmed, non-empty, plain text, bounded in characters, bytes, lines and links.
+pub fn validate_body(body: String, max_chars: Int, max_links: Int, allow_links: Bool) -> Result[String, Refusal] = {
+  let b = str.trim(body)
+  let links = count_links(b)
+  if b == "" { Err(no(422, "消息不能为空", 0)) }
+  else if not paste.valid_text(b) { Err(no(422, "消息不能含控制字符", 0)) }
+  else if len(code_points(b)) > max_chars { Err(no(422, "消息最多 ${max_chars} 字", 0)) }
+  else if len(bytes.utf8(b)) > MAX_BODY_BYTES { Err(no(422, "消息太长", 0)) }
+  else if len(str.split(b, "\n")) > MAX_LINES { Err(no(422, "消息最多 ${MAX_LINES} 行", 0)) }
+  else if links > 0 && not allow_links { Err(no(422, "这个房间不允许发送链接", 0)) }
+  else if links > max_links { Err(no(422, "一条消息最多 ${max_links} 个链接", 0)) }
+  else { Ok(b) }
+}
+
+fn id_char(c: Char) -> Bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+
+## The client's retry-dedup id: empty, or up to 64 of [A-Za-z0-9_-].
+pub fn validate_client_id(id: String) -> Result[String, Refusal] =
+  if len(code_points(id)) > MAX_CLIENT_ID || not fold(code_points(id), true, (ok, c) => ok && id_char(c)) { Err(no(422, "client_id 无效", 0)) }
+  else { Ok(id) }
+
+# ---- budgets ----
+
+fn budget(day: Int, source: String) -> Result[(Int, Int, Int, Int), String] !Db !io = {
+  let rs = query("select count,bytes,minute,minute_count from chat_budgets where day=? and source=?", [PInt(day), PStr(source)], [ColInt, ColInt, ColInt, ColInt])?
+  Ok(match first_row(rs) { Some(r) -> (int_at(r, 0), int_at(r, 1), int_at(r, 2), int_at(r, 3))
+    None -> (0, 0, 0, 0) })
+}
+
+fn charge(day: Int, source: String, size: Int, minute: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(?,?,1,?,?,1) on conflict(day,source) do update set count=count+1,bytes=bytes+excluded.bytes,minute_count=case when minute=excluded.minute then minute_count+1 else 1 end,minute=excluded.minute", [PInt(day), PStr(source), PInt(size), PInt(minute)])?
+  Ok(())
+}
+
+fn minute_full(row: (Int, Int, Int, Int), minute: Int, limit: Int) -> Bool = {
+  let (_c, _b, m, mc) = row
+  m == minute && mc >= limit
+}
+
+# ---- the post ----
+
+## Post as an anonymous member. Ok(Err(refusal)) is an expected refusal with its
+## status; Err(text) is a database failure. `slug` must name a public room: an
+## unknown room and a password room answer the same 401 (rooms with passwords
+## are not reachable until room tokens exist).
+pub fn post(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, now: Int) -> Result[Result[Posted, Refusal], String] !Db !io = {
+  if not chat_token.valid_key(key) { return Ok(Err(no(400, "成员密钥格式无效", 0))) }
+  let conf = repo_chat.settings()?
+  let room0 = match repo_chat.room_by_slug(slug)? {
+    Some(r) -> if r.kind == "public" { r } else { return Ok(Err(gated())) }
+    None -> return Ok(Err(gated()))
+  }
+  let nick_ok = match validate_nick(nick) { Ok(n) -> n
+    Err(e) -> return Ok(Err(e)) }
+  let cid = match validate_client_id(client_id) { Ok(c) -> c
+    Err(e) -> return Ok(Err(e)) }
+  let text = match validate_body(body, setting(conf, "max_chars"), setting(conf, "max_links"), room0.allow_links) { Ok(t) -> t
+    Err(e) -> return Ok(Err(e)) }
+  let size = len(bytes.utf8(text))
+  let digest = chat_token.member_digest(secret, key)
+  let sdigest = chat_token.source_digest(secret, source)
+  let day = now / 86400
+  let minute = now / 60
+  let bkey = hmac_sha256_hex(secret, "chat-budget-key-v1")
+  let source_key = hmac_sha256_hex(bkey, "${day}:${source}")
+  with_immediate_tx(() => {
+    let room = match repo_chat.room_by_id(room0.id)? {
+      Some(r) -> r
+      None -> return Ok(Err(gated()))
+    }
+    if room.kind != "public" { return Ok(Err(gated())) }
+    match repo_chat.active_ban(room.id, sdigest, digest, now)? {
+      Some(until) -> return Ok(Err(no(403, "你已被禁止在此发言", match until { Some(t) -> t - now
+        None -> 0 })))
+      None -> { }
+    }
+    if room.state == "locked" { return Ok(Err(no(423, "房间已锁定，只能阅读", 0))) }
+    match repo_chat.by_client_id(room.id, digest, cid)? {
+      Some(m) -> return Ok(Ok(Posted { message = m, replay = true }))
+      None -> { }
+    }
+    match repo_chat.last_post(room.id, digest)? {
+      Some((at, _prev)) -> if room.slowmode_s > 0 && now - at < room.slowmode_s {
+        let wait = room.slowmode_s - (now - at)
+        return Ok(Err(no(429, "发言太快，请 ${wait} 秒后再试", wait)))
+      }
+      None -> { }
+    }
+    if repo_chat.posted_since(room.id, digest, text, now - DUPLICATE_WINDOW_S)? { return Ok(Err(no(429, "请勿重复发送相同内容", 0))) }
+    let room_key = "room:${room.id}"
+    let srow = budget(day, source_key)?
+    let rrow = budget(day, room_key)?
+    let grow = budget(day, "global")?
+    let (sc, sb, _sm, _smc) = srow
+    let (gc, gb, _gm, _gmc) = grow
+    let stored = repo_chat.stored_bytes()?
+    if minute_full(srow, minute, setting(conf, "source_minute")) { Ok(Err(no(429, "发言过于频繁，请稍后重试", 60 - now % 60))) }
+    else if sc >= setting(conf, "source_day") || sb + size > setting(conf, "source_day_bytes") { Ok(Err(no(429, "今日发言额度已用完", 86400 - now % 86400))) }
+    else if minute_full(rrow, minute, setting(conf, "room_minute")) { Ok(Err(no(429, "房间消息太多，请稍后", 60 - now % 60))) }
+    else if minute_full(grow, minute, setting(conf, "global_minute")) { Ok(Err(no(503, "聊天室繁忙，请稍后重试", 60 - now % 60))) }
+    else if gc >= setting(conf, "global_day") || gb + size > setting(conf, "global_day_bytes") { Ok(Err(no(503, "今日聊天已暂停，请明日重试", 86400 - now % 86400))) }
+    else if stored + size > setting(conf, "stored_bytes") { Ok(Err(no(503, "存储已满，暂时无法发言", 300))) }
+    else {
+      let tag = chat_token.tag(secret, room.id, digest)
+      let m = repo_chat.insert_message(room.id, "msg", nick_ok, tag, text, digest, sdigest, cid, now)?
+      charge(day, source_key, size, minute)?
+      charge(day, room_key, size, minute)?
+      charge(day, "global", size, minute)?
+      # Housekeeping shares the transaction but is bounded, so one post stays short.
+      let _t = repo_chat.trim_room(room, conf, now, 200)?
+      Ok(Ok(Posted { message = m, replay = false }))
+    }
+  })
+}

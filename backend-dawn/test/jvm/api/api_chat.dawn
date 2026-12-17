@@ -1,0 +1,117 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use db/sql.{exec, PInt}
+
+fn mem() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  c
+}
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(e) -> panic(e) }
+
+# `count` messages with seq 1..count in room 1, as if posted one after another
+fn fill(c: DbConn, count: Int) -> Room !io = {
+  let _m = must(with_jdbc(c, () => exec("with recursive n(i) as (select 1 union all select i+1 from n where i<?) insert into chat_messages(room_id,seq,kind,nick,tag,body,member_digest,source_digest,created_at) select 1,i,'msg','n','t','m'||i,'m','s',1000+i from n", [PInt(count)])))
+  let _r = must(with_jdbc(c, () => exec("update chat_rooms set seq=? where id=1", [PInt(count)])))
+  match must(with_jdbc(c, () => repo_chat.room_by_id(1))) { Some(r) -> r
+    None -> panic("no room") }
+}
+
+fn page(c: DbConn, r: Room, limit: Int, before: Int, after: Int, has_after: Bool) -> Page !io =
+  must(with_jdbc(c, () => page_for(r, limit, before, after, has_after)))
+
+fn bodies(p: Page) -> List[String] = map(p.items, m => m.body)
+
+test "the first page is the latest rows, oldest first, with the room cursor" {
+  let c = mem()
+  let r = fill(c, 7)
+  let p = page(c, r, 3, 0, 0, false)
+  assert bodies(p) == ["m5", "m6", "m7"]
+  assert p.cursor == 7
+  assert p.more_before
+  assert not p.more
+  assert not p.reset
+  assert not p.gap
+  let all = page(c, r, 50, 0, 0, false)
+  assert len(all.items) == 7
+  assert not all.more_before
+}
+
+test "before pages walk back by id without a cursor change" {
+  let c = mem()
+  let r = fill(c, 7)
+  let first = page(c, r, 3, 0, 0, false)
+  let older = page(c, r, 3, first.items[0].id, 0, false)
+  assert bodies(older) == ["m2", "m3", "m4"]
+  assert older.more_before
+  let oldest = page(c, r, 3, older.items[0].id, 0, false)
+  assert bodies(oldest) == ["m1"]
+  assert not oldest.more_before
+}
+
+test "after returns only newer changes and parks the cursor at the room cursor" {
+  let c = mem()
+  let r = fill(c, 5)
+  let p = page(c, r, 50, 0, 3, true)
+  assert bodies(p) == ["m4", "m5"]
+  assert p.cursor == 5
+  assert not p.more
+  let none = page(c, r, 50, 0, 5, true)
+  assert len(none.items) == 0
+  assert none.cursor == 5
+}
+
+test "a long incremental read is cut at 100 rows and continues from the last one" {
+  let c = mem()
+  let r = fill(c, 150)
+  let first = page(c, r, 50, 0, 0, true)
+  assert len(first.items) == 100
+  assert first.more
+  assert first.cursor == 100
+  let second = page(c, r, 50, 0, first.cursor, true)
+  assert len(second.items) == 50
+  assert not second.more
+  assert second.cursor == 150
+}
+
+test "a cursor older than a purge reloads from scratch" {
+  let c = mem()
+  let _r = fill(c, 4)
+  let _p = must(with_jdbc(c, () => repo_chat.purge_room(1, None, 2000)))
+  let r = match must(with_jdbc(c, () => repo_chat.room_by_id(1))) { Some(x) -> x
+    None -> panic("no room") }
+  let p = page(c, r, 50, 0, 2, true)
+  assert p.reset
+  assert not p.gap
+  assert p.cursor == r.seq
+  assert len(p.items) == 0
+  let ok = page(c, r, 50, 0, r.seq, true)
+  assert not ok.reset
+}
+
+test "a cursor more than 500 changes behind gets the latest page and a gap flag" {
+  let c = mem()
+  let r = fill(c, 520)
+  let p = page(c, r, 50, 0, 10, true)
+  assert p.gap
+  assert not p.reset
+  assert len(p.items) == 50
+  assert p.cursor == 520
+  let near = page(c, r, 50, 0, 20, true)
+  assert not near.gap
+  assert near.more
+}
+
+test "tombstones travel through an incremental read" {
+  let c = mem()
+  let r = fill(c, 3)
+  let _d = must(with_jdbc(c, () => repo_chat.soft_delete(2, "admin", 5000)))
+  let r2 = match must(with_jdbc(c, () => repo_chat.room_by_id(1))) { Some(x) -> x
+    None -> panic("no room") }
+  let p = page(c, r2, 50, 0, r.seq, true)
+  assert len(p.items) == 1
+  assert p.items[0].id == 2
+  assert p.items[0].deleted_at == Some(5000)
+  assert p.cursor == r2.seq
+}
