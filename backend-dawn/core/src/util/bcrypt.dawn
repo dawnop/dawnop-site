@@ -17,9 +17,9 @@
 # Blowfish's key schedule is nothing but ~8.5M single-word writes at cost 12,
 # each of which depends on the words written before it. A persistent List pays
 # a copy or a rebuild for that; a flat mutable buffer does not. The state is one
-# `I64Buf` of 1042 words (P at 0, S0 at 18, S1 at 274, S2 at 530, S3 at 786),
+# `I64Buf@s` of 1042 words (P at 0, S0 at 18, S1 at 274, S2 at 530, S3 at 786),
 # born by `from_list(INIT)` inside `mem.with_mem` in `hash_raw` and dead when
-# that call returns. `Mem` is resolved there, so everything outside this file
+# that call returns. `Mem[s]` is resolved there, so everything outside this file
 # sees a pure function, and the buffer cannot be shared between two hashes: the
 # checker refuses a `with_mem` result that mentions a buffer.
 #
@@ -28,7 +28,7 @@
 # while reading the old one), and ran about 10x slower than jBCrypt on the JVM
 # (1.9 s against 0.18 s at cost 12). Moving the state into `I64Buf` brings it to
 # jBCrypt's speed; the measurements are in the commit that made the change.
-# Every helper takes the buffer as an explicit argument and carries `!Mem`, so
+# Every helper takes the buffer as an explicit argument and carries `!Mem[s]`, so
 # the loop reads and writes through a borrowed handle. `encipher` keeps its
 # tuple result for the 64 final blocks; the 16 rounds are written out inside
 # `rewrite`, the hot loop, so no tuple is built per block.
@@ -235,7 +235,7 @@ const ALPHABET: String = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 
 # ---- Blowfish ----
 
-fn feistel(s: I64Buf, x: Int) -> Int !Mem = {
+fn feistel[@s](s: I64Buf@s, x: Int) -> Int !Mem[s] = {
   let a = mem.at(s, S0 + ((x >>> 24) & 0xFF))
   let b = mem.at(s, S1 + ((x >>> 16) & 0xFF))
   let c = mem.at(s, S2 + ((x >>> 8) & 0xFF))
@@ -244,7 +244,7 @@ fn feistel(s: I64Buf, x: Int) -> Int !Mem = {
 }
 
 ## One block through the 16 rounds, returned as (left, right).
-fn encipher(s: I64Buf, l0: Int, r0: Int) -> (Int, Int) !Mem = {
+fn encipher[@s](s: I64Buf@s, l0: Int, r0: Int) -> (Int, Int) !Mem[s] = {
   var l = l0 ^ mem.at(s, 0)
   var r = r0
   var i = 1
@@ -278,7 +278,7 @@ fn stream_words(key: Bytes, count: Int) -> List[Int] = {
 }
 
 ## XORs `kw` into the 18 P words of the state.
-fn xor_p(s: I64Buf, kw: List[Int]) -> Unit !Mem = {
+fn xor_p[@s](s: I64Buf@s, kw: List[Int]) -> Unit !Mem[s] = {
   var i = 0
   while i < 18 {
     mem.set(s, i, mem.at(s, i) ^ kw[i])
@@ -290,7 +290,7 @@ fn xor_p(s: I64Buf, kw: List[Int]) -> Unit !Mem = {
 ## words that are XORed into the running block before each encipher (cycling
 ## pairwise). The 16 rounds are written out here, in the hot loop, rather than
 ## calling `encipher`: a call returning a tuple per block is not free.
-fn rewrite(s: I64Buf, salt: List[Int]) -> Unit !Mem = {
+fn rewrite[@s](s: I64Buf@s, salt: List[Int]) -> Unit !Mem[s] = {
   var n = 0
   var l = 0
   var r = 0
@@ -318,7 +318,7 @@ fn rewrite(s: I64Buf, salt: List[Int]) -> Unit !Mem = {
 
 ## The expensive key setup, in place on `s`: one salted expansion, then 2^cost
 ## times expand with the key and expand with the salt.
-fn eks_setup(s: I64Buf, key: Bytes, salt: Bytes, cost: Int) -> Unit !Mem = {
+fn eks_setup[@s](s: I64Buf@s, key: Bytes, salt: Bytes, cost: Int) -> Unit !Mem[s] = {
   let kw = stream_words(key, 18)
   let sw = stream_words(salt, 18)
   let salt_words = stream_words(salt, 4)
@@ -337,7 +337,7 @@ fn eks_setup(s: I64Buf, key: Bytes, salt: Bytes, cost: Int) -> Unit !Mem = {
 
 ## "OrpheanBeholderScryDoubt" encrypted 64 times in ECB with the final state,
 ## as 24 bytes.
-fn digest(s: I64Buf) -> List[Int] !Mem = {
+fn digest[@s](s: I64Buf@s) -> List[Int] !Mem[s] = {
   var w = stream_words(bytes.utf8("OrpheanBeholderScryDoubt"), 6)
   var round = 0
   while round < 64 {
@@ -361,7 +361,7 @@ fn digest(s: I64Buf) -> List[Int] !Mem = {
 ## The digest of the state `key` and `salt` build at `cost`. The state buffer
 ## is born and dies inside this call, so from the outside it is a pure function.
 fn hash_raw(key: Bytes, salt: Bytes, cost: Int) -> List[Int] =
-  mem.with_mem(() => {
+  mem.with_mem([@s] () => {
     let s = mem.from_list(INIT)
     eks_setup(s, key, salt, cost)
     digest(s)

@@ -26,7 +26,7 @@ fn observed(name: String) -> Unit !io = println("cache\t${name}")
 
 fn boundary() -> Result[Unit, String] !Db !io = {
   for (ns, ttl) in [("monitor.v1", 120), ("respack.v1", 300), ("space.v1", 600), ("dav.v1", 300), ("cpu.v1", 300)] {
-    fake_clock.with_fake(1000123, clock => {
+    fake_clock.with_fake(1000123, [@s] (clock) => {
       check(cache.cache_put(cache.slot(ns), "中文|\u{0}|${ns}") == Ok(()), "ttl-put")
       io.sleep_ns((ttl * 1000 - 1) * 1000000)
       check(cache.cache_get(cache.slot(ns), ttl) == Ok(Some("中文|\u{0}|${ns}")), "ttl-before-1ms")

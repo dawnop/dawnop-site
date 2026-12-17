@@ -1,7 +1,7 @@
 use fake_clock
 
 test "cache: put then get within ttl, miss when empty" {
-  fake_clock.with_fake(1000123, clock => {
+  fake_clock.with_fake(1000123, [@s] (clock) => {
     let cell = test_cell()
     assert cache_get_clock(cell, 60) == None
     cache_put_clock(cell, "{\"a\":1}|tail")

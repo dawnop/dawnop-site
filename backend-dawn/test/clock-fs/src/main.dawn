@@ -6,7 +6,7 @@ use site_core/util/fs
 fn check(ok: Bool, name: String) -> Unit = if not ok { panic("assertion: ${name}") }
 
 fn clocks() -> Unit !io = {
-  fake_clock.with_fake(1551113065789, clock => {
+  fake_clock.with_fake(1551113065789, [@s] (clock) => {
     check(wall_ms() == 1551113065789, "wall-ns-to-ms")
     let start = io.now()
     sleep_ms(37)

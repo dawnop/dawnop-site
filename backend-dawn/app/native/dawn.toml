@@ -8,13 +8,13 @@ sources = ["src/wire/finish.c"]
 site_core = "../../core"
 
 [deps.sqlite]
-url = "https://github.com/dawnop/dawn-lang/archive/refs/tags/v0.104.0.zip"
+url = "https://github.com/dawnop/dawn-lang/archive/refs/tags/v0.107.0.zip"
 version = "0.1.0"
-hash = "d1:1c09386a8e89e03e03fdb14c613cd3224073470630be80e5514244e5c39c1178"
+hash = "d1:5762a3b9e8f636d70af949c7725c78222a069e106b73d11122a742bcc06ea739"
 subdir = "packages/sqlite"
 
 [deps.web]
-url = "https://github.com/dawnop/dawn-lang/archive/refs/tags/v0.104.0.zip"
+url = "https://github.com/dawnop/dawn-lang/archive/refs/tags/v0.107.0.zip"
 version = "9.0.0"
-hash = "d1:1c09386a8e89e03e03fdb14c613cd3224073470630be80e5514244e5c39c1178"
+hash = "d1:5762a3b9e8f636d70af949c7725c78222a069e106b73d11122a742bcc06ea739"
 subdir = "packages/web"

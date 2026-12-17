@@ -102,7 +102,7 @@ test "cpu_delta_pct is the busy share of the window it spans" {
 }
 
 test "a snapshot survives the cell verbatim, and ages out of it" {
-  fake_clock.with_fake(1000123, _clock => {
+  fake_clock.with_fake(1000123, [@s] (_clock) => {
     let cell = test_cell()
     assert cpu_prev(cell, CPU_SNAPSHOT_MAX_AGE_S) == None
     cpu_put(cell, (1234, 5678))
@@ -127,7 +127,7 @@ fn sampled_cpu(cell: TtlCell, age: Int) -> Float !io.Clock !io = {
 }
 
 test "a reading with a snapshot to difference against opens no window of its own" {
-  fake_clock.with_fake(1000123, clock => {
+  fake_clock.with_fake(1000123, [@s] (clock) => {
     let cell = test_cell()
     with handle CpuWait {
       var n: Int = 0
@@ -145,7 +145,7 @@ test "a reading with a snapshot to difference against opens no window of its own
 }
 
 test "every reading leaves its own snapshot behind" {
-  fake_clock.with_fake(1000123, _clock => {
+  fake_clock.with_fake(1000123, [@s] (_clock) => {
     let cell = test_cell()
     cpu_put(cell, (0, 0))
     assert sampled_cpu(cell, CPU_SNAPSHOT_MAX_AGE_S) == 10.0
@@ -155,7 +155,7 @@ test "every reading leaves its own snapshot behind" {
 }
 
 test "a snapshot too old to describe now sends the call back to sampling" {
-  fake_clock.with_fake(1000123, clock => {
+  fake_clock.with_fake(1000123, [@s] (clock) => {
     let cell = test_cell()
     cpu_put(cell, (0, 0))
     assert cpu_prev(cell, CPU_SNAPSHOT_MAX_AGE_S) != None
@@ -516,7 +516,7 @@ test "an unconfigured lighthouse block puts nothing on the wire at all" {
 }
 
 test "vault latency ignores a backwards wall clock" {
-  fake_clock.with_fake(2000, clock => {
+  fake_clock.with_fake(2000, [@s] (clock) => {
     with handle Upstream {
       exchange_head(req) => Err(ForeignError { kind = "test.unexpected_head", message = "unexpected metadata request", cause = None })
       exchange(_req) => {
