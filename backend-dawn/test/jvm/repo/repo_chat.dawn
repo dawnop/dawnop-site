@@ -433,3 +433,21 @@ test "schema upgrade adds hidden_at to an older chat_messages table once" {
   assert with_jdbc(c, () => ensure_schema()) == Ok(())
   assert count(c, "select count(*) from pragma_table_info('chat_messages') where name='hidden_at'") == 1
 }
+
+test "deleting the newest message moves the public last_msg_at back; recalling does not" {
+  let c = fresh()
+  let b = board_id(c)
+  let _m1 = post(c, b, "m", "old", 1000)
+  let m2 = post(c, b, "m", "new", 2000)
+  assert count(c, "select last_msg_at from chat_rooms where id=1") == 2000
+  let _r = must(with_jdbc(c, () => soft_delete(m2.id, "admin", 2100)))
+  assert count(c, "select last_msg_at from chat_rooms where id=1") == 2000
+  let _h = must(with_jdbc(c, () => hide(m2.id, "admin", 2200)))
+  assert count(c, "select last_msg_at from chat_rooms where id=1") == 1000
+  let m3 = post(c, b, "m", "only", 3000)
+  let _d = must(with_jdbc(c, () => hide(m3.id, "admin", 3100)))
+  assert count(c, "select last_msg_at from chat_rooms where id=1") == 1000
+  let ms = must(with_jdbc(c, () => recent(b, 10)))
+  let _all = map(ms, m => must(with_jdbc(c, () => hide(m.id, "admin", 3200))))
+  assert count(c, "select count(*) from chat_rooms where id=1 and last_msg_at is null") == 1
+}
