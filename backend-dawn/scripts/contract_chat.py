@@ -517,17 +517,25 @@ def chat_cases(g, base, token):
     record(
         "chat.admin.messages.recall_again", "POST", ml + "/recall", auth, {"ids": [3]}
     )
-    record("chat.admin.messages.recall_empty", "POST", ml + "/recall", auth, {"ids": []})
+    record(
+        "chat.admin.messages.recall_empty", "POST", ml + "/recall", auth, {"ids": []}
+    )
     record(
         "chat.admin.messages.recall_type", "POST", ml + "/recall", auth, {"ids": ["3"]}
     )
     record("chat.messages.recent_after_recall", "GET", dl)
     record("chat.messages.after_recall", "GET", dl + "?after=0&wait=0")
+    record("chat.admin.messages.recalled_only", "GET", ml + "?deleted=1&hidden=0", auth)
     record(
-        "chat.admin.messages.recalled_only", "GET", ml + "?deleted=1&hidden=0", auth
+        "chat.admin.messages.delete_recalled",
+        "POST",
+        ml + "/delete",
+        auth,
+        {"ids": [3]},
     )
-    record("chat.admin.messages.delete_recalled", "POST", ml + "/delete", auth, {"ids": [3]})
-    record("chat.admin.messages.recall_deleted", "POST", ml + "/recall", auth, {"ids": [3]})
+    record(
+        "chat.admin.messages.recall_deleted", "POST", ml + "/recall", auth, {"ids": [3]}
+    )
     record("chat.messages.recent_after_hide", "GET", dl)
     record("chat.messages.after_hide", "GET", dl + "?after=0&wait=0")
     record("chat.messages.before_after_hide", "GET", dl + "?before=1000")
