@@ -125,6 +125,37 @@ MUTANTS = {
         'if r.kind == "public" { repo_chat.room_json(r, max_chars, None) } else { repo_chat.room_stub_json(r) }',
         "repo_chat.room_json(r, max_chars, None)",
     ),
+    # ---- administration (P2): eviction, password changes and who may have one ----
+    "evict-skips-notify": (
+        "src/api/api_chat_admin.dawn",
+        '      (hub.notify)(id)\n      note("evict room=',
+        '      note("evict room=',
+    ),
+    "password-change-skips-notify": (
+        "src/api/api_chat_admin.dawn",
+        '      (hub.notify)(r.id)\n      note("password room=',
+        '      note("password room=',
+    ),
+    "evict-keeps-epoch": (
+        "src/repo/repo_chat.dawn",
+        "set epoch=epoch+1,updated_at=?",
+        "set epoch=epoch,updated_at=?",
+    ),
+    "evict-allows-public-room": (
+        "src/svc/chat_admin.dawn",
+        'if r.kind != "password" { Ok(Err(no(409, "公开房间没有入房凭证"))) }\n    else {\n      repo_chat.bump_epoch',
+        'if false { Ok(Err(no(409, "公开房间没有入房凭证"))) }\n    else {\n      repo_chat.bump_epoch',
+    ),
+    "default-room-takes-password": (
+        "src/svc/chat_admin.dawn",
+        'Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能设置密码"))) }',
+        'Some(r) -> if false { Ok(Err(no(409, "默认房间不能设置密码"))) }',
+    ),
+    "clear-password-keeps-hash": (
+        "src/repo/repo_chat.dawn",
+        "set kind='public',pw_hash=null,updated_at=?",
+        "set kind='public',pw_hash=pw_hash,updated_at=?",
+    ),
     # ---- joining (P2): the five tiers and their refunds ----
     "join-room-minute-off-by-one": (
         "src/svc/chat.dawn",

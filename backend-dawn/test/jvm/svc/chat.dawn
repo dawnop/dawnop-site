@@ -380,7 +380,7 @@ fn tally(c: DbConn, prefix: String) -> Int !io = n(c, "select coalesce(sum(count
 
 fn tallies(c: DbConn) -> Int !io = n(c, "select coalesce(sum(count),0) from chat_budgets where source like 'join-%'")
 
-test "the right password mints a token for exactly that room row, valid for the configured days" {
+test "the right password mints a token for exactly that room row; valid for the configured days" {
   let c = db()
   let log = spy()
   let r = mk_room(c, "secret")
@@ -447,7 +447,7 @@ test "a password of impossible length is a 422 before anything is counted" {
   assert tally(c, "join-p:") == 1
 }
 
-test "per room and source: exactly five attempts a minute, twenty a day, and a refusal counts nothing" {
+test "per room and source: exactly five attempts a minute; twenty a day; and a refusal counts nothing" {
   let c = db()
   let log = spy()
   let _r = mk_room(c, "secret")
@@ -494,7 +494,7 @@ test "per source: a client spraying many rooms is stopped at the minute and the 
   assert jstatus(try_join(c, log, src(2), "d-9", "no", now + 86400)) == 403
 }
 
-test "per room: wrong guesses from everywhere stop at the hourly ceiling, and a right one gives its charge back" {
+test "per room: wrong guesses from everywhere stop at the hourly ceiling; and a right one gives its charge back" {
   let c = db()
   let log = spy()
   let _r = mk_room(c, "secret")
@@ -516,7 +516,7 @@ test "per room: wrong guesses from everywhere stop at the hourly ceiling, and a 
   assert jstatus(try_join(c, log, src(4), "secret", "no", T0 + 3600)) == 403
 }
 
-test "the failure fuse spares the dummy hash of a guess at nothing, never a guess at a real room" {
+test "the failure fuse spares the dummy hash of a guess at nothing; never a guess at a real room" {
   let c = db()
   let log = spy()
   let _r = mk_room(c, "secret")
@@ -539,7 +539,7 @@ test "the failure fuse spares the dummy hash of a guess at nothing, never a gues
   assert calls(log) == 4
 }
 
-test "the global bcrypt ceiling answers 503 to every room alike, before any hash, and is never refunded" {
+test "the global bcrypt ceiling answers 503 to every room alike; before any hash; and is never refunded" {
   let c = db()
   let log = spy()
   let _r = mk_room(c, "secret")
@@ -564,7 +564,7 @@ test "the global bcrypt ceiling answers 503 to every room alike, before any hash
   assert jstatus(try_join(c, log, src(4), "secret", PW, T0 + 60)) == 200
 }
 
-test "a guess at nothing under the fuse is not charged to the bcrypt ceiling, because no bcrypt runs" {
+test "a guess at nothing under the fuse is not charged to the bcrypt ceiling; because no bcrypt runs" {
   let c = db()
   let log = spy()
   set(c, "join_fail_global_minute", 1)
@@ -622,7 +622,7 @@ test "a banned source is refused with 403 and Retry-After before anything is cou
 fn say_tok(c: DbConn, source: String, room: String, member: Int, text: String, token: String, now: Int) -> Result[Posted, Refusal] !io =
   must(with_jdbc(c, () => post(SECRET, source, room, key(member), "小明", text, "", token, now)))
 
-test "a password room takes posts only with a token minted for its current row, and refusals write nothing" {
+test "a password room takes posts only with a token minted for its current row; and refusals write nothing" {
   let c = db()
   let r = mk_room(c, "secret")
   let other = mk_room(c, "other")
@@ -649,7 +649,7 @@ test "a room token stops working at its expiry second" {
   assert status_of(say_tok(c, SRC, "secret", 3, "c", tok, T0 + 11)) == 401
 }
 
-test "evicting everyone, changing the password or re-creating the room kills the old tokens" {
+test "evicting everyone; changing the password or re-creating the room kills the old tokens" {
   let c = db()
   let r = mk_room(c, "secret")
   let old = token_for(r, T0 + 1000)
@@ -701,7 +701,7 @@ fn evict_now() -> Result[Unit, String] !Db !io = {
   Ok(())
 }
 
-test "the token is judged against the row read inside the write transaction, not an earlier one" {
+test "the token is judged against the row read inside the write transaction; not an earlier one" {
   let c = db()
   let r = mk_room(c, "secret")
   let tok = token_for(r, T0 + 100)
