@@ -6,6 +6,7 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/tailscale/tailcat v0.8.0
 	golang.org/x/crypto v0.62.0
+	golang.org/x/term v0.49.0
 	tailscale.com v1.105.0-pre.0.20261118173401-6a92f86aceb2
 )
 
@@ -53,7 +54,6 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
