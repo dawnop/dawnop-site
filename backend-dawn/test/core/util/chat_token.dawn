@@ -1,3 +1,5 @@
+use util/paste_unlock
+
 test "member keys are exactly 43 base64url characters" {
   let ok = str.repeat("aB3-_", 8) ++ "xyz"
   assert len(ok) == 43
@@ -33,3 +35,88 @@ test "a tag uses only the unambiguous alphabet and varies with room and member" 
 }
 
 fn set_of(xs: List[String]) -> List[String] = fold(xs, [], (acc, x) => if fold(acc, false, (h, y) => h || y == x) { acc } else { acc ++ [x] })
+
+fn salt(seed: Int) -> Bytes = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, (seed + i) & 255)))
+
+test "a room password hashes and verifies; nothing else does" {
+  let h = hash_password("hunter22", salt(1))
+  assert str.slice(h, 0, 7) == "\$2a\$10\$"
+  assert len(h) == 60
+  assert check_password("hunter22", h)
+  assert not check_password("hunter23", h)
+  assert not check_password("", h)
+  assert not check_password("hunter22", "")
+  assert not check_password("hunter22", str.slice(h, 0, 59))
+  assert not check_password("hunter22", "\$2a\$10\$" ++ str.repeat("x", 53))
+  # a fresh salt is a fresh hash, the same salt the same hash
+  assert hash_password("hunter22", salt(2)) != h
+  assert hash_password("hunter22", salt(1)) == h
+  # the 72-byte limit of bcrypt does not make a long password's tail irrelevant
+  let long = str.repeat("p", 100)
+  let hl = hash_password(long, salt(3))
+  assert check_password(long, hl)
+  assert not check_password(str.repeat("p", 99) ++ "q", hl)
+}
+
+test "a paste hash never verifies as a room password and the other way round" {
+  let room = hash_password("hunter22", salt(4))
+  let paste = paste_unlock.hash_password("hunter22", salt(4))
+  assert room != paste
+  assert not check_password("hunter22", paste)
+  assert not paste_unlock.check_password("hunter22", room)
+}
+
+test "the dummy hash is a real cost-10 hash, so a guess at nothing burns a full bcrypt" {
+  assert str.slice(DUMMY_HASH, 0, 7) == "\$2a\$10\$"
+  assert len(DUMMY_HASH) == 60
+  assert check_password("dummy-chat-guess", DUMMY_HASH)
+  assert not check_password("hunter22", DUMMY_HASH)
+}
+
+fn mint(exp: Int) -> String !io = mint_room("s1", 7, 100, Some("hash-a"), 0, exp)
+
+fn ok_at(token: String, now: Int) -> Bool !io = room_token_ok("s1", 7, 100, Some("hash-a"), 0, token, now)
+
+test "a room token is good strictly before its expiry second" {
+  let t = mint(5000)
+  assert str.slice(t, 0, 5) == "5000."
+  assert ok_at(t, 4999)
+  assert ok_at(t, 0)
+  assert not ok_at(t, 5000)
+  assert not ok_at(t, 5001)
+}
+
+test "a room token is bound to the room, its creation, the password hash, the epoch and the server secret" {
+  let t = mint(5000)
+  assert ok_at(t, 100)
+  # another room with the same password and epoch
+  assert not room_token_ok("s1", 8, 100, Some("hash-a"), 0, t, 100)
+  # the same id re-created later
+  assert not room_token_ok("s1", 7, 101, Some("hash-a"), 0, t, 100)
+  # a changed password (a new salt makes a new hash)
+  assert not room_token_ok("s1", 7, 100, Some("hash-b"), 0, t, 100)
+  assert not room_token_ok("s1", 7, 100, None, 0, t, 100)
+  # everyone evicted
+  assert not room_token_ok("s1", 7, 100, Some("hash-a"), 1, t, 100)
+  assert not room_token_ok("s2", 7, 100, Some("hash-a"), 0, t, 100)
+  # and each of those rooms accepts its own token
+  assert room_token_ok("s1", 7, 100, Some("hash-a"), 1, mint_room("s1", 7, 100, Some("hash-a"), 1, 5000), 100)
+  assert room_token_ok("s1", 7, 100, Some("hash-b"), 0, mint_room("s1", 7, 100, Some("hash-b"), 0, 5000), 100)
+}
+
+test "only the canonical spelling of a token is accepted, and the expiry cannot be rewritten" {
+  let t = mint(5000)
+  let sig = str.slice(t, 5, len(t))
+  assert ok_at("5000." ++ sig, 100)
+  for bad in ["", ".", "5000", "5000.", "." ++ sig, "+5000." ++ sig, "05000." ++ sig, "5000 ." ++ sig, "5000." ++ sig ++ ".", "5000." ++ sig ++ ".x", "5001." ++ sig, "4999." ++ sig, "99999999." ++ sig, "x." ++ sig, "5000.zz" ++ str.slice(sig, 2, len(sig)), "5000." ++ str.slice(sig, 0, len(sig) - 1)] {
+    assert not ok_at(bad, 100)
+  }
+  # nothing longer than 100 bytes is a token, whatever follows a valid prefix
+  assert not ok_at(t ++ str.repeat("0", 100), 100)
+  assert len(t) <= TOKEN_MAX_BYTES
+}
+
+test "a room token and a paste unlock token are not interchangeable" {
+  let paste = paste_unlock.mint("s1", "7", 100, "hash-a", 5000)
+  assert not ok_at(paste, 100)
+}

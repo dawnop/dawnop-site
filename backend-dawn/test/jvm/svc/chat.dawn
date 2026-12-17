@@ -1,5 +1,5 @@
 use db/jdbc.{DbConn, open, with_jdbc}
-use db/sql.{scalar_int}
+use db/sql.{scalar_int, ColStr, str_at}
 
 const SECRET: String = "unit-test-secret"
 const T0: Int = 1800000000
@@ -19,7 +19,7 @@ fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
 fn key(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
 
 fn say_as(c: DbConn, source: String, room: String, member: Int, text: String, cid: String, now: Int) -> Result[Posted, Refusal] !io =
-  must(with_jdbc(c, () => post(SECRET, source, room, key(member), "小明", text, cid, now)))
+  must(with_jdbc(c, () => post(SECRET, source, room, key(member), "小明", text, cid, "", now)))
 
 fn say(c: DbConn, member: Int, text: String, now: Int) -> Result[Posted, Refusal] !io = say_as(c, SRC, "board", member, text, "", now)
 
@@ -164,9 +164,9 @@ test "an unknown room and a password room answer the same 401" {
 test "a malformed member key is a 400 before anything else" {
   let c = db()
   for bad in ["", "short", str.repeat("a", 42), str.repeat("a", 44), str.repeat("a", 42) ++ "+", str.repeat("a", 42) ++ " "] {
-    assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", bad, "n", "hi", "", T0)))) == 400
+    assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", bad, "n", "hi", "", "", T0)))) == 400
   }
-  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", str.repeat("a", 43), "n", "hi", "", T0)))) == 201
+  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", str.repeat("a", 43), "n", "hi", "", "", T0)))) == 201
 }
 
 test "a locked room refuses posts with 423 and a reopened one accepts them" {
@@ -327,4 +327,389 @@ test "tags are six characters, stable per member and room, and unlinkable across
   assert t != chat_token.tag(SECRET, 1, chat_token.member_digest(SECRET, key(2)))
   assert t != chat_token.tag("another-secret", 1, d1)
   for c in code_points(t) { assert str.contains("0123456789abcdefghjkmnpqrstvwxyz", str.from_char(c)) }
+}
+
+# ---- password rooms: room tokens and the post that demands one ----
+
+const PW: String = "correct horse"
+const STUB: String = "stub-hash"
+
+fn pw_salt() -> Bytes = bytes.freeze(bytes.put_bytes(bytes.buf(), bytes.utf8("0123456789abcdef")))
+
+# A password room whose stored hash is `hash` (a stub unless a test runs the real bcrypt).
+fn mk_room_at(c: DbConn, slug: String, hash: String, created: Int) -> Room !io = {
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,pw_hash,pw_changed_at,slowmode_s,created_at,updated_at) values(?,?,'password',?,1,0,?,?)", [PStr(slug), PStr(slug), PStr(hash), PInt(created), PInt(created)])))
+  match must(with_jdbc(c, () => repo_chat.room_by_slug(slug))) { Some(r) -> r
+    None -> panic("no room") }
+}
+
+fn mk_room(c: DbConn, slug: String) -> Room !io = mk_room_at(c, slug, STUB, 1000)
+
+fn reload(c: DbConn, slug: String) -> Room !io = match must(with_jdbc(c, () => repo_chat.room_by_slug(slug))) { Some(r) -> r
+  None -> panic("no room") }
+
+fn token_for(r: Room, exp: Int) -> String !io = chat_token.mint_room(SECRET, r.id, r.created_at, r.pw_hash, r.epoch, exp)
+
+# What `check` was asked, one row per call: the stand-in for bcrypt that counts.
+fn spy() -> DbConn !io = {
+  let l = open("jdbc:sqlite::memory:")
+  let _t = must(with_jdbc(l, () => exec("create table calls(n integer primary key autoincrement, hashed text)", [])))
+  l
+}
+
+fn counting(log: DbConn) -> fn(String, String) -> Bool !io = (p, h) => {
+  let _n = must(with_jdbc(log, () => exec("insert into calls(hashed) values(?)", [PStr(h)])))
+  p == PW
+}
+
+fn calls(log: DbConn) -> Int !io = must(with_jdbc(log, () => scalar_int("select count(*) from calls", [])))
+
+fn try_join(c: DbConn, log: DbConn, source: String, slug: String, pw: String, now: Int) -> Result[Joined, Refusal] !io =
+  must(with_jdbc(c, () => join_room(SECRET, source, slug, pw, now, counting(log))))
+
+fn jstatus(r: Result[Joined, Refusal]) -> Int = match r { Ok(_) -> 200
+  Err(e) -> e.status }
+
+fn jretry(r: Result[Joined, Refusal]) -> Int = match r { Err(e) -> e.retry
+  Ok(_) -> -1 }
+
+fn src(i: Int) -> String = "v4:0a0001${i}"
+
+# Sum of the `count` column of the counters whose key starts with `prefix`.
+fn tally(c: DbConn, prefix: String) -> Int !io = n(c, "select coalesce(sum(count),0) from chat_budgets where source like '${prefix}%'")
+
+fn tallies(c: DbConn) -> Int !io = n(c, "select coalesce(sum(count),0) from chat_budgets where source like 'join-%'")
+
+test "the right password mints a token for exactly that room row, valid for the configured days" {
+  let c = db()
+  let log = spy()
+  let r = mk_room(c, "secret")
+  match try_join(c, log, SRC, "secret", PW, T0) {
+    Ok(j) -> {
+      assert j.expires_at == T0 + 7 * 86400
+      assert j.token == token_for(r, T0 + 7 * 86400)
+      assert chat_token.room_token_ok(SECRET, r.id, r.created_at, r.pw_hash, r.epoch, j.token, T0 + 7 * 86400 - 1)
+      assert not chat_token.room_token_ok(SECRET, r.id, r.created_at, r.pw_hash, r.epoch, j.token, T0 + 7 * 86400)
+    }
+    Err(_) -> { assert false }
+  }
+  set(c, "room_token_days", 1)
+  match try_join(c, log, SRC, "secret", PW, T0 + 1) {
+    Ok(j) -> { assert j.expires_at == T0 + 1 + 86400 }
+    Err(_) -> { assert false }
+  }
+}
+
+test "join runs the real bcrypt: the stored hash verifies the right password and no other" {
+  let c = db()
+  let r = mk_room_at(c, "real", chat_token.hash_password(PW, pw_salt()), 1000)
+  let ok = must(with_jdbc(c, () => join_room(SECRET, SRC, "real", PW, T0, chat_token.check_password)))
+  match ok {
+    Ok(j) -> { assert j.token == token_for(r, T0 + 7 * 86400) }
+    Err(_) -> { assert false }
+  }
+  let bad = must(with_jdbc(c, () => join_room(SECRET, SRC, "real", PW ++ "x", T0, chat_token.check_password)))
+  assert bad == Err(join_denied())
+}
+
+test "an unknown room, a public room and a wrong password get the very same 403" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  # a password room whose hash went missing behaves like no room at all
+  let _n = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values('nohash','n','password',1,1)", [])))
+  # and so does a public room that still carries a hash (a password that was taken away)
+  let _s = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,pw_hash,created_at,updated_at) values('stale','s','public','stub-hash',1,1)", [])))
+  assert try_join(c, log, src(6), "stale", PW, T0) == Err(join_denied())
+  let unknown = try_join(c, log, src(1), "no-such-room", PW, T0)
+  let public = try_join(c, log, src(2), "board", PW, T0)
+  let wrong = try_join(c, log, src(3), "secret", "wrong password", T0)
+  let nohash = try_join(c, log, src(4), "nohash", PW, T0)
+  assert unknown == Err(join_denied())
+  assert public == unknown
+  assert wrong == unknown
+  assert nohash == unknown
+  assert jstatus(unknown) == 403
+  # even the right password gets nothing from a public room
+  assert try_join(c, log, src(5), "board", PW, T0) == unknown
+}
+
+test "a password of impossible length is a 422 before anything is counted" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  assert jstatus(try_join(c, log, SRC, "secret", "", T0)) == 422
+  assert jstatus(try_join(c, log, SRC, "secret", str.repeat("a", 129), T0)) == 422
+  assert tallies(c) == 0
+  assert calls(log) == 0
+  # 128 characters (of two bytes each) is still a guess
+  assert jstatus(try_join(c, log, SRC, "secret", str.repeat("é", 128), T0)) == 403
+  assert tally(c, "join-p:") == 1
+}
+
+test "per room and source: exactly five attempts a minute, twenty a day, and a refusal counts nothing" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  for i in range(0, 5) { assert jstatus(try_join(c, log, SRC, "secret", "no", T0 + 10)) == 403 }
+  let before = tallies(c)
+  let sixth = try_join(c, log, SRC, "secret", PW, T0 + 10)
+  assert jstatus(sixth) == 429
+  assert jretry(sixth) == 50
+  # the refused attempt did not even look at the password, and wrote nothing
+  assert calls(log) == 5
+  assert tallies(c) == before
+  # other sources and other rooms are separate counters
+  assert jstatus(try_join(c, log, src(1), "secret", "no", T0 + 10)) == 403
+  assert jstatus(try_join(c, log, SRC, "elsewhere", "no", T0 + 10)) == 403
+  # next minute the row starts over
+  assert jstatus(try_join(c, log, SRC, "secret", "no", T0 + 60)) == 403
+  # the daily ceiling, with the minute one out of the way
+  set(c, "join_room_source_minute", 60)
+  set(c, "join_room_source_day", 8)
+  let now = (T0 / 86400 + 1) * 86400 + 5
+  for i in range(0, 8) { assert jstatus(try_join(c, log, src(7), "day-room", "no", now)) == 403 }
+  let day9 = try_join(c, log, src(7), "day-room", "no", now)
+  assert jstatus(day9) == 429
+  assert jretry(day9) == 86400 - 5
+  assert jstatus(try_join(c, log, src(7), "day-room", "no", now + 86400)) == 403
+}
+
+test "per source: a client spraying many rooms is stopped at the minute and the day ceilings" {
+  let c = db()
+  let log = spy()
+  set(c, "join_source_minute", 3)
+  for i in range(0, 3) { assert jstatus(try_join(c, log, SRC, "room-${i}", "no", T0)) == 403 }
+  let fourth = try_join(c, log, SRC, "room-9", "no", T0)
+  assert jstatus(fourth) == 429
+  assert jretry(fourth) == 60
+  assert calls(log) == 3
+  assert jstatus(try_join(c, log, src(1), "room-9", "no", T0)) == 403
+  assert jstatus(try_join(c, log, SRC, "room-9", "no", T0 + 60)) == 403
+  set(c, "join_source_minute", 600)
+  set(c, "join_source_day", 5)
+  let now = (T0 / 86400 + 1) * 86400
+  for i in range(0, 5) { assert jstatus(try_join(c, log, src(2), "d-${i}", "no", now)) == 403 }
+  assert jstatus(try_join(c, log, src(2), "d-9", "no", now)) == 429
+  assert jstatus(try_join(c, log, src(2), "d-9", "no", now + 86400)) == 403
+}
+
+test "per room: wrong guesses from everywhere stop at the hourly ceiling, and a right one gives its charge back" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  set(c, "join_room_fail_hour", 2)
+  assert jstatus(try_join(c, log, src(1), "secret", "no", T0 + 30)) == 403
+  assert jstatus(try_join(c, log, src(2), "secret", PW, T0 + 30)) == 200
+  # the right guess was refunded, so one failure is on the room's books, not two
+  assert tally(c, "join-f:") == 1
+  assert jstatus(try_join(c, log, src(3), "secret", "no", T0 + 30)) == 403
+  let capped = try_join(c, log, src(4), "secret", "no", T0 + 30)
+  assert jstatus(capped) == 429
+  assert jretry(capped) == 3570
+  assert calls(log) == 3
+  # the ceiling is on the room: another room and a guess at nothing are unaffected
+  let _o = mk_room(c, "other")
+  assert jstatus(try_join(c, log, src(5), "other", "no", T0 + 30)) == 403
+  assert jstatus(try_join(c, log, src(6), "no-such-room", "no", T0 + 30)) == 403
+  # next hour the room is open again
+  assert jstatus(try_join(c, log, src(4), "secret", "no", T0 + 3600)) == 403
+}
+
+test "the failure fuse spares the dummy hash of a guess at nothing, never a guess at a real room" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  set(c, "join_fail_global_minute", 2)
+  assert jstatus(try_join(c, log, src(1), "ghost-a", "no", T0)) == 403
+  assert jstatus(try_join(c, log, src(2), "ghost-b", "no", T0)) == 403
+  assert calls(log) == 2
+  # tripped: a guess at nothing is answered at once, without a hash
+  assert jstatus(try_join(c, log, src(3), "ghost-c", "no", T0)) == 403
+  assert calls(log) == 2
+  # a guess at a real room still runs, and the right one still gets in
+  assert jstatus(try_join(c, log, src(4), "secret", PW, T0)) == 200
+  assert calls(log) == 3
+  # the guess at nothing was checked against the dummy hash, the real one against the room's
+  let hashes = must(with_jdbc(log, () => query("select hashed from calls order by n", [], [ColStr])))
+  let seen: List[String] = map(hashes, r => str_at(r, 0))
+  assert seen == [chat_token.DUMMY_HASH, chat_token.DUMMY_HASH, STUB]
+  # next minute the fuse is off
+  assert jstatus(try_join(c, log, src(5), "ghost-d", "no", T0 + 60)) == 403
+  assert calls(log) == 4
+}
+
+test "the global bcrypt ceiling answers 503 to every room alike, before any hash, and is never refunded" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  set(c, "join_hash_global_minute", 3)
+  assert jstatus(try_join(c, log, src(1), "ghost", "no", T0 + 20)) == 403
+  assert jstatus(try_join(c, log, src(2), "secret", "no", T0 + 20)) == 403
+  # a correct password uses a unit too, and keeps it
+  assert jstatus(try_join(c, log, src(3), "secret", PW, T0 + 20)) == 200
+  assert tally(c, "join-c") == 3
+  assert calls(log) == 3
+  let before = tallies(c)
+  let a = try_join(c, log, src(4), "ghost", PW, T0 + 20)
+  let b = try_join(c, log, src(5), "secret", PW, T0 + 20)
+  let d = try_join(c, log, src(6), "board", PW, T0 + 20)
+  assert jstatus(a) == 503
+  assert a == b
+  assert a == d
+  assert jretry(a) == 40
+  assert calls(log) == 3
+  assert tallies(c) == before
+  # next minute there is room again
+  assert jstatus(try_join(c, log, src(4), "secret", PW, T0 + 60)) == 200
+}
+
+test "a guess at nothing under the fuse is not charged to the bcrypt ceiling, because no bcrypt runs" {
+  let c = db()
+  let log = spy()
+  set(c, "join_fail_global_minute", 1)
+  assert jstatus(try_join(c, log, src(1), "ghost-a", "no", T0)) == 403
+  assert jstatus(try_join(c, log, src(2), "ghost-b", "no", T0)) == 403
+  assert calls(log) == 1
+  assert tally(c, "join-c") == 1
+  assert tally(c, "join-g") == 2
+}
+
+test "a right guess refunds the failure counters and nothing else" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  assert jstatus(try_join(c, log, SRC, "secret", "no", T0)) == 403
+  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-f:"), tally(c, "join-g"), tally(c, "join-c")) == (1, 1, 1, 1, 1)
+  assert jstatus(try_join(c, log, SRC, "secret", PW, T0)) == 200
+  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-f:"), tally(c, "join-g"), tally(c, "join-c")) == (2, 2, 1, 1, 2)
+  assert jstatus(try_join(c, log, SRC, "ghost", "no", T0)) == 403
+  # a guess at nothing has no room counter
+  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-f:"), tally(c, "join-g"), tally(c, "join-c")) == (3, 3, 1, 2, 3)
+}
+
+test "a banned source is refused with 403 and Retry-After before anything is counted or hashed" {
+  let c = db()
+  let log = spy()
+  let r = mk_room(c, "secret")
+  let banned = chat_token.source_digest(SECRET, src(1))
+  let _g = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('source',?,null,1,?)", [PStr(banned), PInt(T0 + 600)])))
+  let refused = try_join(c, log, src(1), "secret", PW, T0)
+  assert refused == Err(Refusal { status = 403, message = "你已被禁止进入此房间", retry = 600 })
+  # a site-wide ban reaches a guess at nothing too
+  assert jstatus(try_join(c, log, src(1), "ghost", PW, T0)) == 403
+  assert jretry(try_join(c, log, src(1), "ghost", PW, T0)) == 600
+  assert tallies(c) == 0
+  assert calls(log) == 0
+  # it lapses at its expiry second
+  assert jstatus(try_join(c, log, src(1), "secret", PW, T0 + 600)) == 200
+  # a ban from this room only
+  let room_banned = chat_token.source_digest(SECRET, src(2))
+  let _b = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('source',?,?,1,null)", [PStr(room_banned), PInt(r.id)])))
+  let inside = try_join(c, log, src(2), "secret", PW, T0)
+  assert jstatus(inside) == 403
+  assert jretry(inside) == 0
+  assert inside != Err(join_denied())
+  # a room ban says nothing about any other room: the answer there is the uniform one
+  assert try_join(c, log, src(2), "board", PW, T0) == Err(join_denied())
+  assert try_join(c, log, src(2), "ghost", PW, T0) == Err(join_denied())
+  # a member-scoped ban cannot match a join, which has no member key
+  let digest = chat_token.member_digest(SECRET, key(1))
+  let _m = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('member',?,null,1,null)", [PStr(digest)])))
+  assert jstatus(try_join(c, log, src(3), "secret", PW, T0)) == 200
+}
+
+fn say_tok(c: DbConn, source: String, room: String, member: Int, text: String, token: String, now: Int) -> Result[Posted, Refusal] !io =
+  must(with_jdbc(c, () => post(SECRET, source, room, key(member), "小明", text, "", token, now)))
+
+test "a password room takes posts only with a token minted for its current row, and refusals write nothing" {
+  let c = db()
+  let r = mk_room(c, "secret")
+  let other = mk_room(c, "other")
+  let good = token_for(r, T0 + 100)
+  let budgets = n(c, "select count(*) from chat_budgets")
+  for bad in ["", "garbage", "5000.abc", token_for(other, T0 + 100), token_for(r, T0 + 100) ++ "0"] {
+    assert status_of(say_tok(c, SRC, "secret", 1, "hi", bad, T0)) == 401
+  }
+  assert rows(c) == 0
+  assert n(c, "select count(*) from chat_budgets") == budgets
+  assert status_of(say_tok(c, SRC, "secret", 1, "hi", good, T0)) == 201
+  # the token is for that one room
+  assert status_of(say_tok(c, SRC, "other", 1, "hi", good, T0)) == 401
+  # and the very same refusal as an unknown room
+  assert say_tok(c, SRC, "secret", 2, "hi", "", T0) == say_tok(c, SRC, "no-such-room", 2, "hi", good, T0)
+}
+
+test "a room token stops working at its expiry second" {
+  let c = db()
+  let r = mk_room(c, "secret")
+  let tok = token_for(r, T0 + 10)
+  assert status_of(say_tok(c, SRC, "secret", 1, "a", tok, T0 + 9)) == 201
+  assert status_of(say_tok(c, SRC, "secret", 2, "b", tok, T0 + 10)) == 401
+  assert status_of(say_tok(c, SRC, "secret", 3, "c", tok, T0 + 11)) == 401
+}
+
+test "evicting everyone, changing the password or re-creating the room kills the old tokens" {
+  let c = db()
+  let r = mk_room(c, "secret")
+  let old = token_for(r, T0 + 1000)
+  assert status_of(say_tok(c, SRC, "secret", 1, "a", old, T0)) == 201
+  # epoch + 1: the same password, but everyone has to come back in
+  let _e = must(with_jdbc(c, () => exec("update chat_rooms set epoch=epoch+1 where slug='secret'", [])))
+  assert status_of(say_tok(c, SRC, "secret", 1, "b", old, T0)) == 401
+  let after_evict = token_for(reload(c, "secret"), T0 + 1000)
+  assert status_of(say_tok(c, SRC, "secret", 1, "b", after_evict, T0)) == 201
+  # a new password hash: the epoch is untouched and the old token is dead anyway
+  let _p = must(with_jdbc(c, () => exec("update chat_rooms set pw_hash='another-hash' where slug='secret'", [])))
+  assert status_of(say_tok(c, SRC, "secret", 1, "c", after_evict, T0)) == 401
+  let after_change = token_for(reload(c, "secret"), T0 + 1000)
+  assert status_of(say_tok(c, SRC, "secret", 1, "c", after_change, T0)) == 201
+  assert status_of(say_tok(c, SRC, "secret", 1, "d", old, T0)) == 401
+  # the room is deleted and a new one takes its id (ids are reused): created_at tells them apart
+  let _d = must(with_jdbc(c, () => exec("delete from chat_rooms where slug='secret'", [])))
+  let again = mk_room_at(c, "secret", STUB, 2000)
+  assert again.id == r.id
+  assert status_of(say_tok(c, SRC, "secret", 1, "e", old, T0)) == 401
+  assert status_of(say_tok(c, SRC, "secret", 1, "e", token_for(again, T0 + 1000), T0)) == 201
+}
+
+test "a stranger learns nothing of a password room from a validation error or a ban" {
+  let c = db()
+  let r = mk_room(c, "secret")
+  # invalid nick, no token: the same 401 as for an unknown room, not a 422
+  let silly = must(with_jdbc(c, () => post(SECRET, SRC, "secret", key(1), "站长", "hi", "", "", T0)))
+  let ghost = must(with_jdbc(c, () => post(SECRET, SRC, "no-such-room", key(1), "站长", "hi", "", "", T0)))
+  assert silly == ghost
+  assert status_of(silly) == 401
+  # the same invalid nick in a public room is a 422
+  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", key(1), "站长", "hi", "", "", T0)))) == 422
+  # banned and without a token is a 401; with a token it is a 403
+  let digest = chat_token.member_digest(SECRET, key(1))
+  let _b = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('member',?,?,1,null)", [PStr(digest), PInt(r.id)])))
+  assert status_of(say_tok(c, SRC, "secret", 1, "hi", "", T0)) == 401
+  assert status_of(say_tok(c, SRC, "secret", 1, "hi", token_for(r, T0 + 100), T0)) == 403
+}
+
+test "a public room ignores whatever token comes with the post" {
+  let c = db()
+  assert status_of(say_tok(c, SRC, "board", 1, "hi", "garbage", T0)) == 201
+  assert status_of(say_tok(c, SRC, "board", 2, "hi", "", T0)) == 201
+}
+
+fn evict_now() -> Result[Unit, String] !Db !io = {
+  let _n = exec("update chat_rooms set epoch=epoch+1 where slug='secret'", [])?
+  Ok(())
+}
+
+test "the token is judged against the row read inside the write transaction, not an earlier one" {
+  let c = db()
+  let r = mk_room(c, "secret")
+  let tok = token_for(r, T0 + 100)
+  # an eviction that lands after the settings were read and before the transaction opens
+  let raced = must(with_jdbc(c, () => post_gapped(SECRET, SRC, "secret", key(1), "小明", "hi", "", tok, T0, evict_now)))
+  assert status_of(raced) == 401
+  assert rows(c) == 0
+  # without the eviction the very same call is a post
+  let calm = must(with_jdbc(c, () => post_gapped(SECRET, SRC, "secret", key(2), "小明", "hi", "", token_for(reload(c, "secret"), T0 + 100), T0, () => Ok(()))))
+  assert status_of(calm) == 201
 }

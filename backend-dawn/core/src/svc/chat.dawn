@@ -6,7 +6,7 @@
 use std/str
 use std/bytes
 use db/sql.{Db, PStr, PInt, ColInt, query, exec, int_at, first_row, with_immediate_tx}
-use repo/repo_chat.{Message, setting}
+use repo/repo_chat.{Message, Room, setting}
 use repo/repo_chat
 use svc/paste
 use util/chat_token
@@ -125,24 +125,30 @@ fn minute_full(row: (Int, Int, Int, Int), minute: Int, limit: Int) -> Bool = {
 
 # ---- the post ----
 
+## May a caller holding `token` (the X-Room-Token header, "" when absent) see
+## and write in this room? A public room asks for nothing; a password room wants
+## a token minted for exactly this row. Reads, long-poll re-reads and posts all
+## ask this one question of the row they just loaded.
+pub fn admitted_to(secret: String, r: Room, token: String, now: Int) -> Bool !io =
+  r.kind == "public" || (r.kind == "password" && chat_token.room_token_ok(secret, r.id, r.created_at, r.pw_hash, r.epoch, token, now))
+
 ## Post as an anonymous member. Ok(Err(refusal)) is an expected refusal with its
-## status; Err(text) is a database failure. `slug` must name a public room: an
-## unknown room and a password room answer the same 401 (rooms with passwords
-## are not reachable until room tokens exist).
-pub fn post(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, now: Int) -> Result[Result[Posted, Refusal], String] !Db !io = {
+## status; Err(text) is a database failure. An unknown room and a password room
+## the caller holds no valid token for answer the same 401. The room row is read
+## once, inside the write transaction, and the token is judged against that row,
+## so an eviction that committed before the transaction opened always wins; the
+## text is validated there too (after the token, so a stranger learns nothing
+## about a password room from a 422).
+pub fn post(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, room_token: String, now: Int) -> Result[Result[Posted, Refusal], String] !Db !io =
+  post_gapped(secret, source, slug, key, nick, body, client_id, room_token, now, () => Ok(()))
+
+## `post` with a hook that runs after the settings are read and before the write
+## transaction opens. Only tests pass one: it is where a concurrent writer (an
+## eviction) would land to prove the token is not judged any earlier than the transaction.
+pub fn post_gapped(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, room_token: String, now: Int, gap: fn() -> Result[Unit, String] !Db !io) -> Result[Result[Posted, Refusal], String] !Db !io = {
   if not chat_token.valid_key(key) { return Ok(Err(no(400, "成员密钥格式无效", 0))) }
   let conf = repo_chat.settings()?
-  let room0 = match repo_chat.room_by_slug(slug)? {
-    Some(r) -> if r.kind == "public" { r } else { return Ok(Err(gated())) }
-    None -> return Ok(Err(gated()))
-  }
-  let nick_ok = match validate_nick(nick) { Ok(n) -> n
-    Err(e) -> return Ok(Err(e)) }
-  let cid = match validate_client_id(client_id) { Ok(c) -> c
-    Err(e) -> return Ok(Err(e)) }
-  let text = match validate_body(body, setting(conf, "max_chars"), setting(conf, "max_links"), room0.allow_links) { Ok(t) -> t
-    Err(e) -> return Ok(Err(e)) }
-  let size = len(bytes.utf8(text))
+  gap()?
   let digest = chat_token.member_digest(secret, key)
   let sdigest = chat_token.source_digest(secret, source)
   let day = now / 86400
@@ -150,11 +156,18 @@ pub fn post(secret: String, source: String, slug: String, key: String, nick: Str
   let bkey = hmac_sha256_hex(secret, "chat-budget-key-v1")
   let source_key = hmac_sha256_hex(bkey, "${day}:${source}")
   with_immediate_tx(() => {
-    let room = match repo_chat.room_by_id(room0.id)? {
+    let room = match repo_chat.room_by_slug(slug)? {
       Some(r) -> r
       None -> return Ok(Err(gated()))
     }
-    if room.kind != "public" { return Ok(Err(gated())) }
+    if not admitted_to(secret, room, room_token, now) { return Ok(Err(gated())) }
+    let nick_ok = match validate_nick(nick) { Ok(n) -> n
+      Err(e) -> return Ok(Err(e)) }
+    let cid = match validate_client_id(client_id) { Ok(c) -> c
+      Err(e) -> return Ok(Err(e)) }
+    let text = match validate_body(body, setting(conf, "max_chars"), setting(conf, "max_links"), room.allow_links) { Ok(t) -> t
+      Err(e) -> return Ok(Err(e)) }
+    let size = len(bytes.utf8(text))
     match repo_chat.active_ban(room.id, sdigest, digest, now)? {
       Some(until) -> return Ok(Err(no(403, "你已被禁止在此发言", match until { Some(t) -> t - now
         None -> 0 })))
@@ -197,4 +210,150 @@ pub fn post(secret: String, source: String, slug: String, key: String, nick: Str
       Ok(Ok(Posted { message = m, replay = false }))
     }
   })
+}
+
+# ---- joining a password room ----
+#
+# A guess is admitted in one immediate transaction before bcrypt runs; bcrypt runs
+# outside it (the write lock is never held for ~50 ms of hashing). The shape is
+# svc/paste.unlock's; every threshold is a setting. Counters live in chat_budgets
+# under prefixed keys, so the daily cleanup sweeps them:
+#
+#   join-p:  per (room slug, source), every attempt   -- one client hammering one room
+#   join-s:  per source, every attempt                -- one client spraying many rooms
+#   join-f:  per room, across sources, per hour       -- a distributed attacker on one room
+#   join-g:  global, per minute                       -- the fuse for guesses at nothing
+#   join-c:  global, per minute, one per bcrypt run   -- the hard ceiling on CPU
+#
+# join-f and join-g count wrong guesses only: they are charged at admission (so
+# concurrent guesses cannot all slip under the ceiling) and refunded when the
+# password turns out right. join-c is never refunded. A room password is shared by
+# a whole group, so unlike a paste's, any member can answer correctly from many
+# addresses and make every attempt cost a full bcrypt; only join-c bounds that.
+# When it is full the answer is 503 for every room alike. Holders of a token are
+# not affected: checking a token is an HMAC. A refused attempt writes nothing.
+#
+# The fuse cannot refuse by itself without also refusing a correct password (it is
+# not known to be correct before bcrypt), so when it is tripped only guesses at
+# nothing stop paying for the dummy hash; a guess at a real password room still
+# runs, bounded by join-f and join-c.
+
+pub type Joined = { token: String, expires_at: Int }
+
+# The one answer for an unknown room, a public room and a wrong password.
+fn join_denied() -> Refusal = no(403, "密码错误或房间不存在", 0)
+
+# What an admitted guess is checked against: the password room (None for an unknown
+# or public room), whether the fuse is tripped, and the token lifetime in force.
+type JoinAdmission = { room: Option[Room], fused: Bool, days: Int }
+
+fn join_keys(secret: String, source: String, slug: String, room_id: Int, now: Int) -> (String, String, String) = {
+  let day = now / 86400
+  let hour = now / 3600
+  let key = hmac_sha256_hex(secret, "chat-join-budget-v1")
+  ("join-p:" ++ hmac_sha256_hex(key, "${day}:${slug}:${source}"), "join-s:" ++ hmac_sha256_hex(key, "${day}:${source}"), "join-f:" ++ hmac_sha256_hex(key, "${hour}:${room_id}"))
+}
+
+# Is a counter row at its minute or day ceiling? Gives the retry delay when it is.
+fn join_full(row: (Int, Int, Int, Int), minute: Int, now: Int, per_minute: Int, per_day: Int) -> Option[Int] = {
+  let (c, _b, m, mc) = row
+  if m == minute && mc >= per_minute { Some(60 - now % 60) }
+  else if c >= per_day { Some(86400 - now % 86400) }
+  else { None }
+}
+
+# The same test for a ceiling that has no daily half. Written apart from minute_full on
+# purpose: the guess counters and the post counters are separate guards.
+fn join_minute_full(row: (Int, Int, Int, Int), minute: Int, limit: Int) -> Bool = {
+  let (_c, _b, m, mc) = row
+  minute == m && limit <= mc
+}
+
+# Undo the optimistic charge of a guess that was right.
+fn refund(day: Int, source: String, minute: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("update chat_budgets set count=max(count-1,0),minute_count=case when minute=? then max(minute_count-1,0) else minute_count end where day=? and source=?", [PInt(minute), PInt(day), PStr(source)])?
+  Ok(())
+}
+
+fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Result[Result[JoinAdmission, Refusal], String] !Db !io =
+  with_immediate_tx(() => {
+    let conf = repo_chat.settings()?
+    let day = now / 86400
+    let minute = now / 60
+    let room: Option[Room] = match repo_chat.room_by_slug(slug)? {
+      Some(r) -> if r.kind == "password" && r.pw_hash != None { Some(r) } else { None }
+      None -> None
+    }
+    let room_id = match room { Some(r) -> r.id
+      None -> 0 }
+    let (kp, ks, kf) = join_keys(secret, source, slug, room_id, now)
+    # A room-scoped ban is only looked up for a real password room, so a banned
+    # source cannot use the answer to tell a public room from an unknown one.
+    match repo_chat.active_ban(room_id, chat_token.source_digest(secret, source), "", now)? {
+      Some(until) -> return Ok(Err(no(403, "你已被禁止进入此房间", match until { Some(t) -> t - now
+        None -> 0 })))
+      None -> { }
+    }
+    let rp = budget(day, kp)?
+    let rs = budget(day, ks)?
+    let rf = budget(day, kf)?
+    let rg = budget(day, "join-g")?
+    let rc = budget(day, "join-c")?
+    let (fc, _fb, _fm, _fmc) = rf
+    let cooling: Option[Int] = if room != None && fc >= setting(conf, "join_room_fail_hour") { Some(3600 - now % 3600) } else { None }
+    let wait = match join_full(rp, minute, now, setting(conf, "join_room_source_minute"), setting(conf, "join_room_source_day")) {
+      Some(w) -> Some(w)
+      None -> match join_full(rs, minute, now, setting(conf, "join_source_minute"), setting(conf, "join_source_day")) {
+        Some(w) -> Some(w)
+        None -> cooling
+      }
+    }
+    match wait {
+      Some(w) -> Ok(Err(no(429, "尝试过于频繁，请稍后重试", w)))
+      None -> if join_minute_full(rc, minute, setting(conf, "join_hash_global_minute")) { Ok(Err(no(503, "暂时无法验证密码，请稍后重试", 60 - now % 60))) }
+      else {
+        let fused = join_minute_full(rg, minute, setting(conf, "join_fail_global_minute"))
+        charge(day, kp, 0, minute)?
+        charge(day, ks, 0, minute)?
+        charge(day, "join-g", 0, minute)?
+        if room != None { charge(day, kf, 0, minute)? }
+        # One unit of the CPU ceiling per bcrypt that is about to run.
+        if room != None || not fused { charge(day, "join-c", 0, minute)? }
+        Ok(Ok(JoinAdmission { room = room, fused = fused, days = setting(conf, "room_token_days") }))
+      }
+    }
+  })
+
+fn join_refunded(secret: String, source: String, slug: String, room_id: Int, now: Int) -> Result[Unit, String] !Db !io =
+  with_immediate_tx(() => {
+    let (_kp, _ks, kf) = join_keys(secret, source, slug, room_id, now)
+    refund(now / 86400, "join-g", now / 60)?
+    refund(now / 86400, kf, now / 60)
+  })
+
+## Check a password guess and, if right, mint a room token. Ok(Err(refusal)) is
+## the uniform 403, a 403 for a banned source, a 429 or 503 with Retry-After, or a
+## 422 for a guess of impossible length. `check` is the password check (production
+## passes chat_token.check_password); it is a parameter so tests can count calls.
+pub fn join_room(secret: String, source: String, slug: String, password: String, now: Int, check: fn(String, String) -> Bool !io) -> Result[Result[Joined, Refusal], String] !Db !io = {
+  if password == "" || len(code_points(password)) > chat_token.PW_MAX_LEN { return Ok(Err(no(422, "密码长度无效", 0))) }
+  match join_admitted(secret, source, slug, now)? {
+    Err(e) -> Ok(Err(e))
+    Ok(adm) -> match adm.room {
+      None -> {
+        # Under the fuse a guess at nothing costs nothing; otherwise take as long as a wrong password does.
+        if not adm.fused { let _burn = check(password, chat_token.DUMMY_HASH) }
+        Ok(Err(join_denied()))
+      }
+      Some(r) ->
+        if not check(password, unwrap_or(r.pw_hash, "")) { Ok(Err(join_denied())) }
+        else {
+          join_refunded(secret, source, slug, r.id, now)?
+          # Minted from the row admission read; if the room was changed while bcrypt
+          # ran, this token is refused at its first use, which is the right outcome.
+          let exp = now + adm.days * 86400
+          Ok(Ok(Joined { token = chat_token.mint_room(secret, r.id, r.created_at, r.pw_hash, r.epoch, exp), expires_at = exp }))
+        }
+    }
+  }
 }

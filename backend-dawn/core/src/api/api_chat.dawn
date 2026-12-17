@@ -19,6 +19,7 @@ use svc/auth.{Auth}
 use svc/chat
 use svc/chat.{Refusal}
 use svc/paste
+use util/chat_token
 use repo/repo_chat.{Room}
 use repo/repo_chat
 
@@ -77,12 +78,23 @@ pub fn json_body(req: Request) -> Result[Map[String, Json], HttpError] !io =
     Err(e) -> Err(no_store(e))
   }
 
-# Rooms a caller may open without a password. Password rooms are not reachable
-# until room tokens exist, and answer exactly like an unknown slug. The settings
-# come from the same connection.
-fn open_room(a: Auth, slug: String) -> Result[(Room, Map[String, Int]), HttpError] !io =
+# The room token from its one header; "" when absent. It is read from nowhere else
+# (not the query, a cookie or Authorization), so it stays out of logs and Referer.
+# A missing, empty, oversized or malformed one is not an error here: it simply
+# admits nobody to a password room.
+fn room_token(req: Request) -> Result[String, HttpError] =
+  match headers_all(req, "x-room-token") {
+    [] -> Ok("")
+    [t] -> Ok(t)
+    _ -> Err(no_store(http_error(400, "X-Room-Token 只能出现一次")))
+  }
+
+# Rooms the caller may open: public ones, and password rooms the caller holds a
+# valid token for. Everything else, an unknown slug included, answers one 401.
+# The settings come from the same connection.
+fn open_room(a: Auth, slug: String, token: String) -> Result[(Room, Map[String, Int]), HttpError] !io =
   match db(a, () => opened(slug))? {
-    Some((r, c)) -> if r.kind == "public" { Ok((r, c)) } else { Err(refusal(chat.gated())) }
+    Some((r, c)) -> if chat.admitted_to(a.secret, r, token, system_s()) { Ok((r, c)) } else { Err(refusal(chat.gated())) }
     None -> Err(refusal(chat.gated()))
   }
 
@@ -110,7 +122,8 @@ fn list_rooms(a: Auth) -> Handler = _req => {
 
 fn get_room(a: Auth) -> Handler = req => {
   let slug = fenced(param(req, "slug"))?
-  let (r, conf) = open_room(a, slug)?
+  let token = room_token(req)?
+  let (r, conf) = open_room(a, slug, token)?
   Ok(reply(repo_chat.room_json(r, repo_chat.setting(conf, "max_chars"), None)))
 }
 
@@ -159,6 +172,17 @@ fn load_page(room_id: Int, limit: Int, before: Int, after: Int, has_after: Bool)
       let p = page_for(r, limit, before, after, has_after)?
       Ok(Some((r, p)))
     }
+  }
+
+## Wrap a page loader so the token is judged against the row it just loaded, every
+## time it runs: the first read and the re-read after a wait alike. A room evicted,
+## given a new password or locked behind one while a poll was parked answers 401
+## on the re-read, and a room that is gone stays None. `poll` itself never sees
+## a token.
+fn guarded_read(secret: String, token: String, clock: fn() -> Int !io, load: fn() -> Result[Option[(Room, Page)], HttpError] !io) -> fn() -> Result[Option[(Room, Page)], HttpError] !io = () =>
+  match load()? {
+    None -> Ok(None)
+    Some((r, p)) -> if chat.admitted_to(secret, r, token, clock()) { Ok(Some((r, p))) } else { Err(refusal(chat.gated())) }
   }
 
 ## Waiting at the end of an incremental read: the pause that merges a burst of
@@ -211,12 +235,13 @@ fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
   let after = fenced(query_int_bounded(req, "after", 0, 0, 9000000000000000000, fmt = fastapi_errors()))?
   let wait = fenced(query_int_bounded(req, "wait", 0, 0, 25, fmt = fastapi_errors()))?
   if has_after && query(req, "before") != None { return Err(no_store(http_error(422, "after 与 before 不能同时给"))) }
-  let (room, conf) = open_room(a, slug)?
+  let token = room_token(req)?
+  let (room, conf) = open_room(a, slug, token)?
   # Only an incremental read can wait; the source is only needed to count the waiter.
   let waits = has_after && wait > 0
   let source = if waits { source_of(req)? } else { "" }
   let wait_s = if wait < repo_chat.setting(conf, "max_wait_s") { wait } else { repo_chat.setting(conf, "max_wait_s") }
-  let read = () => db(a, () => load_page(room.id, limit, before, after, has_after))
+  let read = guarded_read(a.secret, token, system_s, () => db(a, () => load_page(room.id, limit, before, after, has_after)))
   let got = poll(hub, source, room.id, after, if waits { wait_s * 1000 } else { 0 }, repo_chat.setting(conf, "max_waiters"), repo_chat.setting(conf, "max_waiters_per_source"), read, pause_real)?
   match got {
     None -> Err(refusal(chat.gated()))
@@ -238,8 +263,9 @@ fn post_message(a: Auth, hub: ChatHub) -> Handler = req => {
   let nick = string(m, "nick", "")?
   let text = string(m, "body", "")?
   let cid = string(m, "client_id", "")?
+  let token = room_token(req)?
   let now = system_s()
-  match db(a, () => chat.post(a.secret, source, slug, key, nick, text, cid, now))? {
+  match db(a, () => chat.post(a.secret, source, slug, key, nick, text, cid, token, now))? {
     Ok(p) -> {
       # After the commit, so a woken poll finds the row; a replay changed nothing.
       if not p.replay { (hub.notify)(p.message.room_id) }
@@ -250,9 +276,26 @@ fn post_message(a: Auth, hub: ChatHub) -> Handler = req => {
   }
 }
 
+# Exchange the room password for a room token. An unknown room, a public room and
+# a wrong password all answer the same 403, so the endpoint does not say which
+# rooms exist; 429 and 503 carry Retry-After.
+fn join_room(a: Auth) -> Handler = req => {
+  let slug = fenced(param(req, "slug"))?
+  let source = source_of(req)?
+  let m = json_body(req)?
+  let password = match map.get(m, "password") { Some(JStr(s)) -> s
+    _ -> return Err(no_store(http_error(422, "请提供密码"))) }
+  let now = system_s()
+  match db(a, () => chat.join_room(a.secret, source, slug, password, now, chat_token.check_password))? {
+    Ok(j) -> Ok(reply(obj([("room_token", JStr(j.token)), ("expires_at", jint(j.expires_at))])))
+    Err(e) -> Err(refusal(e))
+  }
+}
+
 pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
   route_get("/api/chat/rooms", list_rooms(a)),
   route_get("/api/chat/rooms/{slug}", get_room(a)),
   route_get("/api/chat/rooms/{slug}/messages", messages(a, hub)),
   body_limit(route_post("/api/chat/rooms/{slug}/messages", post_message(a, hub)), 8192),
+  body_limit(route_post("/api/chat/rooms/{slug}/join", join_room(a)), 2048),
 ]

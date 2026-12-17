@@ -46,6 +46,19 @@ pub const LIMITS: List[(String, Int, Int, Int)] = [
   ("self_delete_minutes", 10, 0, 1440),
   # 0/1: may visitors create rooms. Reserved; creating is admin-only until the feature exists.
   ("guest_create", 0, 0, 1),
+  # 0/1: does a newly created password room appear in the public list.
+  ("listed_password", 0, 0, 1),
+  # Password guesses (svc/chat.join). Per (room, source) and per source count every
+  # attempt; per room and global count wrong guesses only; the last is a hard
+  # ceiling on bcrypt runs per minute, whose range follows from its CPU cost
+  # (2000 x ~55 ms = 110 s of CPU per minute, about 2 of 4 cores).
+  ("join_room_source_minute", 5, 1, 60),
+  ("join_room_source_day", 20, 1, 2000),
+  ("join_source_minute", 20, 1, 600),
+  ("join_source_day", 200, 1, 20000),
+  ("join_room_fail_hour", 20, 1, 1000),
+  ("join_fail_global_minute", 600, 1, 6000),
+  ("join_hash_global_minute", 1200, 1, 2000),
 ]
 
 const ROOM_COLS: String = "id,slug,name,topic,kind,pw_hash,pw_changed_at,epoch,listed,state,slowmode_s,retention_days,max_messages,allow_links,seq,reset_seq,last_msg_at,sort_order,created_at,updated_at"
