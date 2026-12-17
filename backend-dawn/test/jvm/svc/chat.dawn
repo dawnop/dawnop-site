@@ -58,7 +58,7 @@ test "invisible and bidi characters cannot hide in a nickname or impersonate sta
 }
 
 test "staff names are matched after every format character and filler is dropped" {
-  for fmt in ["\u{00AD}", "\u{200E}", "\u{200F}", "\u{061C}", "\u{180E}", "\u{2062}", "\u{FE0F}", "\u{3164}", "\u{FFA0}", "\u{E0041}", "\u{110BD}", "\u{0600}"] {
+  for fmt in ["\u{00AD}", "\u{200E}", "\u{200F}", "\u{061C}", "\u{180E}", "\u{2062}", "\u{FE0F}", "\u{3164}", "\u{FFA0}", "\u{034F}", "\u{180B}", "\u{180D}", "\u{180F}", "\u{17B4}", "\u{E0041}", "\u{110BD}", "\u{0600}"] {
     for staff in ["站" ++ fmt ++ "长", "ad" ++ fmt ++ "min", fmt ++ "系统" ++ fmt, "r" ++ fmt ++ "o" ++ fmt ++ "ot"] {
       match validate_nick(staff) { Err(e) -> { assert e.status == 422 }
         Ok(_) -> { assert false } }
