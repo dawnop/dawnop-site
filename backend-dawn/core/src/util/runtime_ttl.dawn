@@ -1,4 +1,4 @@
-# JVM boundary for the portable SQLite cache. Cells carry addresses, not state.
+# Cells over the portable SQLite cache (plain core code, no JVM boundary). Cells carry addresses, not state.
 use std/io
 use db/runtime.{DbConfig, with_db, without_extension}
 use util/cache

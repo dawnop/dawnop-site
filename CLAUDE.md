@@ -56,10 +56,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```
 dawnop-site/
 ├── backend-dawn/               # 生产后端（Dawn → JVM 字节码）
-│   ├── core/                   # 可移植包 site_core，66 个模块；共享路由与业务，零 Java
+│   ├── core/                   # 可移植包 site_core；共享路由与业务，零 Java
 │   │   ├── src/                # config、db/sql、repo、svc 与纯 util/qiniu/tencent，含 Upstream 与 HTTP 类型
 │   │   └── dawn.toml           # web/json/sha2，保持 v0.107.0 tag/hash
-│   ├── app/jvm/                # JVM 应用，6 个模块；路径依赖 ../../core
+│   ├── app/jvm/                # JVM 应用；路径依赖 ../../core
 │   │   ├── src/                # main、JDBC owner、HTTP 适配与测试用缓存构造
 │   │   ├── dawn.toml           # web_jvm、sqlite-jdbc 与 site_core
 │   │   └── dawn.lock           # JDBC 3.53.4.0 artifact 字节锁
@@ -154,12 +154,12 @@ dawnop-site/
 > **预览/下载 = 302 重定向到签名 URL**（不经后端中转，省流量）：后端校验登录后 302 跳到
 > 七牛私有签名 URL，浏览器随后**直连七牛**取字节；下载用 `?attname=` 强制附件名。这两个 GET
 > 由浏览器 `<img>`/下载链接直接发起、带不上 Authorization 头，故支持 `?token=`
-> （`deps.get_current_user_flexible`）；前端 `fmApi.previewUrl/downloadUrl` 追加 token。
+> （`svc/auth.dawn` 的 `current_user_flexible`）；前端 `fmApi.previewUrl/downloadUrl` 追加 token。
 >
 > **图片缩略图（省流量）**：`GET /preview?w=&h=&mode=fit|fill` 对**光栅图**（jpg/png/webp/gif/bmp/tiff，
 > svg 等矢量排除）拼七牛 `imageView2` fop（`fit`=等比 `/2`、`fill`=裁剪铺满 `/1`，统一转 webp `q/82`）
 > **再签名**（fop 是被签名 URL 的一部分），302 直连七牛取缩略图。网格用 `w320/h200/fill`、侧栏预览用
-> `w900/fit`、点开放大查看器仍取**原图**。原图 `size ≤ 50KB`（`_THUMB_MIN_BYTES`）不缩略（省一次处理、
+> `w900/fit`、点开放大查看器仍取**原图**。原图 `size ≤ 50KB`（`api/api_fm.dawn` 里的 51200 字节阈值）不缩略（省一次处理、
 > 缩略图未必更小）。实测 416KB PNG→2.3KB webp。**本地开发七牛测试域名按 path 缓存、忽略 query，
 > 无法生效（同它配不了 CORS 的原因），只在生产 storage.dawnop.com 起效**——本地图片仍能显示（回落原图）。
 > **文本在线预览/编辑与带进度下载**不能走 302（跨域重定向会把 Origin 变 null，命不中七牛 CORS），
@@ -171,14 +171,14 @@ dawnop-site/
 > 方法 GET/HEAD。生产环境还需把私有空间**绑定自定义 HTTPS 域名**（测试域名 http 且限速，https 站点下混合内容会被拦）。
 > 七牛无压缩能力，archive/unarchive 已禁用。
 
-- **WebDAV（可读写，`api/webdav.py`）**：把 `FileObject` 的 path↔key 树以标准 WebDAV 暴露，
+- **WebDAV（可读写，`core/src/api/webdav.dawn`）**：把 `FileObject` 的 path↔key 树以标准 WebDAV 暴露，
   供 Finder / RaiDrive / rclone / Mountain Duck 挂载浏览/预览/下载/**编辑**。读方法 `OPTIONS/PROPFIND/HEAD/GET`，
   写方法 `PUT`(新建/覆盖) / `DELETE` / `MKCOL`(建目录) / `MOVE`(移动改名) / `COPY` / `LOCK`+`UNLOCK`；
   广播 **DAV class 1,2**（含 LOCK → macOS Finder 据此可写挂载，否则只读）。写操作复用 fm 原语
   （`delete/copy/_reparent/_ensure_dirs`），语义同网页管理器：改名/移动只改 path 不动七牛对象、
   复制才真复制、覆盖走「写新 key + 删旧 key」避 CDN 缓存；父目录不存在的写入回 409（客户端应先 MKCOL）。
   **`PUT` 流式上传**：不 `await request.body()` 把整包读进内存，而是边收边写临时文件（内存恒定）、
-  再用 `qiniu_client.proxy_upload_file`（`put_file` 自动分片续传、从磁盘按块读）上传，故拖大文件不会顶爆 4G 内存
+  再用 `qiniu/rs.dawn` 的 `upload_file`（从磁盘按块读）上传，故拖大文件不会顶爆 4G 内存
   （**上传字节仍经后端**——WebDAV 客户端只会 PUT、七牛不接受，后端当翻译器；下载可 302 直连、上传绕不开）。
   `LOCK` 是**假锁**（单管理员无写并发，总是授予、回 opaquelocktoken 不真追踪，仅为让 webdavfs 认为可写）。
   鉴权 **HTTP Basic**（管理员账号，bcrypt 结果带 TTL 缓存挡住挂载高频请求）。
@@ -186,7 +186,7 @@ dawnop-site/
   **其余**（含 macOS webdavfs、Windows mini-redirector，跨域 302 不可靠）→ 后端代理并**透传 Range**
   （QuickLook/流媒体/续传要分段读）。
   **唯一入口 = 专用子域名 `dav.dawnop.com`**（根挂载，客户端只填 `https://dav.dawnop.com`，比子路径更兼容
-  iOS/内核挂载器）。**后端路由内部仍是 `/dav`**（FastAPI `prefix="/dav"`），子域名 vhost 把 `/` 反代到后端
+  iOS/内核挂载器）。**后端路由内部仍是 `/dav`**，子域名 vhost 把 `/` 反代到后端
   `/dav/`；主域 `dawnop.com/dav` 已下线（404）。href 前缀**跟随请求**（`_dav_prefix` 读 `X-Dav-Prefix`，
   默认 `/dav`；子域名 vhost 由 nginx 传 `X-Dav-Prefix: /` 归一化为空串，让 href 出 `/foo.txt` 而非 `/dav/foo.txt`，
   避免子域名下 `/dav/dav/...` 双前缀 404）。生产 nginx 的 `server dav.dawnop.com` 块在私有运维笔记里：
@@ -254,7 +254,7 @@ dawnop-site/
 - 搜索：`GET /api/search?q=&page=&size=`（公开，只搜 `published=1`，size≤50）→ `{total,page,size,query,items[]}`，
   每项含服务端算好的高亮 `title_html`/`excerpt_html`（转义后包 `<mark>`）、`tags`、`word_count`。
 
-> **全站搜索 = SQLite FTS5**（`core/search.py`）+ wangfenjin/simple 扩展做中文分词（字级 + 拼音，只用
+> **全站搜索 = SQLite FTS5**（`core/src/svc/search.dawn`）+ wangfenjin/simple 扩展做中文分词（字级 + 拼音，只用
 > `simple_query` 不启用 jieba）；前端是 ⌘K 命令面板（`components/SearchModal.vue`）。冻结 FastAPI 的分词器启动时择优、
 > 逐级降级 `simple → trigram → LIKE`。Dawn 显式配置的扩展加载失败会拒绝启动；
 > JVM 同时要求 WAL 读回 `wal`、SQLite 至少 3.51.3，`--engine-info` 仅在内存连接上报告实际版本与 source id。**选型理由、详细设计、部署坑详见
@@ -294,7 +294,7 @@ dawnop-site/
   `backend/.env`（**不提交**），仓库只提交 `.env.example` 模板。`.gitignore` 必须涵盖 `.env`、`*.db`。
 - **环境流程**：先**本地开发 + 本地测试**，无误后再上服务器测试，不要直接在生产改。
 - **前后端分离**：后端只提供 JSON API，不渲染页面；为后续其他客户端保持接口稳定、文档清晰
-  （FastAPI 自带 `/docs`）。
+  （契约以 `backend-dawn/scripts/golden/*.json` 为准）。
 
 ## 8. 部署目标环境
 

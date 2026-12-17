@@ -47,7 +47,7 @@ stdout 为空。不设服务或全局 LD_LIBRARY_PATH，子进程不继承私有
 ## 安装与撤回
 
 只接受显式 40 位 main SHA。安装器要求同 SHA 的整个 main/push CI completed/success，
-所有 26 个 job（含 19 变异分片）全部成功；仍在跑、跳过或失败均拒绝。
+ci.yml 里的全部 job（含全部变异分片）全部成功；仍在跑、跳过或失败均拒绝。
 独立核对 GitHub ZIP digest，再核对 manifest 完整文件集合和各项摘要。
 artifact 上传成功本身不构成部署许可。PR merge SHA 的包仅供验收，部署取合入后 main SHA。
 
