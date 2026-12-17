@@ -59,8 +59,7 @@ function readToken() {
 function markDead(err) {
   const status = err?.response?.status
   deadTitle.value = status === 404 ? '上传链接无效' : '上传链接已失效'
-  deadMsg.value =
-    status === 404 ? '链接不存在或已被删除，请向分享者确认链接是否完整。' : dropApi.errorText(err)
+  deadMsg.value = status === 404 ? '链接不存在或已被删除。' : dropApi.errorText(err)
 }
 
 async function load(silent = false) {

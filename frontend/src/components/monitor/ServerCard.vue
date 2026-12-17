@@ -150,8 +150,7 @@ const trafficCycle = computed(() => {
         }}</el-tag>
         <span class="muted load-pct">{{ loadInfo.pcts[0] }}%</span>
         <HelpTip>
-          系统负载 = 正在运行或排队等 CPU/磁盘的任务数，按 {{ loadInfo.cores }} 核折算成百分比，
-          低于 100% 表示 CPU 还有余量、超过才会排队变慢。<br />
+          按 {{ loadInfo.cores }} 核折算，低于 100% 表示 CPU 仍有余量。<br />
           近 1 / 5 / 15 分钟：{{ loadInfo.pcts.map((p) => p + '%').join(' / ') }}
         </HelpTip>
       </div>

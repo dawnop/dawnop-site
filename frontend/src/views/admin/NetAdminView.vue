@@ -54,11 +54,9 @@ async function load() {
 }
 
 async function closeRemoteRow(row) {
-  const ok = await confirmDanger(
-    `强制关闭远程会话「${row.name}」：它的下一次心跳会收到结束通知，客户端随即退出。`,
-    '强制关闭',
-    { confirmText: '关闭' },
-  )
+  const ok = await confirmDanger(`强制关闭远程会话「${row.name}」，客户端随即退出。`, '强制关闭', {
+    confirmText: '关闭',
+  })
   if (!ok) return
   try {
     await netApi.closeRemote(row.id)
@@ -118,7 +116,7 @@ async function submitCreate() {
 
 async function revoke(row) {
   const ok = await confirmDanger(
-    `吊销入网码 ${row.token} 后不能再用来公布或查询；已在线的会话会在下一次心跳时结束。`,
+    `吊销入网码 ${row.token} 后不能再使用，在线会话随即结束。`,
     '吊销入网码',
     { confirmText: '吊销' },
   )
@@ -147,16 +145,14 @@ onMounted(load)
       type="warning"
       :closable="false"
       title="远程控制未配置"
-      description="服务器没有配置远程控制的中继（TAILCAT_DERP_HOST、TAILCAT_DERP_PORT），入网码与远程会话暂不可用。"
+      description="未配置中继（TAILCAT_DERP_HOST / TAILCAT_DERP_PORT）。"
     />
     <template v-else>
       <el-card shadow="never">
         <template #header>
           <div class="toolbar">
             <span class="title">入网码</span>
-            <span class="muted tip"
-              >持有者用客户端 dawnnet remote 公布本机，管理员用 dawnnet connect 连过来</span
-            >
+            <span class="muted tip">持码者运行 dawnnet remote，管理员用 dawnnet connect 连接</span>
             <router-link to="/admin/settings?section=net" class="defaults-link"
               >默认值与授权公钥</router-link
             >
@@ -247,9 +243,7 @@ onMounted(load)
         <template #header>
           <div class="toolbar">
             <span class="title">远程会话</span>
-            <span class="muted tip"
-              >用 dawnnet remote 公布的机器；共 {{ remotes.length }} 个，地址不在此显示</span
-            >
+            <span class="muted tip">共 {{ remotes.length }} 个</span>
           </div>
         </template>
         <el-table

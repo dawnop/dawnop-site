@@ -233,10 +233,9 @@ async function save() {
           <template #label>
             标题
             <HelpTip>
-              导入 .md 时，标题按优先级确定（默认不开启下方开关）：<br />
-              ① front matter 的 <code>title:</code>；<br />
-              ② 否则用文件名（去掉 <code>.md</code>）。<br />
-              勾选下方开关后，标题改取正文第一个 <code># 标题</code> 并跟随它。
+              导入 .md 时标题取 front matter 的
+              <code>title:</code>，没有则取文件名；开启下方开关则改取正文第一个
+              <code># 标题</code>。
             </HelpTip>
           </template>
           <el-input
@@ -247,8 +246,7 @@ async function save() {
           <el-checkbox v-model="form.auto_title" size="small" class="auto-title-chk">
             用正文第一个 # 标题作为标题
             <HelpTip>
-              开启后标题自动取正文里第一个一级标题（<code># 标题</code>），
-              文章页渲染时会隐藏正文那行以免重复；正文按原文完整保存。
+              标题取正文第一个一级标题（<code># 标题</code>），文章页会隐藏正文里的这一行。
             </HelpTip>
           </el-checkbox>
         </el-form-item>

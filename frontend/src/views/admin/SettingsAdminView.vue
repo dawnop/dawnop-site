@@ -47,7 +47,7 @@ const sections = [
   {
     key: 'drop',
     title: '上传链接',
-    hint: '创建链接时预填，可在创建时单独调整；已有链接保持原额度。',
+    hint: '创建链接时的默认值，已有链接不受影响。',
     fields: [
       { key: 'drop_expiry_hours', label: '默认有效期', min: 1, max: 720, unit: '小时' },
       { key: 'drop_max_files', label: '文件数上限', min: 1, max: 1000, unit: '个' },
@@ -58,7 +58,7 @@ const sections = [
   {
     key: 'net',
     title: '入网码',
-    hint: '入网码的默认值，创建入网码时预填；已签发的保持原值。授权公钥会在远程控制登记时发给被控端。',
+    hint: '创建入网码时的默认值，已签发的不受影响。',
     fields: [
       { key: 'net_token_expiry_hours', label: '入网码有效期', min: 1, max: 720, unit: '小时' },
       { key: 'net_token_uses', label: '入网码可用次数', min: 1, max: 1000, unit: '次' },
@@ -66,7 +66,7 @@ const sections = [
         key: 'net_authorized_keys',
         label: '远程控制授权公钥',
         text: true,
-        tip: '每行一把 ssh 公钥（ssh-ed25519 / ssh-rsa / ecdsa-sha2-*），可写 # 注释。仅用于客户端的远程控制模式。',
+        tip: '每行一把 ssh 公钥，可用 # 写注释。',
       },
     ],
   },

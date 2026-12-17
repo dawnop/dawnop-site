@@ -54,7 +54,7 @@ const nameOf = (row) => (row.label ? `「${row.label}」` : `指向 ${dirText(ro
 
 async function revoke(row) {
   const ok = await confirmDanger(
-    `吊销后${nameOf(row)}立即失效，持有者无法再上传；已上传的文件不受影响。此操作不可撤销。`,
+    `吊销后${nameOf(row)}立即失效，已上传的文件保留。`,
     '吊销上传链接',
     { confirmText: '吊销' },
   )
@@ -70,7 +70,7 @@ async function revoke(row) {
 
 async function remove(row) {
   const ok = await confirmDanger(
-    `删除${nameOf(row)}的记录，链接随之失效；已上传的文件保留在原目录。`,
+    `删除${nameOf(row)}，链接随之失效，已上传的文件保留。`,
     '删除上传链接',
   )
   if (!ok) return
@@ -214,7 +214,6 @@ onMounted(load)
           class="share-warning"
         />
         <el-input :model-value="shareLink(sharing)" readonly @focus="$event.target.select()" />
-        <p class="muted share-tip">持有链接的人可以上传文件，请发给需要投递的人。</p>
       </template>
       <template #footer>
         <el-button @click="sharing = null">关闭</el-button>

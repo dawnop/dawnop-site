@@ -193,21 +193,16 @@ function drop(event) {
       >
     </div>
     <p v-if="created.has_password" class="created-note">
-      已设访问密码：打开链接的人需要输入密码，密码不会保存，也无法找回。你在本机持有删除令牌，打开无需密码。
+      已设访问密码，打开链接需输入，密码无法找回。
     </p>
-    <p v-if="created.burn_after_read" class="created-note">
-      阅后即焚：他人第一次打开后内容即被销毁。你在本机打开不会触发销毁。
-    </p>
+    <p v-if="created.burn_after_read" class="created-note">阅后即焚：他人首次打开后即销毁。</p>
     <div class="created-token">
       <span class="paste-meta">删除令牌，仅此一次显示</span>
       <div class="created-row">
         <input readonly :value="created.delete_token" aria-label="删除令牌" />
         <el-button :icon="CopyDocument" @click="copy(created.delete_token)">复制</el-button>
       </div>
-      <p class="paste-meta">
-        已保存在本浏览器，可在本机直接删除；换设备删除需要它（POST /api/pastes/{id}/delete，请求头
-        X-Paste-Delete-Token）。
-      </p>
+      <p class="paste-meta">已保存在本浏览器，换设备删除时需要它。</p>
     </div>
     <div class="created-actions">
       <el-button @click="again">再建一个</el-button>
@@ -363,12 +358,8 @@ function drop(event) {
         ></el-button>
       </div>
     </div>
-    <p v-if="password" class="paste-meta publish-hint">
-      设了密码后，列表与搜索只显示标题；正文需输入密码才能查看。密码忘记无法找回。
-    </p>
-    <p v-if="burn" class="paste-meta publish-hint">
-      阅后即焚的内容不进公开列表；他人首次确认打开后立即销毁，之后无法恢复。
-    </p>
+    <p v-if="password" class="paste-meta publish-hint">设密码后列表只显示标题，密码无法找回。</p>
+    <p v-if="burn" class="paste-meta publish-hint">阅后即焚的内容不进公开列表，首次打开后销毁。</p>
     <p v-else-if="unlisted" class="paste-meta publish-hint">
       不进公开列表和搜索，知道链接的人都能打开。
     </p>

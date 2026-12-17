@@ -214,8 +214,7 @@ async function save() {
           <el-checkbox v-if="!isList" v-model="form.auto_title" size="small" class="auto-title-chk">
             用正文第一个 # 标题作为标题
             <HelpTip>
-              开启后标题自动取正文里第一个一级标题（<code># 标题</code>），
-              页面渲染时会隐藏正文那行以免重复；正文按原文完整保存。
+              标题取正文第一个一级标题（<code># 标题</code>），页面会隐藏正文里的这一行。
             </HelpTip>
           </el-checkbox>
         </el-form-item>

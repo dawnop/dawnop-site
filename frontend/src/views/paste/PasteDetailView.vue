@@ -231,7 +231,7 @@ function action(command) {
     <div v-else-if="paste && pwLocked" class="paste-state tool-state tool-panel burn-gate">
       <el-icon><Key /></el-icon>
       <h2>{{ paste.title || '这条剪贴板需要密码' }}</h2>
-      <p>这条剪贴板设了访问密码，输入后才能查看正文。</p>
+      <p>输入访问密码查看正文。</p>
       <p class="paste-meta">
         {{ formatTag(paste) }} · {{ fmtBytes(paste.size_bytes) }} ·
         {{ fmtRemaining(paste.expires_at) }}
@@ -256,11 +256,7 @@ function action(command) {
     <div v-else-if="paste && locked" class="paste-state tool-state tool-panel burn-gate">
       <el-icon><Lock /></el-icon>
       <h2>这是一条阅后即焚的剪贴板</h2>
-      <p>
-        打开后内容会立即销毁，只能看这一次，刷新或再次访问都将 404。{{
-          paste.title ? `标题：${paste.title}。` : ''
-        }}
-      </p>
+      <p>打开后内容立即销毁，只能看一次。{{ paste.title ? `标题：${paste.title}。` : '' }}</p>
       <p class="paste-meta">
         {{ formatTag(paste) }} · {{ fmtBytes(paste.size_bytes) }} ·
         {{ fmtRemaining(paste.expires_at) }}
@@ -285,10 +281,10 @@ function action(command) {
         </div>
       </header>
       <p v-if="burned" class="burn-note" role="status">
-        这条内容已被销毁，离开或刷新后无法再次查看。需要保留请现在复制或下载。
+        内容已销毁，离开或刷新后无法再看。需要请现在复制或下载。
       </p>
       <p v-else-if="paste.burn_after_read && token" class="burn-note is-soft" role="status">
-        你是创建者，在本机打开不会销毁；其他人首次打开后即销毁。
+        你是创建者，在本机打开不会销毁。
       </p>
       <div class="detail-document tool-panel">
         <div class="detail-toolbar">

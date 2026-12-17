@@ -151,7 +151,7 @@ watch(() => route.fullPath, load, { immediate: true })
       <div v-if="!mine.length" class="paste-state tool-state tool-panel">
         <el-icon><Document /></el-icon>
         <h2>本机还没有创建过剪贴板</h2>
-        <p>创建时的删除令牌保存在此浏览器里，清除站点数据后将无法再从这里删除。</p>
+        <p>清除站点数据后，将无法再从这里删除。</p>
       </div>
       <ul v-else class="paste-list tool-panel">
         <li v-for="entry in mine" :key="entry.id">

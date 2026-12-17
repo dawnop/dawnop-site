@@ -184,8 +184,7 @@ watch(show, (v) => {
     <!-- 表单 -->
     <template v-if="!result">
       <p class="hint">
-        持有链接的任何人都能往 <b>{{ dirLabel }}</b> 里新增文件（不能查看、覆盖或删除已有文件），
-        直到过期、被吊销或额度用完。
+        持有链接的人只能往 <b>{{ dirLabel }}</b> 新增文件，不能查看或改动已有文件。
       </p>
       <p v-if="defaultsError" class="hint">
         默认额度加载失败 <el-button @click="prepare">重试</el-button>
@@ -271,7 +270,7 @@ watch(show, (v) => {
         :closable="false"
         show-icon
         title="链接已保存"
-        description="之后可在「上传链接」管理页随时查看、复制，也可以吊销或删除。"
+        description="可在「上传链接」页再次复制或吊销。"
         class="once"
       />
       <div class="out">
@@ -295,11 +294,10 @@ watch(show, (v) => {
           <el-button :icon="CopyDocument" @click="copy(curl)">复制</el-button>
         </div>
         <p class="out-note">
-          把 <code>./example.pdf</code> 换成本地文件，URL 末尾换成保存时的文件名。文件名含中文、
-          空格或特殊字符时须先做 URL 编码（如 <code>报告.pdf</code> 写作
-          <code>%E6%8A%A5%E5%91%8A.pdf</code>）。每次一个文件，同名不会覆盖，会自动改名。
+          把 <code>./example.pdf</code> 换成本地文件，URL 末尾换成保存时的文件名（含中文或空格需 URL
+          编码）。每次一个文件，同名自动改名。
         </p>
-        <p class="out-note">curl 方式单个文件不超过 512 MB，更大的文件请用网页上传。</p>
+        <p class="out-note">curl 单个文件不超过 512 MB，更大的请用网页上传。</p>
       </div>
     </template>
 
