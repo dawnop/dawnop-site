@@ -9,7 +9,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
 与 `POST /api/fm/upload`（multipart 代理上传，`core/src/util/multipart.dawn`）**也已落地**。
 
 契约由 `scripts/golden/*.json` 钉住（`scripts/contract_run.py`，CI 每次 push 都跑）：
-播种固定 fixture → 起后端 → 每臂 614 条响应比对（read 58 / edge 294 / webdav 104 / qiniu 158）。
+播种固定 fixture → 起后端 → 每臂 675 条响应比对（read 58 / edge 355 / webdav 104 / qiniu 158）。
 `backend-dawn/scripts/dual-arm/run.sh` 构建 native，先跑四个负控，再跑独立 JVM/native
 两臂与另计的真实 simple FTS 路由。`contract_run.py` 默认仍为 JVM；`--arm both
 --native-binary /path/to/ELF` 使用同四套脚本、归一化与七个 skip。native 测试 listener
@@ -106,7 +106,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
   先用已有业务 schema 的隔离库和同一 DAWNOP_ENV 执行 --migrate，再喂请求到 stdin；此处无部署授权。
   fd teardown 在 flush 后半关闭写端，最多排空 8 MiB / 300 ms，随后退出，不会循环服务第二个交换。
   S10 在独立的 `native-entry` CI job 执行；原 native-acceptance 仍跑 S2/S4/S5/S6/S8/S9（现分三条并行腿）。
-  S8 的完整暂存 TTFB 限制继续适用；S11 的 614 双臂已接入 backend CI。
+  S8 的完整暂存 TTFB 限制继续适用；S11 的 675 双臂已接入 backend CI。
   S12 私有引擎 artifact、systemd 单元、0% 安装/撤回与离线验收命令见
   [`deploy/native-package.md`](deploy/native-package.md)；CI native-package 固定 Ubuntu 22.04。
   artifact 的 `--engine-info` 报实际私有 dlopen 路径、SQL 版本/source id，不打开业务库。
