@@ -488,6 +488,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._qiniu_error(400, "bad body")
         if self._refused("refresh", urls=urls):
             return None
+        # the documented per-request cap: a longer list is refused whole
+        if len(urls) > 20:
+            self.bucket.log(op="refresh", urls=urls, outcome="too-many")
+            return self._qiniu_error(400, "too many urls")
         self.bucket.log(op="refresh", urls=urls)
         return self._json(
             200,
