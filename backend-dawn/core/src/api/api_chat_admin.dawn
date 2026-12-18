@@ -123,12 +123,13 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
   let cap = unwrap_or(nullable_int(m, "max_messages")?, None)
   let links = opt_bool(m, "allow_links")?
   let order = opt_int(m, "sort_order")?
+  let attach = opt_int(m, "attachments")?
   let now = system_s()
   let hashed: Option[String] = match pw { Some(p) -> Some(new_hash(p))
     None -> None }
   let looked: Option[String] = match pw { Some(p) -> Some(chat_token.pw_lookup(a.secret, p))
     None -> None }
-  let made = db(a, () => chat_admin.create_room(slug, name, topic, hashed, looked, listed, slow, keep, cap, links, order, now))?
+  let made = db(a, () => chat_admin.create_room(slug, name, topic, hashed, looked, listed, slow, keep, cap, links, order, attach, now))?
   match made {
     Ok(r) -> {
       note("create room=${r.slug}")
@@ -142,7 +143,7 @@ fn room_updated(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
   let id = id_of(req)?
   let m = json_body(req)?
   no_password_edit(m)?
-  let edit = RoomEdit { name = opt_string(m, "name")?, topic = opt_string(m, "topic")?, listed = opt_bool(m, "listed")?, state = opt_string(m, "state")?, slowmode_s = opt_int(m, "slowmode_s")?, retention_days = nullable_int(m, "retention_days")?, max_messages = nullable_int(m, "max_messages")?, allow_links = opt_bool(m, "allow_links")?, sort_order = opt_int(m, "sort_order")? }
+  let edit = RoomEdit { name = opt_string(m, "name")?, topic = opt_string(m, "topic")?, listed = opt_bool(m, "listed")?, state = opt_string(m, "state")?, slowmode_s = opt_int(m, "slowmode_s")?, retention_days = nullable_int(m, "retention_days")?, max_messages = nullable_int(m, "max_messages")?, allow_links = opt_bool(m, "allow_links")?, sort_order = opt_int(m, "sort_order")?, attachments = opt_int(m, "attachments")? }
   finish_edit(a, hub, id, edit)
 })
 

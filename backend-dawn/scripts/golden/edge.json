@@ -1852,7 +1852,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": null,
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      }
     ]
    }
@@ -1875,7 +1876,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": null,
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.room.unknown": {
@@ -2362,7 +2364,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": "<ts>",
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      }
     ]
    }
@@ -2385,7 +2388,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": "<ts>",
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.messages.recent": {
@@ -2906,6 +2910,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 0,
     "seq": 3,
     "last_msg_at": "<ts>",
     "sort_order": 0,
@@ -2941,6 +2946,7 @@
       "retention_days": null,
       "max_messages": null,
       "allow_links": true,
+      "attachments": 0,
       "seq": 3,
       "last_msg_at": "<ts>",
       "sort_order": 0,
@@ -2976,6 +2982,7 @@
     "retention_days": 7,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 1,
     "seq": 0,
     "last_msg_at": null,
     "sort_order": 0,
@@ -3159,7 +3166,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": "<ts>",
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      },
      {
       "slug": "dawn-lang",
@@ -3171,7 +3179,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": null,
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      }
     ]
    }
@@ -3198,6 +3207,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": false,
+    "attachments": 1,
     "seq": 1,
     "last_msg_at": null,
     "sort_order": 0,
@@ -3229,7 +3239,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": "<ts>",
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      }
     ]
    }
@@ -3252,7 +3263,8 @@
     "allow_links": false,
     "max_chars": 1000,
     "last_msg_at": null,
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.admin.room.update_state": {
@@ -3473,6 +3485,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": false,
+    "attachments": 1,
     "seq": 4,
     "last_msg_at": "<ts>",
     "sort_order": 0,
@@ -3587,6 +3600,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": false,
+    "attachments": 1,
     "seq": 6,
     "last_msg_at": "<ts>",
     "sort_order": 0,
@@ -5001,7 +5015,25 @@
     "join_source_day": 200,
     "join_room_fail_hour": 20,
     "join_fail_global_minute": 600,
-    "join_hash_global_minute": 1200
+    "join_hash_global_minute": 1200,
+    "att_enabled": 0,
+    "att_default_public": 1,
+    "att_default_password": 2,
+    "att_per_message": 4,
+    "att_max_image_bytes": 10485760,
+    "att_max_file_bytes": 20971520,
+    "att_pending_per_member": 8,
+    "att_source_minute": 6,
+    "att_source_day": 50,
+    "att_source_day_bytes": 104857600,
+    "att_room_day_bytes": 524288000,
+    "att_global_day": 1000,
+    "att_global_day_bytes": 2147483648,
+    "att_stored_bytes": 5368709120,
+    "att_upload_ttl_s": 600,
+    "att_draft_hours": 24,
+    "att_evidence_days": 7,
+    "att_url_ttl_hours": 2
    }
   },
   "chat.admin.settings.put_same": {
@@ -5222,6 +5254,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 2,
     "seq": 0,
     "last_msg_at": null,
     "sort_order": 0,
@@ -5255,6 +5288,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 2,
     "seq": 0,
     "last_msg_at": null,
     "sort_order": 0,
@@ -5347,6 +5381,7 @@
       "retention_days": null,
       "max_messages": null,
       "allow_links": true,
+      "attachments": 0,
       "seq": 7,
       "last_msg_at": null,
       "sort_order": 0,
@@ -5372,6 +5407,7 @@
       "retention_days": null,
       "max_messages": null,
       "allow_links": true,
+      "attachments": 2,
       "seq": 0,
       "last_msg_at": null,
       "sort_order": 0,
@@ -5397,6 +5433,7 @@
       "retention_days": null,
       "max_messages": null,
       "allow_links": true,
+      "attachments": 2,
       "seq": 0,
       "last_msg_at": null,
       "sort_order": 0,
@@ -5778,7 +5815,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": null,
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.pw.messages_no_token": {
@@ -5980,7 +6018,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": null,
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      }
     ]
    }
@@ -6007,6 +6046,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 2,
     "seq": 2,
     "last_msg_at": "<ts>",
     "sort_order": 0,
@@ -6038,7 +6078,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": null,
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      },
      {
       "slug": "night-owls",
@@ -6093,6 +6134,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 2,
     "seq": 2,
     "last_msg_at": "<ts>",
     "sort_order": 0,
@@ -6198,7 +6240,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": "<ts>",
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.admin.pw.evict": {
@@ -6268,7 +6311,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": "<ts>",
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.admin.pw.evict_public": {
@@ -6341,6 +6385,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 2,
     "seq": 2,
     "last_msg_at": "<ts>",
     "sort_order": 0,
@@ -6370,7 +6415,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": "<ts>",
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.pw.messages_cleared_with_old_token": {
@@ -6453,7 +6499,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": null,
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      },
      {
       "slug": "night-owls",
@@ -6465,7 +6512,8 @@
       "allow_links": true,
       "max_chars": 1000,
       "last_msg_at": "<ts>",
-      "online": "<arm>"
+      "online": "<arm>",
+      "attachments": 0
      }
     ]
    }
@@ -6492,6 +6540,7 @@
     "retention_days": null,
     "max_messages": null,
     "allow_links": true,
+    "attachments": 2,
     "seq": 2,
     "last_msg_at": "<ts>",
     "sort_order": 0,
