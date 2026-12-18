@@ -618,6 +618,11 @@ class Handler(BaseHTTPRequestHandler):
         }
         if (q.get("attname") or [""])[0]:
             metadata["Content-Disposition"] = "attachment"
+        # The real bucket's CDN marks compressible types Vary: Accept-Encoding even
+        # when the answer is not encoded (seen on text/plain and application/json).
+        kind = (obj["mime"] or "").split(";")[0].strip().lower()
+        if kind.startswith("text/") or kind in ("application/json", "image/svg+xml"):
+            metadata["Vary"] = "Accept-Encoding"
         tag, modified = metadata["ETag"], metadata["Last-Modified"]
 
         def timestamp(value):

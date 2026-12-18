@@ -72,10 +72,13 @@ pub fn from_head(h: HeadResp, key: String, expected: Int, p: String, published_s
   let encodings = filter(h.headers, kv => { let (name, _) = kv
     str.to_lower(name) == "content-encoding" })
   if len(encodings) > 1 { return Err(bad) }
+  # `Vary: Accept-Encoding` is tolerated: the metadata request asks for `identity` (fetch_head)
+  # and the answer carries no Content-Encoding, so these are the stored bytes. Qiniu sends
+  # that header on text and json objects whether or not it compressed anything; it only tells
+  # a cache which request header chose the variant. Any real encoding is still refused above.
   for (name, value) in h.headers {
     let k = str.to_lower(name)
-    if (k == "content-encoding" && str.to_lower(value) != "identity") || k == "transfer-encoding" ||
-      (k == "vary" && str.contains(str.to_lower(value), "accept-encoding")) { return Err(bad) }
+    if (k == "content-encoding" && str.to_lower(value) != "identity") || k == "transfer-encoding" { return Err(bad) }
   }
   let etag = match one(h, "etag") { Some(v) -> v
     None -> return Err(bad) }
