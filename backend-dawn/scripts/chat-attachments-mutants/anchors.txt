@@ -1,6 +1,7 @@
 # Files whose change can change this harness's verdict. Derived, then
 # checked by `mutant_anchors.py --check`; regenerate with `--write`.
 shards=1
+backend-dawn/core/src/qiniu/sign.dawn
 backend-dawn/core/src/repo/repo_chat_att.dawn
 backend-dawn/core/src/svc/chat.dawn
 backend-dawn/core/src/svc/chat_attach.dawn
