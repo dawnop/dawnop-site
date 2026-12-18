@@ -341,7 +341,6 @@ fn join_by_password(a: Auth) -> Handler = req => {
   }
 }
 
-
 # ---- attachments ----
 #
 # Two doors, both for a member of the room (X-Chat-Key, and X-Room-Token for a password room):
