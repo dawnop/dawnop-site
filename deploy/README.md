@@ -123,8 +123,16 @@ scp config/extensions/libsimple.so <user>@<server>:/opt/dawnop/backend/extension
 
 ### 2. 初始化库
 库由 Dawn 自己建表（`java -jar /opt/dawnop-dawn/backend-dawn.jar --migrate`，或首次启动）。
-管理员账号行（`users` 表）目前没有 Dawn 侧的建号脚本：原来的 `seed_admin.py` 随 FastAPI 一起退役，
-重建服务器时从备份还原库（见「五、库备份」）即可，不要从空库起。
+管理员账号（`users` 表）用 `--seed-admin` 建或重置，密码只走环境变量或 stdin，不进 argv（`ps` 看得见）：
+```bash
+# 在 /opt/dawnop-dawn 下，环境同服务（DAWNOP_ENV 指向 .env）；用户名可选，默认 admin
+read -rs DAWNOP_ADMIN_PASSWORD && export DAWNOP_ADMIN_PASSWORD
+java -jar backend-dawn.jar --seed-admin [username]
+# 或者：printf '%s\n' "$PW" | java -jar backend-dawn.jar --seed-admin
+```
+库里没有这个用户就新建，有就重置密码（同时把被禁用的账号重新启用）；库里已有别的账号则拒绝（站点只有一个管理员）。
+密码至少 8 字节、至多 72 字节（bcrypt 上限），空串与 `change-me` 一律拒绝；成功退出 0，被拒或失败退出 1。
+表结构（`--migrate`）仍需在完整库上跑；空库想完整重建，请还原备份（见「五、库备份」）。
 ```bash
 ls -l /opt/dawnop/data/dawnop.db            # 确认库在这里
 
