@@ -4249,6 +4249,502 @@
    "status": 200,
    "has_thumb": true
   },
+  "chat.att.admin.attachments": {
+   "status": 200,
+   "total": 10,
+   "row_fields": [
+    "created_at",
+    "download_url",
+    "fm_path",
+    "hash",
+    "height",
+    "id",
+    "key_short",
+    "kind",
+    "message_id",
+    "mirror_path",
+    "name",
+    "purge_after",
+    "removed_at",
+    "removed_by",
+    "room_id",
+    "size",
+    "state",
+    "thumb_url",
+    "urls_expire_at",
+    "view_url",
+    "width"
+   ],
+   "rows": [
+    {
+     "kind": "image",
+     "name": "race.png",
+     "state": "linked",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "image",
+     "name": "mine.png",
+     "state": "removed",
+     "removed_by": "admin",
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "",
+     "name": "never.png",
+     "state": "pending",
+     "removed_by": null,
+     "in_file_manager": false,
+     "signed": false
+    },
+    {
+     "kind": "file",
+     "name": "vault.pdf",
+     "state": "linked",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "image",
+     "name": "later.png",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "",
+     "name": "run.zip",
+     "state": "pending",
+     "removed_by": null,
+     "in_file_manager": false,
+     "signed": false
+    },
+    {
+     "kind": "file",
+     "name": "讲义.pdf",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
+     "name": "diagram.pdf",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "",
+     "name": "page.jpg",
+     "state": "pending",
+     "removed_by": null,
+     "in_file_manager": false,
+     "signed": false
+    },
+    {
+     "kind": "image",
+     "name": "截图 1.png",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    }
+   ]
+  },
+  "chat.att.admin.attachments.removed": {
+   "status": 200,
+   "total": 1,
+   "rows": [
+    {
+     "kind": "image",
+     "name": "mine.png",
+     "state": "removed",
+     "removed_by": "admin",
+     "in_file_manager": true,
+     "signed": true
+    }
+   ]
+  },
+  "chat.att.admin.attachments.files": {
+   "status": 200,
+   "total": 3,
+   "rows": [
+    {
+     "kind": "file",
+     "name": "vault.pdf",
+     "state": "linked",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
+     "name": "讲义.pdf",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
+     "name": "diagram.pdf",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    }
+   ]
+  },
+  "chat.att.admin.attachments.vault": {
+   "status": 200,
+   "total": 1,
+   "rows": [
+    {
+     "kind": "file",
+     "name": "vault.pdf",
+     "state": "linked",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    }
+   ]
+  },
+  "chat.att.admin.attachments.by_hash": {
+   "status": 200,
+   "total": 1,
+   "rows": [
+    {
+     "kind": "image",
+     "name": "mine.png",
+     "state": "removed",
+     "removed_by": "admin",
+     "in_file_manager": true,
+     "signed": true
+    }
+   ]
+  },
+  "chat.att.admin.attachments.paged": {
+   "status": 200,
+   "total": 10,
+   "rows": [
+    {
+     "kind": "",
+     "name": "never.png",
+     "state": "pending",
+     "removed_by": null,
+     "in_file_manager": false,
+     "signed": false
+    },
+    {
+     "kind": "file",
+     "name": "vault.pdf",
+     "state": "linked",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    }
+   ]
+  },
+  "chat.att.admin.attachments.bad_state": {
+   "status": 422,
+   "total": null,
+   "rows": {
+    "detail": "state 只能是 pending、ready、linked、removed、purging、gone"
+   }
+  },
+  "chat.att.admin.attachments.bad_kind": {
+   "status": 422,
+   "total": null,
+   "rows": {
+    "detail": "kind 只能是 image 或 file"
+   }
+  },
+  "chat.att.admin.attachments.bad_hash": {
+   "status": 422,
+   "total": null,
+   "rows": {
+    "detail": "hash 格式无效"
+   }
+  },
+  "chat.att.admin.attachments.bad_member": {
+   "status": 422,
+   "total": null,
+   "rows": {
+    "detail": "来源与成员需是摘要前缀（十六进制）"
+   }
+  },
+  "chat.att.admin.attachments.no_such_room": {
+   "status": 404,
+   "total": null,
+   "rows": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.att.admin.attachments.no_token": {
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.att.admin.destroy": {
+   "status": 200,
+   "body": {
+    "destroyed": 1,
+    "failed": 0,
+    "blocked": 0
+   },
+   "deleted_exactly_its_object": true,
+   "cdn_refreshed": [
+    [
+     "<fake-qiniu>/chat/<key>",
+     "<fake-qiniu>/chat/<key>?imageView2/2/w/480/h/480/format/webp/q/80/strip",
+     "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/webp/q/85/strip",
+     "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/jpg/q/90/strip&attname=mine.jpg"
+    ]
+   ],
+   "object_left": false,
+   "mirror_rows_left": 0,
+   "row": [
+    "gone",
+    "purge"
+   ],
+   "stored_counter_matches_rows": true
+  },
+  "chat.att.admin.destroyed_row": {
+   "status": 200,
+   "rows": [
+    {
+     "kind": "image",
+     "name": "mine.png",
+     "state": "gone",
+     "removed_by": "purge",
+     "in_file_manager": false,
+     "signed": false
+    }
+   ]
+  },
+  "chat.att.admin.destroyed_not_signed_any_more": {
+   "status": 200,
+   "has_thumb": false
+  },
+  "chat.att.admin.destroy.twice": {
+   "status": 200,
+   "body": {
+    "destroyed": 0,
+    "failed": 0,
+    "blocked": 0
+   },
+   "store_calls": 0
+  },
+  "chat.att.admin.destroy.unfinished_slot": {
+   "status": 200,
+   "body": {
+    "destroyed": 0,
+    "failed": 0,
+    "blocked": 0
+   },
+   "state": "pending"
+  },
+  "chat.att.admin.destroy.no_ids": {
+   "status": 422,
+   "body": {
+    "detail": "每次销毁 1 至 100 个"
+   }
+  },
+  "chat.att.admin.destroy.too_many": {
+   "status": 422,
+   "body": {
+    "detail": "每次销毁 1 至 100 个"
+   }
+  },
+  "chat.att.admin.destroy.not_ints": {
+   "status": 422,
+   "body": {
+    "detail": "ids 必须是整数数组"
+   }
+  },
+  "chat.att.admin.destroy.no_list": {
+   "status": 422,
+   "body": {
+    "detail": "ids 必须是数组"
+   }
+  },
+  "chat.att.admin.destroy.long_reason": {
+   "status": 422,
+   "body": {
+    "detail": "理由最多 200 字，不能含控制字符"
+   }
+  },
+  "chat.att.admin.destroy.bad_block": {
+   "status": 422,
+   "body": {
+    "detail": "block 必须是布尔值"
+   }
+  },
+  "chat.att.admin.destroy.no_token": {
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "chat.att.admin.destroy.block": {
+   "status": 200,
+   "body": {
+    "destroyed": 2,
+    "failed": 0,
+    "blocked": 1
+   },
+   "objects_deleted": 2,
+   "twin_state": [
+    "gone",
+    "blocked"
+   ],
+   "banned": [
+    [
+     "53ce88a088c37b12e162466aeee92e6f344ec7e4",
+     "contract"
+    ],
+    [
+     "e85d648368bd665035e59db06274ae248e6e85b9",
+     "contract"
+    ]
+   ],
+   "is_the_buckets_hash": true
+  },
+  "chat.att.admin.destroy.live_readers_see_it": {
+   "status": 200,
+   "attachments": [
+    [
+     {
+      "id": 14,
+      "removed": true
+     }
+    ]
+   ]
+  },
+  "chat.att.admin.blocked_hashes": {
+   "status": 200,
+   "items": [
+    {
+     "hash": "53ce88a088c37b12e162466aeee92e6f344ec7e4",
+     "reason": "contract"
+    },
+    {
+     "hash": "e85d648368bd665035e59db06274ae248e6e85b9",
+     "reason": "contract"
+    }
+   ],
+   "fields": [
+    "created_at",
+    "hash",
+    "reason"
+   ]
+  },
+  "chat.att.admin.blocked_bytes_are_refused": {
+   "upload_status": 200,
+   "complete_status": 422,
+   "complete_body": {
+    "detail": "该文件不允许发送"
+   },
+   "object_left": false,
+   "row_left": 0
+  },
+  "chat.att.admin.blocked_other_bytes_pass": {
+   "state": "image"
+  },
+  "chat.att.admin.unblock.no_hashes": {
+   "status": 422,
+   "body": {
+    "detail": "每次 1 至 100 个"
+   }
+  },
+  "chat.att.admin.unblock.not_list": {
+   "status": 422,
+   "body": {
+    "detail": "hashes 必须是数组"
+   }
+  },
+  "chat.att.admin.unblock.not_strings": {
+   "status": 422,
+   "body": {
+    "detail": "hashes 必须是字符串数组"
+   }
+  },
+  "chat.att.admin.unblock.bad_chars": {
+   "status": 422,
+   "body": {
+    "detail": "hash 格式无效"
+   }
+  },
+  "chat.att.admin.unblock": {
+   "status": 200,
+   "body": {
+    "deleted": 1
+   }
+  },
+  "chat.att.admin.unblocked_bytes_pass": {
+   "kind": "image"
+  },
+  "chat.att.admin.destroy.cdn_down": {
+   "status": 200,
+   "body": {
+    "destroyed": 1,
+    "failed": 0,
+    "blocked": 0
+   },
+   "state": "gone"
+  },
+  "chat.att.admin.destroy.store_down": {
+   "status": 200,
+   "body": {
+    "destroyed": 0,
+    "failed": 1,
+    "blocked": 0
+   },
+   "state": "purging",
+   "mirror_rows_left": 0
+  },
+  "chat.att.admin.stats": {
+   "status": 200,
+   "fields": [
+    "attachment_bytes",
+    "attachments",
+    "attachments_today",
+    "bans_active",
+    "bytes",
+    "messages",
+    "rooms",
+    "today_messages",
+    "waiters"
+   ],
+   "attachments": 9,
+   "attachment_bytes": 638,
+   "bytes_are_the_rows": true
+  },
+  "chat.att.admin.messages.has_attachments.with": {
+   "status": 200,
+   "carrying": [
+    true
+   ],
+   "detail": null
+  },
+  "chat.att.admin.messages.has_attachments.without": {
+   "status": 200,
+   "carrying": [],
+   "detail": null
+  },
+  "chat.att.admin.messages.has_attachments.bad": {
+   "status": 422,
+   "carrying": [],
+   "detail": "has_attachments：Input should be less than or equal to 1"
+  },
   "k2.dav-three-methods": {
    "assertions": "PASS"
   },

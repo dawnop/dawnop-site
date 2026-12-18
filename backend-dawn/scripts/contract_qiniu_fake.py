@@ -14,6 +14,7 @@ This serves qiniu's documented wire protocol for exactly what the backend uses:
 
     POST /copy/<srcEntry>/<dstEntry>/force/true   (bucket manager)
     POST /delete/<entry>
+    POST /v2/tune/refresh                         (CDN cache refresh: records the URLs)
     GET  /stat/<entry>
     GET  /list?bucket=&marker=&limit=             (the rsf listing)
     POST /                                        (upload, multipart form)
@@ -330,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._upload(body)
         if segs[0] == "delete" and len(segs) == 2:
             return self._delete(segs[1])
+        if segs == ["v2", "tune", "refresh"]:
+            return self._refresh(body)
         if segs[0] == "copy" and len(segs) == 5 and segs[3:] == ["force", "false"]:
             return self._copy(segs[1], segs[2])
         return self._qiniu_error(404, "no such route")
@@ -469,6 +472,26 @@ class Handler(BaseHTTPRequestHandler):
         if not existed:
             return self._qiniu_error(612, "no such file or directory")
         return self._send(200, b"")
+
+    def _refresh(self, body: bytes):
+        """CDN cache refresh (fusion): QiniuMacAuth over "POST <path>\nHost: ...\nContent-Type: ...\n\n<body>"."""
+        signing = (
+            f"POST /v2/tune/refresh\nHost: {self.headers.get('Host', '')}\n"
+            f"Content-Type: {self.headers.get('Content-Type', '')}\n\n{body.decode()}"
+        )
+        if self.headers.get("Authorization", "") != f"Qiniu {FAKE_AK}:{_sign(signing)}":
+            return self._qiniu_error(401, "bad token")
+        try:
+            urls = json.loads(body).get("urls", [])
+        except ValueError:
+            return self._qiniu_error(400, "bad body")
+        if self._refused("refresh", urls=urls):
+            return None
+        self.bucket.log(op="refresh", urls=urls)
+        return self._json(
+            200,
+            {"code": 200, "error": "success", "requestId": "fake", "urlQuotaDay": 2000},
+        )
 
     def _copy(self, src_enc: str, dst_enc: str):
         if not self._check_qbox(f"/copy/{src_enc}/{dst_enc}/force/false\n"):

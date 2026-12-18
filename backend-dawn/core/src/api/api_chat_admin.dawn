@@ -1,6 +1,7 @@
 # Chat administration endpoints, all behind the administrator's JWT. Whatever
 # changes what a room shows wakes that room's long polls, and only after the
 # writing transaction has committed.
+use std/str
 use std/io.{eprintln, with_random_real, random_bytes}
 use std/bytes
 use std/map
@@ -12,8 +13,14 @@ use util/clock.{system_s}
 use util/chat_hub.{ChatHub}
 use util/chat_token
 use db/sql.{Db, with_immediate_tx}
+use db/runtime.{with_db}
+use util/http_runtime.{HttpCell, with_upstream}
+use util/errkind.{KUpstream, KTimeout, split_kind}
+use repo/repo_chat_att
+use repo/repo_chat_att.{Att, Filter}
 use svc/auth.{Auth, guarded}
 use svc/chat_admin
+use svc/chat
 use svc/chat_attach
 use svc/chat_admin.{RoomEdit}
 use repo/repo_chat
@@ -268,9 +275,10 @@ fn messages_list(a: Auth) -> Handler = req => guarded(a, req, () => {
   if not hex_prefix(source) || not hex_prefix(member) { return Err(bad("来源与成员需是摘要前缀（十六进制）")) }
   let deleted = query_int_bounded(req, "deleted", -1, -1, 1, fmt = fastapi_errors())?
   let hidden = query_int_bounded(req, "hidden", -1, -1, 1, fmt = fastapi_errors())?
+  let attached = query_int_bounded(req, "has_attachments", -1, -1, 1, fmt = fastapi_errors())?
   let page = query_int_bounded(req, "page", 1, 1, 1000000, fmt = fastapi_errors())?
   let size = query_int_bounded(req, "size", 20, 1, 100, fmt = fastapi_errors())?
-  let found = db(a, () => message_page(slug, q, source, member, deleted, hidden, page, size))?
+  let found = db(a, () => message_page(slug, q, source, member, deleted, hidden, attached, page, size))?
   match found {
     None -> Err(http_error(404, "房间不存在"))
     Some((total, rows)) -> {
@@ -299,10 +307,10 @@ fn room_filter(slug: String) -> Result[Option[Int], String] !Db !io =
     }
   }
 
-fn message_page(slug: String, q: String, source: String, member: String, deleted: Int, hidden: Int, page: Int, size: Int) -> Result[Option[(Int, List[(repo_chat.Message, String)])], String] !Db !io =
+fn message_page(slug: String, q: String, source: String, member: String, deleted: Int, hidden: Int, attached: Int, page: Int, size: Int) -> Result[Option[(Int, List[(repo_chat.Message, String)])], String] !Db !io =
   match room_filter(slug)? {
     None -> Ok(None)
-    Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, hidden, -1, page, size)?))
+    Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, hidden, attached, page, size)?))
   }
 
 fn messages_deleted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
@@ -325,6 +333,108 @@ fn messages_recalled(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, 
   wake(hub, rooms)
   note("recall ids=${csv(ids)} recalled=${n}")
   Ok(json_ok(obj([("recalled", jint(n))])))
+})
+
+# ---- attachments ----
+
+const ATT_STATES: List[String] = ["pending", "ready", "linked", "removed", "purging", "gone"]
+
+fn contains_str(xs: List[String], x: String) -> Bool = fold(xs, false, (hit, y) => hit || y == x)
+
+# A content hash as qiniu writes it: url-safe base64.
+fn hash_chars(s: String) -> Bool = len(code_points(s)) <= 64 && fold(code_points(s), true, (ok, c) => ok && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '='))
+
+fn attachments_list(a: Auth) -> Handler = req => guarded(a, req, () => {
+  let slug = unwrap_or(query(req, "room"), "")
+  let state = unwrap_or(query(req, "state"), "")
+  let kind = unwrap_or(query(req, "kind"), "")
+  let source = unwrap_or(query(req, "source"), "")
+  let member = unwrap_or(query(req, "member"), "")
+  let hash = unwrap_or(query(req, "hash"), "")
+  if state != "" && not contains_str(ATT_STATES, state) { return Err(bad("state 只能是 ${join(ATT_STATES, "、")}")) }
+  if kind != "" && kind != "image" && kind != "file" { return Err(bad("kind 只能是 image 或 file")) }
+  if not hex_prefix(source) || not hex_prefix(member) { return Err(bad("来源与成员需是摘要前缀（十六进制）")) }
+  if not hash_chars(hash) { return Err(bad("hash 格式无效")) }
+  let page = query_int_bounded(req, "page", 1, 1, 1000000, fmt = fastapi_errors())?
+  let size = query_int_bounded(req, "size", 20, 1, 100, fmt = fastapi_errors())?
+  let now = system_s()
+  let found = db(a, () => attachment_page(slug, state, kind, member, source, hash, page, size))?
+  match found {
+    None -> Err(http_error(404, "房间不存在"))
+    Some((total, rows, paths)) -> {
+      let ttl = repo_chat.setting(db(a, () => repo_chat.settings())?, "att_url_ttl_hours")
+      Ok(json_ok(paginated(total, page, size, map(rows, r => chat_attach.admin_row(a.qiniu, r, map.get(paths, r.key), now, ttl)))))
+    }
+  }
+})
+
+fn attachment_page(slug: String, state: String, kind: String, member: String, source: String, hash: String, page: Int, size: Int) -> Result[Option[(Int, List[Att], Map[String, String])], String] !Db !io =
+  match room_filter(slug)? {
+    None -> Ok(None)
+    Some(rid) -> {
+      let (total, rows) = repo_chat_att.admin_page(Filter { room_id = rid, state = state, kind = kind, member = member, source = source, hash = hash }, page, size)?
+      let paths = repo_chat_att.mirror_paths(map(rows, r => r.key))?
+      Ok(Some((total, rows, paths)))
+    }
+  }
+
+# What the member sees of a failed object-store call, as in the public attachment endpoints.
+fn store_failed(msg: String) -> HttpError !io = {
+  eprintln("chat admin attachment failed: ${msg}")
+  let (k, _t) = split_kind(msg)
+  match k { KUpstream -> http_error(502, "对象存储暂时不可用，请稍后重试")
+    KTimeout -> http_error(504, "对象存储没有响应，请稍后重试")
+    _ -> http_error(500, "服务器内部错误") }
+}
+
+fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler = req => guarded(a, req, () => with_upstream(cl, () => {
+  let m = json_body(req)?
+  let ids = match map.get(m, "ids") { Some(JArr(xs)) -> int_list(xs)?
+    _ -> return Err(bad("ids 必须是数组")) }
+  if len(ids) < 1 || len(ids) > 100 { return Err(bad("每次销毁 1 至 100 个")) }
+  let block = unwrap_or(opt_bool(m, "block")?, false)
+  let reason = str.trim(unwrap_or(opt_string(m, "reason")?, ""))
+  if len(code_points(reason)) > chat_admin.MAX_REASON || not chat.plain_line(reason) { return Err(bad("理由最多 ${chat_admin.MAX_REASON} 字，不能含控制字符")) }
+  let now = system_s()
+  let done = match with_db(a.db, () => chat_attach.destroy(a.qiniu, ids, block, reason, now)) { Ok(d) -> d
+    Err(e) -> return Err(store_failed(e)) }
+  match done {
+    Ok(d) -> {
+      wake(hub, d.rooms)
+      note("destroy attachments ids=${csv(ids)} destroyed=${d.destroyed} failed=${d.failed} blocked=${d.blocked}")
+      Ok(json_ok(obj([("destroyed", jint(d.destroyed)), ("failed", jint(d.failed)), ("blocked", jint(d.blocked))])))
+    }
+    Err(e) -> Err(refusal(e))
+  }
+}))
+
+fn blocked_list(a: Auth) -> Handler = req => guarded(a, req, () => {
+  let rows = db(a, () => repo_chat_att.blocked_list())?
+  Ok(json_ok(obj([("items", JArr(map(rows, b => obj([("hash", JStr(b.hash)), ("reason", JStr(b.reason)), ("created_at", jint(b.created_at))]))))])))
+})
+
+fn blocked_deleted(a: Auth) -> Handler = req => guarded(a, req, () => {
+  let m = json_body(req)?
+  let hashes: List[String] = match map.get(m, "hashes") {
+    Some(JArr(xs)) -> {
+      if len(xs) < 1 || len(xs) > 100 { return Err(bad("每次 1 至 100 个")) }
+      var out: List[String] = []
+      for x in xs {
+        match x {
+          JStr(h) -> {
+            if not hash_chars(h) || h == "" { return Err(bad("hash 格式无效")) }
+            out = out ++ [h]
+          }
+          _ -> return Err(bad("hashes 必须是字符串数组"))
+        }
+      }
+      out
+    }
+    _ -> return Err(bad("hashes 必须是数组"))
+  }
+  let n = db(a, () => with_immediate_tx(() => repo_chat_att.unblock_hashes(hashes)))?
+  note("unblock hashes=${len(hashes)} deleted=${n}")
+  Ok(json_ok(obj([("deleted", jint(n))])))
 })
 
 # ---- bans ----
@@ -402,7 +512,7 @@ fn stats(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
   let counts = map(rooms, r => (hub.waiting)(r.id))
   let known = fold(counts, true, (ok, n) => ok && n >= 0)
   let waiters: Option[Int] = if known { Some(fold(counts, 0, (sum, n) => sum + n)) } else { None }
-  Ok(json_ok(obj([("rooms", jint(s.rooms)), ("messages", jint(s.messages)), ("bytes", jint(s.bytes)), ("today_messages", jint(s.today_messages)), ("waiters", jopt_int(waiters)), ("bans_active", jint(s.bans_active))])))
+  Ok(json_ok(obj([("rooms", jint(s.rooms)), ("messages", jint(s.messages)), ("bytes", jint(s.bytes)), ("today_messages", jint(s.today_messages)), ("waiters", jopt_int(waiters)), ("bans_active", jint(s.bans_active)), ("attachments", jint(s.attachments)), ("attachment_bytes", jint(s.attachment_bytes)), ("attachments_today", jint(s.attachments_today))])))
 })
 
 fn gathered(now: Int) -> Result[(repo_chat.Stats, List[repo_chat.Room]), String] !Db !io = {
@@ -411,7 +521,7 @@ fn gathered(now: Int) -> Result[(repo_chat.Stats, List[repo_chat.Room]), String]
   Ok((s, rooms))
 }
 
-pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
+pub fn routes(a: Auth, hub: ChatHub, cl: HttpCell) -> List[Route] = [
   route_get("/api/chat/admin/rooms", rooms_list(a, hub)),
   body_limit(route_post("/api/chat/admin/rooms", room_created(a, hub)), 8192),
   body_limit(route_put("/api/chat/admin/rooms/{id}", room_updated(a, hub)), 8192),
@@ -426,6 +536,10 @@ pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
   route_get("/api/chat/admin/messages", messages_list(a)),
   body_limit(route_post("/api/chat/admin/messages/delete", messages_deleted(a, hub)), 4096),
   body_limit(route_post("/api/chat/admin/messages/recall", messages_recalled(a, hub)), 4096),
+  route_get("/api/chat/admin/attachments", attachments_list(a)),
+  body_limit(route_post("/api/chat/admin/attachments/destroy", attachments_destroyed(a, hub, cl)), 4096),
+  route_get("/api/chat/admin/blocked-hashes", blocked_list(a)),
+  body_limit(route_post("/api/chat/admin/blocked-hashes/delete", blocked_deleted(a)), 4096),
   route_get("/api/chat/admin/bans", bans_list(a)),
   body_limit(route_post("/api/chat/admin/bans", ban_created(a, hub)), 4096),
   body_limit(route_post("/api/chat/admin/bans/delete", bans_deleted(a)), 4096),

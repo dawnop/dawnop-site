@@ -1054,3 +1054,33 @@ def chat_cases(g, base, token):
     )
     record("chat.att.room.disable", "PUT", admin + "/rooms/1", auth, {"attachments": 0})
     record("chat.att.settings.disable", "PUT", settings, auth, saved)
+
+    # ---- the owner's attachment tools with no object store ----
+    record("chat.att.admin.list", "GET", admin + "/attachments", auth)
+    record(
+        "chat.att.admin.list.no_such_room",
+        "GET",
+        admin + "/attachments?room=nope",
+        auth,
+    )
+    record("chat.att.admin.blocked_hashes", "GET", admin + "/blocked-hashes", auth)
+    record(
+        "chat.att.admin.destroy.unconfigured",
+        "POST",
+        admin + "/attachments/destroy",
+        auth,
+        {"ids": [1]},
+    )
+    record(
+        "chat.att.admin.destroy.unconfigured_validated_first",
+        "POST",
+        admin + "/attachments/destroy",
+        auth,
+        {"ids": []},
+    )
+    record(
+        "chat.att.admin.messages_filter",
+        "GET",
+        admin + "/messages?has_attachments=1",
+        auth,
+    )

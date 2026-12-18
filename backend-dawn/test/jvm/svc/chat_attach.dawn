@@ -1,4 +1,6 @@
-use db/jdbc.{DbConn, open, with_jdbc}
+use db/jdbc.{DbConn, open, with_jdbc, db_connection}
+use db/runtime.{DbConfig, DbOps}
+use repo/repo_chat_att.{Filter}
 use db/sql.{exec, scalar_int}
 use util/crypto.{b64url_decode}
 use site_core/util/http.{HttpResp, TextBody, pending, no_answer}
@@ -302,7 +304,7 @@ test "finishing an upload publishes it: mirror row, settled ledger, state, size,
   assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 2048
 }
 
-test "an attachment is finished once, and only by the member who asked for it" {
+test "an attachment is finished once; and only by the member who asked for it" {
   let c = db()
   let _a = ask(c, 1, 100, T0)
   # somebody else's id, in the same room, is the same refusal as a finished one
@@ -622,7 +624,7 @@ test "a removed attachment is queued for deletion exactly when its evidence peri
   assert step(c, due + 1) == 0
 }
 
-test "cleanup retires unfinished slots, unsent uploads and attachments of vanished messages" {
+test "cleanup retires unfinished slots; unsent uploads and attachments of vanished messages" {
   let c = db()
   # 1: a slot whose upload never finished; 2: finished, never sent; 3: sent, then its message was trimmed away
   let _a = ask(c, 1, 100, T0)
@@ -656,7 +658,7 @@ fn sent_by(c: DbConn, member: Int, id: Int, now: Int) -> Unit !io = {
   if said(say(c, member, "m${id}", [id], now + 5)) != 201 { panic("not sent") }
 }
 
-test "deleting the objects of the queue removes the mirror row, the object, the bytes and refreshes the CDN" {
+test "deleting the objects of the queue removes the mirror row; the object; the bytes and refreshes the CDN" {
   let c = db()
   sent(c, 1, T0)
   let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 100)))
@@ -728,7 +730,7 @@ test "an object that cannot be deleted stays queued and is deleted by a later pa
   assert purge(c, seen, 612).deleted == 1
 }
 
-test "finished rows go with their message, and the byte counter is recomputed from the rows" {
+test "finished rows go with their message; and the byte counter is recomputed from the rows" {
   let c = db()
   sent(c, 1, T0)
   sent_by(c, 2, 2, T0 + 100)
@@ -745,4 +747,263 @@ test "finished rows go with their message, and the byte counter is recomputed fr
   let _x = must(with_jdbc(c, () => exec("update chat_budgets set bytes=99999 where source='att-stored'", [])))
   assert must(with_jdbc(c, () => repo_chat_att.recount_stored())) == 102
   assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 102
+  # a row waiting in the delete queue still holds its object, so it still counts
+  let _q = must(with_jdbc(c, () => exec("update chat_attachments set state='purging' where id=2", [])))
+  assert must(with_jdbc(c, () => repo_chat_att.recount_stored())) == 102
+}
+
+# ---- the owner's tools: destroy now, ban the bytes, list, filter ----
+
+fn unconfigured() -> Qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "", fusion_host = "" }
+
+fn destroyed(r: Result[Result[Destroyed, Refusal], String]) -> Destroyed = match r { Ok(Ok(d)) -> d
+  Ok(Err(e)) -> panic("refused ${e.status}")
+  Err(m) -> panic(m) }
+
+fn destroy_in(c: DbConn, seen: String, status: Int, ids: List[Int], block: Bool, now: Int) -> Result[Result[Destroyed, Refusal], String] !io =
+  with_store(seen, status, () => with_jdbc(c, () => destroy(qstore(), ids, block, "why", now)))
+
+test "destroying an attachment now deletes the mirror row and the object at once and tells live readers" {
+  let c = db()
+  sent(c, 1, T0)
+  let before = n(c, "select seq from chat_messages where id=1")
+  let seen = test_support.log_new()
+  let d = destroyed(destroy_in(c, seen, 200, [1], false, T0 + 50))
+  assert d.destroyed == 1
+  assert d.failed == 0
+  assert d.blocked == 0
+  assert d.rooms == [1]
+  let a = att(c, 1)
+  assert a.state == "gone"
+  assert a.removed_by == Some("purge")
+  assert a.purge_after == Some(T0 + 50)
+  assert n(c, "select count(*) from files") == 0
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+  # no evidence period: the message itself is untouched, but readers get it again with the marker
+  assert n(c, "select seq from chat_messages where id=1") > before
+  assert n(c, "select seq from chat_messages where id=1") == n(c, "select seq from chat_rooms where id=1")
+  assert n(c, "select count(*) from chat_messages where deleted_at is null") == 1
+  let log = test_support.log_read(seen)
+  assert str.starts_with(log, "del:${a.key};refresh:")
+  assert n(c, "select count(*) from chat_blocked_hashes") == 0
+  # a second destroy, and one of a slot that never finished, change nothing
+  let _p = ask(c, 2, 200, T0 + 100)
+  let again = test_support.log_new()
+  let d2 = destroyed(destroy_in(c, again, 200, [1, 2, 77], false, T0 + 200))
+  assert d2.destroyed == 0
+  assert d2.rooms == []
+  assert state(c, 2) == "pending"
+  assert test_support.log_read(again) == ""
+}
+
+test "destroying a recalled attachment skips the evidence period; and an unsent twin of banned bytes goes with it" {
+  let c = db()
+  sent(c, 1, T0)
+  ready(c, 2, 2, "image", T0 + 100)
+  ready(c, 3, 3, "image", T0 + 200)
+  let _h = must(with_jdbc(c, () => exec("update chat_attachments set hash='same' where id in (1,2)", [])))
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 300)))
+  let seen = test_support.log_new()
+  let d = destroyed(destroy_in(c, seen, 200, [1], true, T0 + 400))
+  assert d.destroyed == 2
+  assert d.blocked == 1
+  assert att(c, 1).removed_by == Some("blocked")
+  assert att(c, 2).removed_by == Some("blocked")
+  assert state(c, 1) == "gone"
+  assert state(c, 2) == "gone"
+  # the unrelated picture waiting in someone's composer is not touched
+  assert state(c, 3) == "ready"
+  assert n(c, "select count(*) from files") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.blocked("same")))
+  assert not must(with_jdbc(c, () => repo_chat_att.blocked("h3")))
+  assert n(c, "select count(*) from chat_blocked_hashes where hash='same' and reason='why'") == 1
+  let rows = must(with_jdbc(c, () => repo_chat_att.blocked_list()))
+  assert map(rows, b => b.hash) == ["same"]
+  assert must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.unblock_hashes(["same", "other"])))) == 1
+  assert not must(with_jdbc(c, () => repo_chat_att.blocked("same")))
+}
+
+test "destroy refuses before changing anything when there is no object store to delete from" {
+  let c = db()
+  sent(c, 1, T0)
+  let seen = test_support.log_new()
+  let r = with_store(seen, 200, () => with_jdbc(c, () => destroy(unconfigured(), [1], true, "", T0 + 50)))
+  match r { Ok(Err(e)) -> { assert e.status == 503 }
+    _ -> { assert false } }
+  assert state(c, 1) == "linked"
+  assert n(c, "select count(*) from files") == 1
+  assert n(c, "select count(*) from chat_blocked_hashes") == 0
+  assert test_support.log_read(seen) == ""
+}
+
+test "a destroy whose object delete fails keeps the ban and leaves the row queued for cleanup" {
+  let c = db()
+  sent(c, 1, T0)
+  let seen = test_support.log_new()
+  let d = destroyed(destroy_in(c, seen, 500, [1], true, T0 + 50))
+  assert d.destroyed == 0
+  assert d.failed == 1
+  assert d.blocked == 1
+  assert state(c, 1) == "purging"
+  assert n(c, "select count(*) from files") == 0
+  # never signed again while it waits
+  assert not str.contains("${attachment_json(qstore(), att(c, 1), false, true, T0 + 60, 2)}", "thumb_url")
+  assert not str.contains("${attachment_json(qstore(), att(c, 1), true, true, T0 + 60, 2)}", "thumb_url")
+  let done = purge(c, seen, 200)
+  assert done.deleted == 1
+  assert state(c, 1) == "gone"
+}
+
+# The stat the bucket would answer for an upload of `size` bytes with this content hash.
+fn with_arrival[T](seen: String, size: Int, hash: String, body: fn() -> T !Upstream !io) -> T !io = {
+  with handle Upstream {
+    exchange_head(req) => Err(no_answer("exchange_head"))
+    exchange(req) => {
+      if str.contains(req.url, "/stat/") { Ok(HttpResp { status = 200, body = "{\"fsize\":${size},\"hash\":\"${hash}\",\"mimeType\":\"image/png\"}" }) }
+      else if str.contains(req.url, "/delete/") {
+        test_support.log_add(seen, "del:${key_of(req.url)}")
+        Ok(HttpResp { status = 200, body = "{}" })
+      } else { Err(no_answer("exchange ${req.url}")) }
+    }
+    exchange_bytes(req) => Err(no_answer("exchange_bytes"))
+    exchange_stream(req) => Err(no_answer("exchange_stream"))
+    exchange_start(req) => Err(no_answer("exchange_start"))
+  }
+  body()
+}
+
+fn auth_of(c: DbConn) -> Auth = Auth {
+  db = DbConfig { path = "", ext = "", connect = (_p, _e) => DbOps { ..db_connection(c), close = () => () } },
+  secret = SECRET,
+  expire_min = 1,
+  storage_quota = 1,
+  qiniu = qstore(),
+}
+
+test "bytes whose content hash is banned are refused when the upload is finished; and the object is removed" {
+  let c = db()
+  let _a = ask(c, 1, 150, T0)
+  let key = att(c, 1).key
+  let _b = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.block_hash("banned-hash", "r", T0))))
+  let seen = test_support.log_new()
+  let r = with_arrival(seen, 150, "banned-hash", () => complete(auth_of(c), "board", mkey(1), "", 1, T0 + 5))
+  match r { Ok(Err(e)) -> {
+      assert e.status == 422
+      assert e.message == "该文件不允许发送"
+    }
+    _ -> { assert false } }
+  assert n(c, "select count(*) from chat_attachments") == 0
+  assert n(c, "select count(*) from files") == 0
+  assert test_support.log_read(seen) == "del:${key};"
+}
+
+fn any_filter() -> Filter = Filter { room_id = 0, state = "", kind = "", member = "", source = "", hash = "" }
+
+fn found(c: DbConn, f: Filter, page: Int, size: Int) -> (Int, List[Int]) !io = {
+  let (total, rows) = must(with_jdbc(c, () => repo_chat_att.admin_page(f, page, size)))
+  (total, map(rows, a => a.id))
+}
+
+fn ids_in(c: DbConn, f: Filter) -> List[Int] !io = {
+  let (_total, ids) = found(c, f, 1, 50)
+  ids
+}
+
+test "the attachment list filters by room, state, kind, owner, source and hash, newest first, in pages" {
+  let c = db()
+  sent(c, 1, T0)
+  ready(c, 2, 2, "file", T0 + 100)
+  let _m = must(with_jdbc(c, () => exec("update chat_attachments set hash='aa' where id=1", [])))
+  assert found(c, any_filter(), 1, 50) == (2, [2, 1])
+  assert ids_in(c, Filter { ..any_filter(), state = "linked" }) == [1]
+  assert ids_in(c, Filter { ..any_filter(), kind = "file" }) == [2]
+  assert ids_in(c, Filter { ..any_filter(), hash = "aa" }) == [1]
+  assert found(c, Filter { ..any_filter(), room_id = 99 }, 1, 50) == (0, [])
+  assert found(c, Filter { ..any_filter(), room_id = 1 }, 1, 50) == (2, [2, 1])
+  assert ids_in(c, Filter { ..any_filter(), member = str.slice(att(c, 2).member_digest, 0, 6) }) == [2]
+  assert ids_in(c, Filter { ..any_filter(), source = str.slice(att(c, 1).source_digest, 0, 6) }) == [2, 1]
+  assert found(c, any_filter(), 2, 1) == (2, [1])
+}
+
+fn field(j: Json, k: String) -> Option[Json] = match j { JObj(m) -> map.get(m, k)
+  _ -> None }
+
+test "an owner's row always says what it is and signs only what is still meant to be looked at" {
+  let c = db()
+  sent(c, 1, T0)
+  let a = att(c, 1)
+  let live = admin_row(qstore(), a, Some(a.mirror_path), T0 + 10, 2)
+  assert field(live, "thumb_url") != None
+  assert field(live, "fm_path") == Some(jstr(a.mirror_path))
+  assert field(live, "state") == Some(jstr("linked"))
+  # the file manager lost it: still listed, nothing to sign
+  let lost = admin_row(qstore(), a, None, T0 + 10, 2)
+  assert field(lost, "thumb_url") == None
+  assert field(lost, "fm_path") == Some(json_null())
+  # recalled: still signed for the owner; being deleted or destroyed: never
+  let removed = Att { ..a, state = "removed", removed_by = Some("admin") }
+  assert field(admin_row(qstore(), removed, Some(a.mirror_path), T0 + 10, 2), "thumb_url") != None
+  for s in ["purging", "gone", "pending"] {
+    let dead = admin_row(qstore(), Att { ..a, state = s }, Some(a.mirror_path), T0 + 10, 2)
+    assert field(dead, "thumb_url") == None
+    assert field(dead, "download_url") == None
+    assert field(dead, "state") == Some(jstr(s))
+  }
+}
+
+fn message_ids(c: DbConn, attached: Int) -> List[Int] !io = {
+  let (_total, rows) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", -1, -1, attached, 1, 20)))
+  map(rows, p => { let (m, _s) = p
+    m.id })
+}
+
+test "the owner can ask for messages that carry attachments, or those that do not" {
+  let c = db()
+  sent(c, 1, T0)
+  assert said(say(c, 2, "plain words", [], T0 + 50)) == 201
+  assert message_ids(c, 1) == [1]
+  assert message_ids(c, 0) == [2]
+  assert message_ids(c, -1) == [2, 1]
+}
+
+test "an attachment finished in one room cannot be sent in another" {
+  let c = db()
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at,attachments) values('side','side','','public',1,'open',0,0,1,1,2)", [])))
+  ready(c, 1, 1, "image", T0)
+  let elsewhere = with_jdbc(c, () => chat.post_with(SECRET, SRC, "side", mkey(1), "nick", "x", "", "", [1], T0 + 10, () => Ok(())))
+  assert said(elsewhere) == 422
+  assert bound_to(c, 1) == 0
+  assert n(c, "select count(*) from chat_messages") == 0
+  # in the room it was finished in, the same attachment goes
+  assert said(say(c, 1, "x", [1], T0 + 20)) == 201
+}
+
+test "only the member who asked can finish an upload; and a size other than the declared one is refused" {
+  let c = db()
+  let _a = ask(c, 1, 150, T0)
+  let key = att(c, 1).key
+  let seen = test_support.log_new()
+  let other = with_arrival(seen, 150, "x", () => complete(auth_of(c), "board", mkey(2), "", 1, T0 + 5))
+  match other { Ok(Err(e)) -> { assert e.status == 404 }
+    _ -> { assert false } }
+  # refused before the bucket was asked anything, and the owner's slot is untouched
+  assert test_support.log_read(seen) == ""
+  assert state(c, 1) == "pending"
+  let short = with_arrival(seen, 149, "x", () => complete(auth_of(c), "board", mkey(1), "", 1, T0 + 6))
+  match short { Ok(Err(e)) -> { assert e.status == 422 }
+    _ -> { assert false } }
+  assert n(c, "select count(*) from chat_attachments") == 0
+  assert n(c, "select count(*) from pending_uploads") == 0
+  assert test_support.log_read(seen) == "del:${key};"
+}
+
+test "destroy removes the mirror row even where the owner moved it; because the owner asked for the bytes gone" {
+  let c = db()
+  sent(c, 1, T0)
+  let _m = must(with_jdbc(c, () => exec("update files set path='keep/portrait.png'", [])))
+  let seen = test_support.log_new()
+  let d = destroyed(destroy_in(c, seen, 200, [1], false, T0 + 50))
+  assert d.destroyed == 1
+  assert n(c, "select count(*) from files") == 0
+  assert str.starts_with(test_support.log_read(seen), "del:")
 }

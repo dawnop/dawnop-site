@@ -5247,7 +5247,10 @@
     "bytes": 0,
     "today_messages": 3,
     "waiters": "<arm>",
-    "bans_active": 1
+    "bans_active": 1,
+    "attachments": 0,
+    "attachment_bytes": 0,
+    "attachments_today": 0
    }
   },
   "chat.admin.noauth.password": {
@@ -6860,6 +6863,79 @@
    },
    "body": {
     "ok": true
+   }
+  },
+  "chat.att.admin.list": {
+   "method": "GET",
+   "path": "/api/chat/admin/attachments",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 0,
+    "page": 1,
+    "size": 20,
+    "items": []
+   }
+  },
+  "chat.att.admin.list.no_such_room": {
+   "method": "GET",
+   "path": "/api/chat/admin/attachments?room=nope",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "房间不存在"
+   }
+  },
+  "chat.att.admin.blocked_hashes": {
+   "method": "GET",
+   "path": "/api/chat/admin/blocked-hashes",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "items": []
+   }
+  },
+  "chat.att.admin.destroy.unconfigured": {
+   "method": "POST",
+   "path": "/api/chat/admin/attachments/destroy",
+   "status": 503,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "七牛未配置，无法销毁附件"
+   }
+  },
+  "chat.att.admin.destroy.unconfigured_validated_first": {
+   "method": "POST",
+   "path": "/api/chat/admin/attachments/destroy",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "每次销毁 1 至 100 个"
+   }
+  },
+  "chat.att.admin.messages_filter": {
+   "method": "GET",
+   "path": "/api/chat/admin/messages?has_attachments=1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "total": 0,
+    "page": 1,
+    "size": 20,
+    "items": []
    }
   }
  }
