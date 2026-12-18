@@ -7,6 +7,29 @@ export function isImageFile(file) {
   return (file.type || '').startsWith('image/') || IMG_EXT.test(file.name || '')
 }
 
+const IMG_MIME = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+}
+
+// 直传时声明给七牛的类型。七牛的 mimeLimit 按它判断，而部分浏览器给 HEIC 等的 file.type 是空串
+// （表单里会变成 application/octet-stream），故图片在类型缺失时按扩展名补上。
+export function uploadMime(file, blob = file) {
+  const t = blob.type || file.type || ''
+  if (t.startsWith('image/')) return t
+  const m = /\.([A-Za-z0-9]+)$/.exec(file.name || '')
+  return (m && IMG_MIME[m[1].toLowerCase()]) || t || undefined
+}
+
 // 粘贴事件里的文件。截图常以 items 形式给出而 files 为空，两处都看，按引用去重。
 export function filesFromClipboard(data) {
   const out = []

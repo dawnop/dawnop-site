@@ -3,7 +3,13 @@ import { requestAttachment, completeAttachment, errorText, errorStatus } from '.
 import { directUpload } from '../api/qiniuUpload'
 import { identity } from './useChatIdentity'
 import { fmtBytes } from '../utils/format'
-import { isImageFile, displayName, stripJpegExif, shrinkImage } from '../utils/chatAttach'
+import {
+  isImageFile,
+  displayName,
+  stripJpegExif,
+  shrinkImage,
+  uploadMime,
+} from '../utils/chatAttach'
 
 // 输入框的附件托盘（设计稿 4）：选中即上传，流程 申请 -> 七牛直传 -> 完成，发送时只带 id。
 // opts.slug；opts.room()：当前房间 JSON（读 attachments 模式与上限）；opts.token()：房间令牌；
@@ -152,6 +158,7 @@ export function useChatAttachments(opts) {
         (p) => (it.progress = Math.min(0.99, p)),
         ctl.signal,
         g.up_host,
+        it.kind === 'image' ? uploadMime(it.file, blob) : undefined,
       )
       it.stage = '确认中'
       it.progress = 1

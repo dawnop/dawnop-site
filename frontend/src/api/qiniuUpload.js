@@ -25,7 +25,7 @@ function upConfig(upHost) {
     return {}
   }
 }
-export async function directUpload(file, key, token, fname, onProgress, signal, upHost) {
+export async function directUpload(file, key, token, fname, onProgress, signal, upHost, mimeType) {
   const qiniuJs = await import('qiniu-js')
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
@@ -33,7 +33,7 @@ export async function directUpload(file, key, token, fname, onProgress, signal, 
       file,
       key,
       token,
-      { fname },
+      { fname, ...(mimeType ? { mimeType } : {}) },
       { useCdnDomain: true, ...upConfig(upHost) },
     )
     const sub = observable.subscribe({

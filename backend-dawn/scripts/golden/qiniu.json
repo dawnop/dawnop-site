@@ -3906,11 +3906,18 @@
   "chat.att.read.edited_fop_is_refused": {
    "status": 401
   },
+  "chat.att.complete.heic_picture_room": {
+   "policy_detects_mime": null,
+   "upload_status": 200,
+   "complete_status": 200,
+   "kind": "image",
+   "width": 40
+  },
   "chat.att.html_as_jpg.picture_room": {
-   "upload_status": 403,
-   "complete_status": 409,
+   "upload_status": 200,
+   "complete_status": 422,
    "complete_body": {
-    "detail": "文件还没有上传完成"
+    "detail": "这个房间只能发送图片"
    },
    "policy_images_only": "image/*",
    "object_in_bucket": false
@@ -3945,7 +3952,7 @@
     "cache-control": "no-store"
    },
    "body": {
-    "id": 5,
+    "id": 6,
     "kind": "file",
     "name": "讲义.pdf",
     "size": 45,
@@ -4374,12 +4381,12 @@
      "signed": true
     },
     {
-     "kind": "",
-     "name": "page.jpg",
-     "state": "pending",
+     "kind": "image",
+     "name": "IMG_0001.heic",
+     "state": "ready",
      "removed_by": null,
-     "in_file_manager": false,
-     "signed": false
+     "in_file_manager": true,
+     "signed": true
     },
     {
      "kind": "image",
@@ -4672,7 +4679,7 @@
    "attachments": [
     [
      {
-      "id": 16,
+      "id": 17,
       "removed": true
      }
     ]
@@ -4773,8 +4780,8 @@
     "today_messages",
     "waiters"
    ],
-   "attachments": 11,
-   "attachment_bytes": 658,
+   "attachments": 12,
+   "attachment_bytes": 702,
    "bytes_are_the_rows": true
   },
   "chat.att.admin.messages.has_attachments.with": {

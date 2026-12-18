@@ -542,7 +542,9 @@ class Handler(BaseHTTPRequestHandler):
         # detectMime=1; otherwise (as at the real bucket) on the form's Content-Type.
         if policy.get("mimeLimit") == "image/*":
             if policy.get("detectMime") == 1:
-                is_image = _image_info(content) is not None
+                # the real sniffer files HEIC under application/octet-stream
+                info = _image_info(content)
+                is_image = info is not None and info["format"] != "heic"
             else:
                 is_image = (mime or "").lower().startswith("image/")
         else:
@@ -876,6 +878,14 @@ def _image_info(content: bytes):
         w = int.from_bytes(content[24:27], "little") + 1
         h = int.from_bytes(content[27:30], "little") + 1
         return {"format": "webp", "width": w, "height": h, "colorModel": "nrgba"}
+    if content[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1"):
+        # HEIC keeps its size in an `ispe` box: version/flags, width, height
+        at = content.find(b"ispe")
+        if at < 0 or len(content) < at + 16:
+            return None
+        w = int.from_bytes(content[at + 8 : at + 12], "big")
+        h = int.from_bytes(content[at + 12 : at + 16], "big")
+        return {"format": "heic", "width": w, "height": h, "colorModel": "ycbcr"}
     if content[:2] == b"\xff\xd8":
         i = 2
         while i + 9 < len(content):

@@ -129,8 +129,13 @@ MUTANTS = {
     # ---- the credential's policy ----
     "policy-drops-detect-mime": (
         "src/qiniu/sign.dawn",
-        ',\\"detectMime\\":1${mime}}"',
-        '${mime}}"',
+        '{ ",\\"detectMime\\":1" }',
+        '{ "" }',
+    ),
+    "policy-images-sniff-mime": (
+        "src/qiniu/sign.dawn",
+        'if images_only { ",\\"mimeLimit\\":\\"image/*\\"" }',
+        'if images_only { ",\\"detectMime\\":1,\\"mimeLimit\\":\\"image/*\\"" }',
     ),
     "ban-skips-unsent-twins": (
         SVC,
