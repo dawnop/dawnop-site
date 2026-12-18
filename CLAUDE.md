@@ -236,7 +236,7 @@ dawnop-site/
   `agent-handoff/design-im-rooms-20261217.md`，分刀落地中）：公开端 `GET /api/chat/rooms`、`GET /api/chat/rooms/{slug}`、
   `GET /api/chat/rooms/{slug}/messages`（`limit`/`before`/`after`/`wait`；`after`+`wait` 是长轮询，JVM 最多挂 `max_wait_s` 秒，native 与名额满时立刻回 `waited:false, retry_ms`）、`POST .../messages`
   （头 `X-Chat-Key`=浏览器本地 43 字符成员密钥，服务端只存 HMAC；标记 tag 每房间不同；慢速模式、重复拦截、链接上限与
-  来源/房间/全站分层额度同一个即时事务）。全部响应 `Cache-Control: no-store`；未知房间与密码房同答 401。
+  来源/房间/全站分层额度同一个即时事务）。全部响应 `Cache-Control: no-store`；未知房间与密码房同答 401。密码房也可只凭密码进入：`POST /api/chat/join {password}` 经 `chat_rooms.pw_lookup`（HMAC(SECRET_KEY, 密码) 的唯一部分索引，由 `--migrate` 加列，旧密码房改一次密码后才有）找房，限流同 slug 入房但无「每房间失败」档，后台设同一密码回 409，密码最短 8 位；前端 `/chat` 只列公开房，顶栏「密码房」按钮开对话框。
   额度、保留期、每房条数、证据留存、令牌天数等全部是 `chat_settings` 里的可配置项（`repo_chat.LIMITS`），默认值见该文件；
   移除分两种：撤回（`/messages/recall`，公开端留“消息已撤回”占位）与删除（`/messages/delete`，列 `hidden_at`，历史页不再返回，增量读只给 `{id,seq,gone:true}` 让在线客户端摘掉）；两者都留 `removed_body` 供站长看，公开 JSON 永不带出，没有举报、过滤词与举报表。
   表由 `--migrate` 与 JVM 启动建（`board` 种子房间），`--cleanup-chat` 分批清理。长轮询的进程内唤醒 `ChatHub` 见

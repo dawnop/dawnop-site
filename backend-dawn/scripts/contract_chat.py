@@ -848,7 +848,9 @@ def chat_cases(g, base, token):
     join_pw("chat.joinpw.password_type", {"password": 5})
     join_pw("chat.joinpw.empty", {"password": ""})
     join_pw("chat.joinpw.too_long", {"password": "字" * 129})
-    join_pw("chat.joinpw.bad_source", {"password": "secret123"}, {"X-Real-IP": "not-an-ip"})
+    join_pw(
+        "chat.joinpw.bad_source", {"password": "secret123"}, {"X-Real-IP": "not-an-ip"}
+    )
     join_pw(
         "chat.joinpw.source_twice",
         {"password": "secret123"},

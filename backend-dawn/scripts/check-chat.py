@@ -502,6 +502,10 @@ class Checks:
 
     PASSWORD = "correct horse"
 
+    def pw(self, slug):
+        """A password of its own per room: two rooms may not share one."""
+        return f"{self.PASSWORD} {slug}"
+
     def fresh_join(self, **settings):
         """`fresh`, with every join tier loosened so the one under test is the only limit."""
         loose = dict(
@@ -516,7 +520,8 @@ class Checks:
         loose.update(settings)
         self.fresh(**loose)
 
-    def pw_room(self, slug, password=PASSWORD):
+    def pw_room(self, slug, password=None):
+        password = password or self.pw(slug)
         code, room, _ = self.admin(
             "POST",
             "/rooms",
@@ -536,8 +541,8 @@ class Checks:
             "POST", f"/rooms/{slug}/join", {"password": password}, source=source
         )
 
-    def token_for(self, slug, password=PASSWORD, source="192.0.2.230"):
-        code, body, _ = self.join(slug, password, source)
+    def token_for(self, slug, password=None, source="192.0.2.230"):
+        code, body, _ = self.join(slug, password or self.pw(slug), source)
         assert code == 200, (code, body)
         return body["room_token"]
 
@@ -561,6 +566,9 @@ class Checks:
         self.join_tier_five()
         self.join_refusals_look_alike()
         self.join_room_failure_tier_by_slug()
+        self.join_by_password()
+        self.join_by_password_tiers()
+        self.join_by_password_look_alike()
         for room in self.admin("GET", "/rooms")[1]["items"]:
             if room["slug"] != "board":
                 self.admin("POST", f"/rooms/{room['id']}/delete")
@@ -597,7 +605,7 @@ class Checks:
         assert acted[0] == 200, acted
         assert code == 401, (code, body)
         assert self.with_token("GET", "/rooms/change-room", token)[0] == 401
-        assert self.join("change-room", self.PASSWORD, "192.0.2.232")[0] == 403
+        assert self.join("change-room", self.pw("change-room"), "192.0.2.232")[0] == 403
         fresh = self.token_for("change-room", "second horse")
         assert self.with_token("GET", "/rooms/change-room", fresh)[0] == 200
 
@@ -609,7 +617,9 @@ class Checks:
         room_id = made[1]["id"]
         code, body, acted = self.parked_until(
             lambda: self.admin(
-                "POST", f"/rooms/{room_id}/password", {"password": self.PASSWORD}
+                "POST",
+                f"/rooms/{room_id}/password",
+                {"password": self.pw("later-locked")},
             ),
             room="later-locked",
         )
@@ -672,7 +682,7 @@ class Checks:
         # a refusal carries a Retry-After, and another source is unaffected
         code, _body, headers = self.join("tier-room", "wrong guess", "192.0.2.160")
         assert code == 429 and 1 <= int(headers["Retry-After"]) <= 60, (code, headers)
-        assert self.join("tier-room", self.PASSWORD, "192.0.2.161")[0] == 200
+        assert self.join("tier-room", self.pw("tier-room"), "192.0.2.161")[0] == 200
 
     def join_tier_five(self):
         within(60, 6)
@@ -733,6 +743,136 @@ class Checks:
         b = self.join("no-such-slug", "wrong guess", "192.0.2.220")
         assert a[0] == b[0] == 429 and a[1] == b[1], (a, b)
         assert a[2]["Retry-After"] == b[2]["Retry-After"], (a[2], b[2])
+
+    # ---- entering by password alone (POST /api/chat/join) ----
+
+    def join_pw(self, password, source):
+        return self.call("POST", "/join", {"password": password}, source=source)
+
+    def join_by_password(self):
+        """A password alone finds its room; the token it gets works like any other."""
+        self.fresh_join()
+        self.pw_room("pw-only-room")
+        code, body, headers = self.join_pw(self.pw("pw-only-room"), "192.0.2.40")
+        assert code == 200 and body["slug"] == "pw-only-room", (code, body)
+        assert headers["Cache-Control"] == "no-store", headers
+        token = body["room_token"]
+        assert self.with_token("GET", "/rooms/pw-only-room", token)[0] == 200
+        assert (
+            self.with_token(
+                "POST",
+                "/rooms/pw-only-room/messages",
+                token,
+                {"nick": "路人", "body": "hello"},
+                who=5,
+            )[0]
+            == 201
+        )
+        # evicting the room kills that token, and the password still gets a new one
+        room_id = next(
+            r["id"]
+            for r in self.admin("GET", "/rooms")[1]["items"]
+            if r["slug"] == "pw-only-room"
+        )
+        assert self.admin("POST", f"/rooms/{room_id}/evict")[0] == 200
+        assert self.with_token("GET", "/rooms/pw-only-room", token)[0] == 401
+        again = self.join_pw(self.pw("pw-only-room"), "192.0.2.41")
+        assert again[0] == 200 and again[1]["room_token"] != token, again
+        # a second room cannot take the same password; a changed one frees the old
+        dup = self.admin(
+            "POST",
+            "/rooms",
+            {
+                "slug": "pw-dup",
+                "name": "x",
+                "kind": "password",
+                "password": self.pw("pw-only-room"),
+            },
+        )
+        assert dup[0] == 409, dup
+        assert (
+            self.admin(
+                "POST", f"/rooms/{room_id}/password", {"password": "moved on away"}
+            )[0]
+            == 200
+        )
+        assert self.join_pw(self.pw("pw-only-room"), "192.0.2.42")[0] == 403
+        assert self.join_pw("moved on away", "192.0.2.43")[0] == 200
+        # taking the password away clears the lookup: the old password opens nothing
+        assert (
+            self.admin("POST", f"/rooms/{room_id}/password", {"password": None})[0]
+            == 200
+        )
+        assert self.join_pw("moved on away", "192.0.2.44")[0] == 403
+
+    def join_by_password_tiers(self):
+        """Per-source tiers and the CPU ceiling hold exactly; no per-room tier exists."""
+        self.pw_room("pw-tier-room")
+        within(60, 6)
+        self.fresh_join(join_room_source_minute=5)
+        counts, _ = self.race(
+            RACE_TRIALS, lambda i: self.join_pw("wrong guess", "192.0.2.80")
+        )
+        assert counts == {403: 5, 429: RACE_TRIALS - 5}, (
+            "password join per source",
+            counts,
+        )
+        code, _body, headers = self.join_pw("wrong guess", "192.0.2.80")
+        assert code == 429 and 1 <= int(headers["Retry-After"]) <= 60, (code, headers)
+        # no failure tier keyed by room: many sources failing never lock the right password out
+        within(60, 6)
+        self.fresh_join(join_room_fail_hour=1)
+        for i in range(6):
+            assert self.join_pw("wrong guess", f"192.0.2.{90 + i}")[0] == 403
+        assert self.join_pw(self.pw("pw-tier-room"), "192.0.2.99")[0] == 200
+        within(60, 6)
+        self.fresh_join(join_hash_global_minute=3)
+        n = 12
+
+        def guess(i):
+            return self.join_pw("wrong guess", f"192.0.2.{100 + i}")
+
+        counts, _ = self.race(n, guess)
+        assert counts == {403: 3, 503: n - 3}, ("password join hash ceiling", counts)
+
+    def join_by_password_look_alike(self):
+        """An unknown password and a slug join at nothing answer with the same bytes."""
+        self.fresh_join()
+        pw_replies, slug_replies = set(), set()
+        took = {"pw": [], "slug": []}
+        for i in range(7):
+            t0 = time.time()
+            code, body, headers = self.join_pw("wrong guess", f"192.0.2.{120 + i}")
+            took["pw"].append(time.time() - t0)
+            pw_replies.add(
+                (code, json.dumps(body, sort_keys=True), headers["Cache-Control"])
+            )
+            t0 = time.time()
+            code, body, headers = self.join(
+                "no-such-room", "wrong guess", f"192.0.2.{130 + i}"
+            )
+            took["slug"].append(time.time() - t0)
+            slug_replies.add(
+                (code, json.dumps(body, sort_keys=True), headers["Cache-Control"])
+            )
+        assert pw_replies == slug_replies and len(pw_replies) == 1, (
+            pw_replies,
+            slug_replies,
+        )
+        # a hit costs a bcrypt like a miss does; compare against the right password
+        hit = []
+        for i in range(7):
+            t0 = time.time()
+            assert self.join_pw(self.pw("pw-tier-room"), f"192.0.2.{140 + i}")[0] == 200
+            hit.append(time.time() - t0)
+
+        def median(xs):
+            return sorted(xs)[len(xs) // 2]
+
+        gap = abs(median(took["pw"]) - median(hit))
+        limit = max(0.03, 0.5 * max(median(took["pw"]), median(hit)))
+        assert gap < limit, f"unknown and right passwords differ by {gap * 1000:.0f} ms"
+        print(f"password join miss/hit timing gap: {gap * 1000:.1f} ms")
 
 
 if __name__ == "__main__":

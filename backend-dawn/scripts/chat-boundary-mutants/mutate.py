@@ -192,8 +192,8 @@ MUTANTS = {
     ),
     "clear-password-keeps-hash": (
         "src/repo/repo_chat.dawn",
-        "set kind='public',pw_hash=null,updated_at=?",
-        "set kind='public',pw_hash=pw_hash,updated_at=?",
+        "set kind='public',pw_hash=null,pw_lookup=null,updated_at=?",
+        "set kind='public',pw_hash=pw_hash,pw_lookup=null,updated_at=?",
     ),
     # ---- joining (P2): the five tiers and their refunds ----
     "join-room-minute-off-by-one": (
@@ -218,18 +218,59 @@ MUTANTS = {
     ),
     "join-skips-dummy-hash": (
         "src/svc/chat.dawn",
-        "if not adm.fused { let _burn",
-        "if not adm.fused && false { let _burn",
+        "as long as a wrong password does.\n        if not adm.fused { let _burn",
+        "as long as a wrong password does.\n        if not adm.fused && false { let _burn",
     ),
     "join-failure-tier-real-rooms-only": (
         "src/svc/chat.dawn",
-        "        charge(day, kf, 0, minute)?\n",
-        "        if room != None { charge(day, kf, 0, minute)? }\n",
+        "        if lookup == None { charge(day, kf, 0, minute)? }\n",
+        "        if lookup == None && room != None { charge(day, kf, 0, minute)? }\n",
     ),
     "join-hash-before-admission": (
         "src/svc/chat.dawn",
-        "  match join_admitted(secret, source, slug, now)? {\n",
-        "  let _early = check(password, chat_token.DUMMY_HASH)\n  match join_admitted(secret, source, slug, now)? {\n",
+        "  match join_admitted(secret, source, slug, None, now)? {\n",
+        "  let _early = check(password, chat_token.DUMMY_HASH)\n  match join_admitted(secret, source, slug, None, now)? {\n",
+    ),
+    # ---- entering by password alone: the lookup, its uniqueness and the join that uses it ----
+    "clear-password-keeps-lookup": (
+        "src/repo/repo_chat.dawn",
+        "set kind='public',pw_hash=null,pw_lookup=null,updated_at=?",
+        "set kind='public',pw_hash=null,pw_lookup=pw_lookup,updated_at=?",
+    ),
+    "change-password-keeps-old-lookup": (
+        "src/repo/repo_chat.dawn",
+        "set kind='password',pw_hash=?,pw_lookup=?,pw_changed_at=?",
+        "set kind='password',pw_hash=?,pw_lookup=coalesce(pw_lookup,?),pw_changed_at=?",
+    ),
+    "duplicate-password-allowed": (
+        "src/svc/chat_admin.dawn",
+        "Some(owner) -> Ok(owner.id != id)",
+        "Some(owner) -> Ok(false)",
+    ),
+    "join-by-password-skips-dummy-hash": (
+        "src/svc/chat.dawn",
+        "      None -> {\n        if not adm.fused { let _burn",
+        "      None -> {\n        if not adm.fused && false { let _burn",
+    ),
+    "join-by-password-trusts-lookup": (
+        "src/svc/chat.dawn",
+        "        # The lookup matched, so this is the password; bcrypt confirms it against the stored hash.\n        if not check(password, unwrap_or(r.pw_hash, \"\")) {",
+        "        # The lookup matched, so this is the password; bcrypt confirms it against the stored hash.\n        if false {",
+    ),
+    "join-by-password-charges-room-tier": (
+        "src/svc/chat.dawn",
+        "        if lookup == None { charge(day, kf, 0, minute)? }\n",
+        "        charge(day, kf, 0, minute)?\n",
+    ),
+    "join-by-password-keeps-fuse-charge": (
+        "src/svc/chat.dawn",
+        "          join_refunded_fuse(now)?\n",
+        "",
+    ),
+    "join-by-password-hash-before-admission": (
+        "src/svc/chat.dawn",
+        "  match join_admitted(secret, source, ANY_ROOM, Some(chat_token.pw_lookup(secret, password)), now)? {\n",
+        "  let _early = check(password, chat_token.DUMMY_HASH)\n  match join_admitted(secret, source, ANY_ROOM, Some(chat_token.pw_lookup(secret, password)), now)? {\n",
     ),
 }
 
