@@ -37,6 +37,9 @@ export const postMessage = async (slug, body, { key, token } = {}) =>
 export const joinRoom = async (slug, password) =>
   (await pub.post(`/rooms/${enc(slug)}/join`, { password })).data
 
+// 只凭密码入房：成功回 {slug, name, room_token, expires_at}；错误与 joinRoom 完全一致。
+export const joinByPassword = async (password) => (await pub.post('/join', { password })).data
+
 export function errorText(error) {
   const detail = error?.response?.data?.detail
   if (typeof detail === 'string') return detail
