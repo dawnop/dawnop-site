@@ -151,6 +151,7 @@ export function useChatAttachments(opts) {
         it.name,
         (p) => (it.progress = Math.min(0.99, p)),
         ctl.signal,
+        g.up_host,
       )
       it.stage = '确认中'
       it.progress = 1

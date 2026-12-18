@@ -12,11 +12,30 @@
 // file: File/Blob；key、token：后端 /upload-token 回的对象 key 与上传凭证；
 // fname：七牛侧记录的原始文件名；onProgress(0..1) 可选；signal（AbortSignal）可选，中止时
 // 退订上传并 reject 名为 AbortError 的 Error。成功 resolve，失败 reject Error。
-export async function directUpload(file, key, token, fname, onProgress, signal) {
+//
+// upHost（可选）：后端回的 up_host。只有它不是七牛默认上传域时才采用（本地假七牛、私有部署），
+// 默认域保持 qiniu-js 按空间区域自动查询，不因后端默认值而改变既有行为。
+const DEFAULT_UP = /^https:\/\/upload\.qiniup\.com\/?$/i
+function upConfig(upHost) {
+  if (!upHost || DEFAULT_UP.test(upHost)) return {}
+  try {
+    const u = new URL(upHost)
+    return { uphost: u.host, upprotocol: u.protocol.replace(':', '') }
+  } catch {
+    return {}
+  }
+}
+export async function directUpload(file, key, token, fname, onProgress, signal, upHost) {
   const qiniuJs = await import('qiniu-js')
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
-    const observable = qiniuJs.upload(file, key, token, { fname }, { useCdnDomain: true })
+    const observable = qiniuJs.upload(
+      file,
+      key,
+      token,
+      { fname },
+      { useCdnDomain: true, ...upConfig(upHost) },
+    )
     const sub = observable.subscribe({
       next: (res) => {
         if (onProgress && res?.total) onProgress(res.total.percent / 100)
