@@ -2,5 +2,21 @@
 # checked by `mutant_anchors.py --check`; regenerate with `--write`.
 shards=2
 backend-dawn/core/src/api/webdav.dawn
+backend-dawn/scripts/contract_chat.py
+backend-dawn/scripts/contract_download.py
+backend-dawn/scripts/contract_edge.py
+backend-dawn/scripts/contract_fixture.py
+backend-dawn/scripts/contract_golden.py
+backend-dawn/scripts/contract_native.py
+backend-dawn/scripts/contract_net.py
+backend-dawn/scripts/contract_qiniu.py
+backend-dawn/scripts/contract_qiniu_fake.py
+backend-dawn/scripts/contract_read.py
+backend-dawn/scripts/contract_representation.py
 backend-dawn/scripts/contract_run.py
+backend-dawn/scripts/contract_webdav.py
+backend-dawn/scripts/golden/edge.json
+backend-dawn/scripts/golden/qiniu.json
+backend-dawn/scripts/golden/read.json
+backend-dawn/scripts/golden/webdav.json
 backend-dawn/test/jvm/api/webdav.dawn

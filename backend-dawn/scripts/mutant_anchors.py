@@ -60,8 +60,10 @@ GLOBAL = (
 # The helpers a run.sh may call without owning them.
 SHARED_SCRIPTS = {Path(p).name for p in GLOBAL}
 
+CONTRACT_RUN = f"{SCRIPTS}/contract_run.py"
 USE = re.compile(r"^\s*use\s+([A-Za-z0-9_/]+)", re.M)
 TITLE = re.compile(r'^\s*test\s+"((?:[^"\\]|\\.)*)"', re.M)
+PY_IMPORT = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 SRC_LITERAL = re.compile(r'"(src/[A-Za-z0-9_/]+\.dawn)"')
 
 
@@ -85,6 +87,41 @@ def resolve_src(literal, root=ROOT):
     return hit
 
 
+def py_closure(seeds, root=ROOT):
+    """Python files reachable from `seeds` through imports of sibling modules.
+
+    A sibling is a module found next to the importing file or in
+    backend-dawn/scripts. When contract_run.py is reached, the whole contract
+    suite is too: it launches the contract_*.py scripts by name and compares
+    against golden/*.json, neither of which is an import.
+    """
+    seen, todo = set(), list(seeds)
+    while todo:
+        f = todo.pop()
+        if f in seen or not (root / f).is_file():
+            continue
+        seen.add(f)
+        text = (root / f).read_text()
+        for mod in PY_IMPORT.findall(text):
+            for base in (str(Path(f).parent), SCRIPTS):
+                cand = f"{base}/{mod}.py"
+                if (root / cand).is_file():
+                    todo.append(cand)
+                    break
+        if f == CONTRACT_RUN:
+            todo += [
+                p.relative_to(root).as_posix()
+                for p in (root / SCRIPTS).glob("contract_*.py")
+            ]
+    out = {f for f in seen if Path(f).name not in SHARED_SCRIPTS}
+    if CONTRACT_RUN in seen:
+        out |= {
+            p.relative_to(root).as_posix()
+            for p in (root / SCRIPTS / "golden").glob("*.json")
+        }
+    return out
+
+
 def derive(h, root=ROOT):
     d = root / SCRIPTS / h
     found = {
@@ -101,6 +138,10 @@ def derive(h, root=ROOT):
         if (root / p).is_file() and Path(p).name not in SHARED_SCRIPTS:
             if not p.startswith(f"{SCRIPTS}/{h}/"):
                 found.add(p)
+    own = f"{SCRIPTS}/{h}/"
+    seeds = {f for f in found if f.endswith(".py")}
+    seeds |= {p.relative_to(root).as_posix() for p in (root / SCRIPTS / h).glob("*.py")}
+    found |= {f for f in py_closure(seeds, root) if not f.startswith(own)}
     return sorted(found)
 
 
@@ -204,6 +245,7 @@ def self_test():
         shutil.copytree(ROOT / BACKEND / "core/src", t / BACKEND / "core/src")
         shutil.copytree(ROOT / BACKEND / "app/jvm/src", t / BACKEND / "app/jvm/src")
         shutil.copytree(ROOT / BACKEND / "test", t / BACKEND / "test")
+        shutil.copytree(ROOT / SCRIPTS / "golden", t / SCRIPTS / "golden")
         for p in (ROOT / SCRIPTS).glob("*.*"):
             shutil.copy(p, t / SCRIPTS / p.name)
         if check(t):
@@ -221,6 +263,13 @@ def self_test():
         mutate.write_text(mutate.read_text() + '\n_X = "src/svc/paste.dawn"\n')
         if not check(t):
             raise SystemExit("control: a new mutated file went unnoticed")
+    for changed in (
+        f"{SCRIPTS}/contract_qiniu_fake.py",
+        f"{SCRIPTS}/golden/qiniu.json",
+    ):
+        got = select([changed])
+        if not {"fm-ancestor-contract", "webdav-destination-mutants"} <= got:
+            raise SystemExit(f"{changed} must select both contract harnesses: {got}")
     print(
         f"ok: anchors match mutate.py/matrix.txt/run.sh for {len(names)} harnesses; "
         "3 controls red"
