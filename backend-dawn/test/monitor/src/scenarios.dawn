@@ -99,7 +99,7 @@ pub fn scenario(name: String, base: String) -> Json !UpstreamBatch !io =
   })
 
 fn config() -> MonitorConfig = MonitorConfig {
-  qiniu = Qiniu { ak = "test-ak", sk = "test-sk", bucket = "test-bucket", domain = "", expires = 3600, rs_host = "", up_host = "" },
+  qiniu = Qiniu { ak = "test-ak", sk = "test-sk", bucket = "test-bucket", domain = "", expires = 3600, rs_host = "", up_host = "", fusion_host = "" },
   tencent_id = "id", tencent_key = "key", region = "region", instance = "instance",
   vault_alive = "http://invalid.example/alive", vault_public = "public",
 }

@@ -1,7 +1,24 @@
 use std/io
 use db/db.{config}
 use db/runtime.{with_db}
-use db/sql.{exec, scalar_int}
+use db/sql.{exec, scalar_int, with_immediate_tx}
+use site_core/util/http.{HttpResp, no_answer, pending}
+use test_support
+use std/str
+
+# No object store is reachable: whatever calls it fails the test by answering with an error.
+fn with_none[T](body: fn() -> T !Upstream !io) -> T !io = {
+  with handle Upstream {
+    exchange_head(req) => Err(no_answer("exchange_head"))
+    exchange(req) => Err(no_answer("exchange"))
+    exchange_bytes(req) => Err(no_answer("exchange_bytes"))
+    exchange_stream(req) => Err(no_answer("exchange_stream"))
+    exchange_start(req) => Err(no_answer("exchange_start"))
+  }
+  body()
+}
+
+fn creds() -> Qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "", fusion_host = "" }
 
 fn temp_db() -> DbConfig !io = {
   let path = match io.with_fs_real(() => io.temp_file("", "chat-maint-")) { Ok(p) -> p
@@ -17,11 +34,11 @@ test "cleanup_chat works through a backlog bigger than one batch and reports the
   assert made == Ok(())
   let seeded = with_db(without_extension(db), () => exec("with recursive n(i) as (select 1 union all select i+1 from n where i<1200) insert into chat_messages(room_id,seq,kind,nick,tag,body,member_digest,source_digest,created_at) select 1,i,'msg','n','t','xy','m','s',100 from n", []))
   assert seeded == Ok(1200)
-  assert cleanup_chat(db) == Ok(1200)
+  assert with_none(() => cleanup_chat(db, creds())) == Ok(1200)
   let left = with_db(without_extension(db), () => scalar_int("select count(*) from chat_messages", []))
   assert left == Ok(0)
   # nothing left to do the second time, and the stored counter is back to zero
-  assert cleanup_chat(db) == Ok(0)
+  assert with_none(() => cleanup_chat(db, creds())) == Ok(0)
   let bytes = with_db(without_extension(db), () => scalar_int("select bytes from chat_budgets where day=0 and source='stored'", []))
   assert bytes == Ok(0)
 }
@@ -30,7 +47,87 @@ test "cleanup_chat on an untouched board removes nothing and keeps the room" {
   let db = temp_db()
   let made = with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema))
   assert made == Ok(())
-  assert cleanup_chat(db) == Ok(0)
+  assert with_none(() => cleanup_chat(db, creds())) == Ok(0)
   let rooms = with_db(without_extension(db), () => scalar_int("select count(*) from chat_rooms", []))
   assert rooms == Ok(1)
+}
+
+# A bucket that logs every delete and every CDN refresh it is asked for.
+fn with_store[T](seen: String, body: fn() -> T !Upstream !io) -> T !io = {
+  with handle Upstream {
+    exchange_head(req) => Err(no_answer("exchange_head"))
+    exchange(req) => {
+      if str.contains(req.url, "/delete/") {
+        test_support.log_add(seen, "del")
+        Ok(HttpResp { status = 200, body = "{}" })
+      } else { Err(no_answer("exchange")) }
+    }
+    exchange_bytes(req) => Err(no_answer("exchange_bytes"))
+    exchange_stream(req) => Err(no_answer("exchange_stream"))
+    exchange_start(req) => {
+      test_support.log_add(seen, "refresh")
+      Ok(pending(req.budget_s, () => Ok(HttpResp { status = 200, body = "{}" })))
+    }
+  }
+  body()
+}
+
+fn store_creds() -> Qiniu = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "http://rs.test", up_host = "", fusion_host = "fusion.test" }
+
+fn sql(db: DbConfig, text: String) -> Unit !io =
+  match with_db(without_extension(db), () => exec(text, [])) {
+    Ok(_) -> ()
+    Err(m) -> panic(m)
+  }
+
+fn count(db: DbConfig, text: String) -> Int !io =
+  match with_db(without_extension(db), () => scalar_int(text, [])) {
+    Ok(k) -> k
+    Err(m) -> panic(m)
+  }
+
+# A chat database with the file manager's tables and two removed attachments whose evidence period is
+# over: one mirrored where the chat put it, one whose owner moved it elsewhere.
+fn with_expired() -> DbConfig !io = {
+  let db = temp_db()
+  sql(db, "create table files (id integer primary key, path text not null unique, is_dir integer not null, key text, content_type text not null, size integer not null, created_at text not null, updated_at text not null)")
+  sql(db, "create table pending_uploads (key text primary key, path text not null, created_at text not null)")
+  match with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema)) { Ok(_) -> ()
+    Err(m) -> panic(m) }
+  for (id, path) in [(1, "chat/board/2020-01/1-a.png"), (2, "keep/b.png")] {
+    sql(db, "insert into chat_attachments(id,room_id,member_digest,source_digest,key,mirror_path,name,kind,declared_size,size,mime,hash,state,created_at,removed_at,removed_by,purge_after) values(${id},1,'m','s','chat/k${id}','chat/board/2020-01/${id}-a.png','a.png','image',10,10,'image/png','h${id}','removed',1,1,'admin',2)")
+    sql(db, "insert into files(path,is_dir,key,content_type,size,created_at,updated_at) values('${path}',0,'chat/k${id}','image/png',10,'x','x')")
+  }
+  sql(db, "insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,20,0,0)")
+  db
+}
+
+test "cleanup_chat deletes the objects of expired attachments, keeps an adopted file and drops finished rows" {
+  let db = with_expired()
+  let seen = test_support.log_new()
+  let done = with_store(seen, () => cleanup_chat(db, store_creds()))
+  assert done == Ok(6)
+  # one object deleted and refreshed; the adopted one is left alone
+  assert test_support.log_read(seen) == "del;refresh;"
+  assert count(db, "select count(*) from chat_attachments") == 0
+  assert count(db, "select count(*) from files where path='chat/board/2020-01/1-a.png'") == 0
+  assert count(db, "select count(*) from files where path='keep/b.png'") == 1
+  assert count(db, "select bytes from chat_budgets where day=0 and source='att-stored'") == 0
+  # nothing left: a second run touches nothing and asks the store for nothing
+  let again = test_support.log_new()
+  assert with_store(again, () => cleanup_chat(db, store_creds())) == Ok(0)
+  assert test_support.log_read(again) == ""
+}
+
+test "cleanup_chat without qiniu credentials still retires attachments and leaves the queue for a run that has them" {
+  let db = with_expired()
+  assert with_none(() => cleanup_chat(db, creds())) == Ok(2)
+  assert count(db, "select count(*) from chat_attachments where state='purging'") == 2
+  assert count(db, "select count(*) from files") == 2
+  # the first run with credentials finishes the job
+  let seen = test_support.log_new()
+  let done = with_store(seen, () => cleanup_chat(db, store_creds()))
+  assert done == Ok(4)
+  assert count(db, "select count(*) from chat_attachments") == 0
+  assert test_support.log_read(seen) == "del;refresh;"
 }

@@ -227,7 +227,7 @@ fn test_auth_with(ak: String) -> Auth =
       domain = "",
       expires = 3600,
       rs_host = "",
-      up_host = "",
+      up_host = "", fusion_host = "",
     },
   }
 

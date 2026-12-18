@@ -5,6 +5,7 @@ use std/map
 use std/list
 use std/str
 use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map, bool_int}
+use repo/repo_chat_att
 use json/value.{Json, JArr}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
 
@@ -235,6 +236,19 @@ pub fn insert_message(room_id: Int, kind: String, nick: String, tag: String, bod
   Ok(Message { id = id, room_id = room_id, seq = seq, kind = kind, nick = nick, tag = tag, body = body, member_digest = member_digest, source_digest = source_digest, client_id = client_id, created_at = now, deleted_at = None, deleted_by = None, removed_body = None, hidden_at = None })
 }
 
+## Give a message a fresh cursor without touching its content, for a change in what readers see of it
+## (an attachment destroyed). Returns its room so the caller can wake the long polls.
+pub fn touch_message(id: Int, now: Int) -> Result[Option[Int], String] !Db !io =
+  match message_by_id(id)? {
+    None -> Ok(None)
+    Some(m) -> if m.hidden_at != None { Ok(None) }
+    else {
+      let seq = bump_seq(m.room_id, now, false)?
+      let _u = exec("update chat_messages set seq=? where id=?", [PInt(seq), PInt(id)])?
+      Ok(Some(m.room_id))
+    }
+  }
+
 pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io = {
   let rs = query("select " ++ MSG_COLS ++ " from chat_messages where id=?", [PInt(id)], msg_cols())?
   Ok(first_map(rs, msg_row))
@@ -316,6 +330,8 @@ fn remove(id: Int, by: String, hidden: Bool, now: Int) -> Result[Option[Message]
       let kept: SqlV = if keep { PStr(m.body) } else { PNull }
       let _u = exec("update chat_messages set removed_body=?,body='',deleted_at=?,deleted_by=?,hidden_at=?,seq=? where id=?", [kept, PInt(now), PStr(by), hide_at, PInt(seq), PInt(id)])?
       add_stored(0 - size)?
+      # Its attachments stop being shown too; their objects stay for the attachment evidence period.
+      let _a = repo_chat_att.remove_of_message(id, by, now, now + setting(conf, "att_evidence_days") * 86400)?
       if hidden { restamp_last(m.room_id)? }
       Ok(Some(Message { ..m, body = "", seq = seq, deleted_at = Some(now), deleted_by = Some(by), removed_body = if keep { Some(m.body) } else { None }, hidden_at = if hidden { Some(now) } else { None } }))
     }
@@ -450,6 +466,7 @@ pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
   let _b = exec("delete from chat_bans where expires_at is not null and expires_at<=?", [PInt(now)])?
   let _c = exec("delete from chat_budgets where day>0 and day<?", [PInt(now / 86400 - 1)])?
   let _s = recount_stored()?
+  let _a = repo_chat_att.recount_stored()?
   Ok(())
 }
 
@@ -542,12 +559,12 @@ pub fn message_admin_json(m: Message, room_slug: String, atts: List[Json]) -> Js
     ("source_short", jstr(short(m.source_digest))), ("member_short", jstr(short(m.member_digest))),
   ])
 
-const FILTER: String = " from chat_messages m join chat_rooms r on r.id=m.room_id where (?=0 or m.room_id=?) and (?='' or instr(m.body,?)>0 or instr(coalesce(m.removed_body,''),?)>0) and (?='' or m.source_digest like ?||'%') and (?='' or m.member_digest like ?||'%') and (?<0 or (m.deleted_at is not null)=?) and (?<0 or (m.hidden_at is not null)=?)"
+const FILTER: String = " from chat_messages m join chat_rooms r on r.id=m.room_id where (?=0 or m.room_id=?) and (?='' or instr(m.body,?)>0 or instr(coalesce(m.removed_body,''),?)>0) and (?='' or m.source_digest like ?||'%') and (?='' or m.member_digest like ?||'%') and (?<0 or (m.deleted_at is not null)=?) and (?<0 or (m.hidden_at is not null)=?) and (?<0 or exists(select 1 from chat_attachments x where x.message_id=m.id)=?)"
 
 ## One page of messages, newest first, filtered. `room` 0 = any room; `deleted` (recalled or deleted) and
-## `hidden` (deleted only) are -1 = any, 0, 1.
-pub fn admin_page(room: Int, q: String, source: String, member: String, deleted: Int, hidden: Int, page: Int, size: Int) -> Result[(Int, List[(Message, String)]), String] !Db !io = {
-  let filt: List[SqlV] = [PInt(room), PInt(room), PStr(q), PStr(q), PStr(q), PStr(source), PStr(source), PStr(member), PStr(member), PInt(deleted), PInt(deleted), PInt(hidden), PInt(hidden)]
+## `hidden` (deleted only) and `attached` (carries attachments) are -1 = any, 0, 1.
+pub fn admin_page(room: Int, q: String, source: String, member: String, deleted: Int, hidden: Int, attached: Int, page: Int, size: Int) -> Result[(Int, List[(Message, String)]), String] !Db !io = {
+  let filt: List[SqlV] = [PInt(room), PInt(room), PStr(q), PStr(q), PStr(q), PStr(source), PStr(source), PStr(member), PStr(member), PInt(deleted), PInt(deleted), PInt(hidden), PInt(hidden), PInt(attached), PInt(attached)]
   let total = scalar_int("select count(*)" ++ FILTER, filt)?
   let cols = ["m.id", "m.room_id", "m.seq", "m.kind", "m.nick", "m.tag", "m.body", "m.member_digest", "m.source_digest", "m.client_id", "m.created_at", "m.deleted_at", "m.deleted_by", "m.removed_body", "m.hidden_at", "r.slug"]
   let rs = query("select " ++ join(cols, ",") ++ FILTER ++ " order by m.id desc limit ? offset ?", filt ++ [PInt(size), PInt((page - 1) * size)], msg_cols() ++ [ColStr])?
@@ -591,7 +608,7 @@ pub fn ban_json(b: Ban, now: Int) -> Json = obj([
 
 # ---- admin: stats ----
 
-pub type Stats = { rooms: Int, messages: Int, bytes: Int, today_messages: Int, bans_active: Int }
+pub type Stats = { rooms: Int, messages: Int, bytes: Int, today_messages: Int, bans_active: Int, attachments: Int, attachment_bytes: Int, attachments_today: Int }
 
 pub fn stats(now: Int) -> Result[Stats, String] !Db !io = {
   let rooms = scalar_int("select count(*) from chat_rooms", [])?
@@ -599,5 +616,6 @@ pub fn stats(now: Int) -> Result[Stats, String] !Db !io = {
   let today = scalar_int("select count(*) from chat_messages where created_at>=?", [PInt(now - now % 86400)])?
   let bans = scalar_int("select count(*) from chat_bans where expires_at is null or expires_at>?", [PInt(now)])?
   let bytes = stored_bytes()?
-  Ok(Stats { rooms = rooms, messages = messages, bytes = bytes, today_messages = today, bans_active = bans })
+  let (held, asked) = repo_chat_att.counts(now - now % 86400)?
+  Ok(Stats { rooms = rooms, messages = messages, bytes = bytes, today_messages = today, bans_active = bans, attachments = held, attachment_bytes = repo_chat_att.stored_bytes()?, attachments_today = asked })
 }

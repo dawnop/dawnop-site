@@ -9,6 +9,7 @@ use site_core/util/jsonx.{fastapi_errors}
 use db/native_sqlite.{with_database, backup_database}
 use util/application_http.{new_client}
 use site_core/util/chat_hub.{no_wait_hub}
+use site_core/util/http_runtime.{with_upstream}
 use web/exchange.{serve_exchange, ExchangeConfig}
 use web/types.{DEFAULT_MAX_BODY}
 use web/middleware.{with_logging_to_stderr, with_cors, with_body_limit}
@@ -47,7 +48,7 @@ pub fn main() -> Unit !io = {
     } else if mode == "--cleanup-pastes" {
       io.eprintln("expired pastes removed: ${required(maintenance.cleanup(db))}")
     } else if mode == "--cleanup-chat" {
-      io.eprintln("chat rows removed: ${required(maintenance.cleanup_chat(db))}")
+      io.eprintln("chat rows removed: ${required(with_upstream(new_client(), () => maintenance.cleanup_chat(db, app.auth.qiniu)))}")
     } else {
       required(maintenance.check_schema(db))
       serve_exchange(ExchangeConfig { max_body = DEFAULT_MAX_BODY, errors = fastapi_errors() },

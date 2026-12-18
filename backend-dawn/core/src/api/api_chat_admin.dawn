@@ -302,7 +302,7 @@ fn room_filter(slug: String) -> Result[Option[Int], String] !Db !io =
 fn message_page(slug: String, q: String, source: String, member: String, deleted: Int, hidden: Int, page: Int, size: Int) -> Result[Option[(Int, List[(repo_chat.Message, String)])], String] !Db !io =
   match room_filter(slug)? {
     None -> Ok(None)
-    Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, hidden, page, size)?))
+    Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, hidden, -1, page, size)?))
   }
 
 fn messages_deleted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {

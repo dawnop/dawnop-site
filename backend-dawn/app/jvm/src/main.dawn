@@ -43,7 +43,7 @@ pub fn main() -> Unit !io = {
     return ()
   }
   if mode == "--cleanup-chat" {
-    io.eprintln("chat rows removed: ${required(maintenance.cleanup_chat(db))}")
+    io.eprintln("chat rows removed: ${required(with_upstream(new_client(), () => maintenance.cleanup_chat(db, app.auth.qiniu)))}")
     return ()
   }
   if mode == "--seed-admin" { return run_seed_admin(db) }

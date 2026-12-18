@@ -104,7 +104,7 @@ fn gc_log_add(r: String, s: String) -> Unit !io = test_support.log_add(r, s)
 fn gc_test_qiniu() -> Qiniu =
   Qiniu {
     ak = "ak", sk = "sk", bucket = "b", domain = "",
-    expires = 3600, rs_host = "http://127.0.0.1:1", up_host = "http://127.0.0.1:1",
+    expires = 3600, rs_host = "http://127.0.0.1:1", up_host = "http://127.0.0.1:1", fusion_host = "",
   }
 
 # Whether a second connection can start its own write transaction right now.

@@ -46,6 +46,9 @@ pub fn configure(cfg: Config, db: DbConfig) -> Application !io = {
     # object store so the copy/upload/delete paths can be held to a golden.
     rs_host = get_or(cfg, "QINIU_RS_HOST", "https://rs.qiniu.com"),
     up_host = get_or(cfg, "QINIU_UP_HOST", "https://upload.qiniup.com"),
+    # CDN management host (cache refresh after a chat attachment is destroyed). Host only,
+    # no scheme, like the monitor's. Set by the contract harness; empty skips refreshing.
+    fusion_host = get_or(cfg, "QINIU_FUSION_HOST", "fusion.qiniuapi.com"),
   }
   let moncfg = MonCfg {
     tencent_id = get_or(cfg, "TENCENT_SECRET_ID", ""),

@@ -5,7 +5,7 @@ const PAYLOAD: String = "dawnop qiniu connectivity check"
 
 fn creds() -> Qiniu = Qiniu {
   ak = "test-access-key", sk = "test-secret-key", bucket = "b", domain = "http://cdn.test",
-  expires = 3600, rs_host = "http://rs.test", up_host = "http://up.test",
+  expires = 3600, rs_host = "http://rs.test", up_host = "http://up.test", fusion_host = "",
 }
 
 # How the stub bucket misbehaves. `served` is what the signed URL returns

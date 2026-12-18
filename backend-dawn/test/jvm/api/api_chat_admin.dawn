@@ -22,7 +22,7 @@ fn auth_of(c: DbConn) -> Auth = Auth {
   secret = SECRET,
   expire_min = 1,
   storage_quota = 1,
-  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "" },
+  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "", fusion_host = "" },
 }
 
 fn salt() -> Bytes = bytes.freeze(fold(range(0, 16), bytes.buf(), (b, i) => bytes.put(b, i)))

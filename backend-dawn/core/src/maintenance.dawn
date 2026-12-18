@@ -5,6 +5,11 @@ use repo/repo_drop
 use repo/repo_net
 use repo/repo_paste
 use repo/repo_chat
+use repo/repo_chat_att
+use svc/chat_attach
+use qiniu/creds.{Qiniu}
+use util/http.{Upstream}
+use std/io
 use repo/repo_fm
 use svc/dav_auth
 use util/clock.{system_s}
@@ -53,15 +58,40 @@ pub fn cleanup(db: DbConfig) -> Result[Int, String] !io = {
 const CHAT_BATCH: Int = 500
 
 ## Chat retention, in bounded transactions: trims each room to its retention and
-## message cap, expires kept originals, then drops spent bans and counters.
-## Returns how many rows were removed or cleared.
-pub fn cleanup_chat(db: DbConfig) -> Result[Int, String] !io = {
+## message cap, expires kept originals, retires attachments (unfinished slots, unsent
+## uploads, those of vanished messages, those past their evidence period), deletes the
+## objects of the delete queue and asks the CDN to forget them, then drops spent bans and
+## counters. Deleting objects needs the qiniu credentials: without them the queue is left
+## as it is and the run says so, and everything else still happens (the queue is picked up
+## by the first run that has them). Returns how many rows were removed, retired or deleted.
+pub fn cleanup_chat(db: DbConfig, q: Qiniu) -> Result[Int, String] !Upstream !io = {
   let now = system_s()
   with_db(without_extension(db), () => {
     var total = 0
     var more = true
     while more {
       let n = with_immediate_tx(() => repo_chat.cleanup_step(now, CHAT_BATCH))?
+      total = total + n
+      more = n >= CHAT_BATCH
+    }
+    let conf = repo_chat.settings()?
+    more = true
+    while more {
+      let n = with_immediate_tx(() => repo_chat_att.cleanup_step(now, CHAT_BATCH, repo_chat.setting(conf, "att_upload_ttl_s"), repo_chat.setting(conf, "att_draft_hours")))?
+      total = total + n
+      more = n >= CHAT_BATCH
+    }
+    if chat_attach.can_delete(q) {
+      let done = chat_attach.purge_queue(q, CHAT_BATCH)?
+      total = total + done.deleted + done.adopted
+      io.eprintln("chat attachments: ${done.deleted} objects deleted, ${done.adopted} left with their new owner, ${done.failed} to retry")
+    } else {
+      let waiting = repo_chat_att.purging_count()?
+      if waiting > 0 { io.eprintln("chat attachments: qiniu is not configured (QINIU_ACCESS_KEY, QINIU_SECRET_KEY, QINIU_BUCKET); ${waiting} objects stay queued for deletion") }
+    }
+    more = true
+    while more {
+      let n = with_immediate_tx(() => repo_chat_att.drop_gone(CHAT_BATCH))?
       total = total + n
       more = n >= CHAT_BATCH
     }

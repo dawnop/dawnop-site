@@ -51,7 +51,7 @@ test "the streaming multipart body goes on the wire byte-exactly, across many ch
     domain = "",
     expires = 3600,
     rs_host = "",
-    up_host = "",
+    up_host = "", fusion_host = "",
   }
   let key = "many-chunks.bin"
   let mime = "application/octet-stream"
@@ -94,7 +94,7 @@ test "a missing upload file keeps the upload_file error prefix" {
     domain = "",
     expires = 3600,
     rs_host = "",
-    up_host = "http://127.0.0.1:1",
+    up_host = "http://127.0.0.1:1", fusion_host = "",
   }
   match with_upstream(new_client(), () => upload_file(q, "key", path, "application/octet-stream", 1234567890)) {
     Ok(_) -> panic("a missing file must not produce a request body")
