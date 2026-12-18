@@ -38,7 +38,7 @@ fn process(input: String) -> Result[Document, String] !io = {
     max_requests = integer(m, "max_requests", 1, 10000000)?, max_seconds = integer(m, "max_seconds", 21, 86400)?,
     interval_ms = integer(m, "interval_ms", 0, 60000)?, checkpoint = required(m, "checkpoint")? }
   let q = Qiniu { ak = required(m, "ak")?, sk = required(m, "sk")?, bucket = required(m, "bucket")?,
-    domain = required(m, "domain")?, expires = 3600, rs_host = required(m, "rs_host")?, up_host = required(m, "rs_host")? }
+    domain = required(m, "domain")?, expires = 3600, rs_host = required(m, "rs_host")?, up_host = required(m, "rs_host")?, fusion_host = "" }
   if not configured(q, q.domain) { return Err("invalid representation configuration") }
   let path = required(m, "db")?
   let result: Result[Document, String] = with_database(path, "", false, db => process_db(db, q, options, required_or(m, "temp_parent")))?

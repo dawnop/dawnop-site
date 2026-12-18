@@ -3,6 +3,8 @@
 # svc/chat_attach; this module only knows rows. Every state change names the
 # state it expects in its WHERE clause, so a lost race changes nothing and the
 # caller sees it as a zero row count.
+use std/map
+use std/str
 use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, first_map, require_tx}
 use repo/repo_fm.{ledger_insert, representation_params}
 use util/representation.{Published}
@@ -127,4 +129,161 @@ pub fn stored_bytes() -> Result[Int, String] !Db !io = {
   let rs = query("select bytes from chat_budgets where day=0 and source='att-stored'", [], [ColInt])?
   Ok(match get(rs, 0) { Some(r) -> int_at(r, 0)
     None -> 0 })
+}
+
+# ---- removal, the delete queue and cleanup ----
+#
+# An attachment leaves the public view the moment its state stops being `ready` or
+# `linked`. What happens to the object afterwards is a queue made of the rows
+# themselves: `removed` rows wait for `purge_after` (the evidence period), `purging`
+# rows are the ones the next cleanup (or an admin's destroy) deletes the object of,
+# `gone` rows are finished. A failed object delete leaves the row `purging`, so the
+# queue needs no second table.
+
+## States whose bytes count against the attachment storage ceiling: from the moment the
+## upload is verified until the object is deleted.
+const COUNTED: String = "('ready','linked','removed','purging')"
+
+## The message was recalled or deleted: its attachments stop being shown now and the object
+## stays until `purge_after`. Only `linked` rows move, so a second removal changes nothing.
+pub fn remove_of_message(message_id: Int, by: String, now: Int, purge_after: Int) -> Result[Int, String] !Db !io =
+  exec("update chat_attachments set state='removed',removed_at=?,removed_by=?,purge_after=? where message_id=? and state='linked'", [PInt(now), PStr(by), PInt(purge_after), PInt(message_id)])
+
+## Housekeeping that needs no object store, one bounded step: unfinished slots whose
+## credential is long dead (the ledger row stays, so the orphan sweeper still finds an
+## object that did land), finished uploads nobody sent, attachments whose message row
+## was physically deleted, and the removed ones whose evidence period is over, which
+## move to the delete queue. Returns how many rows changed.
+pub fn cleanup_step(now: Int, cap: Int, upload_ttl_s: Int, draft_hours: Int) -> Result[Int, String] !Db !io = {
+  var touched = 0
+  touched = touched + exec("delete from chat_attachments where id in (select id from chat_attachments where state='pending' and created_at<? limit ?)", [PInt(now - upload_ttl_s - 3600), PInt(cap)])?
+  if touched < cap {
+    touched = touched + exec("update chat_attachments set state='removed',removed_at=?,removed_by='draft',purge_after=? where id in (select id from chat_attachments where state='ready' and message_id is null and ready_at<? limit ?)", [PInt(now), PInt(now), PInt(now - draft_hours * 3600), PInt(cap - touched)])?
+  }
+  # The message is gone (retention, a purge, a deleted room): there is nothing left for evidence to attach to.
+  if touched < cap {
+    touched = touched + exec("update chat_attachments set removed_by=case when state='linked' then 'retention' else removed_by end,removed_at=coalesce(removed_at,?),state='removed',purge_after=? where id in (select id from chat_attachments where state in ('linked','removed') and message_id is not null and message_id not in (select id from chat_messages) and (purge_after is null or purge_after>?) limit ?)", [PInt(now), PInt(now), PInt(now), PInt(cap - touched)])?
+  }
+  if touched < cap {
+    touched = touched + exec("update chat_attachments set state='purging' where id in (select id from chat_attachments where state='removed' and purge_after<=? limit ?)", [PInt(now), PInt(cap - touched)])?
+  }
+  Ok(touched)
+}
+
+## Rows of the delete queue after `after_id`, oldest first. The cursor lets one run walk past a
+## row whose object cannot be deleted instead of asking for it again.
+pub fn purging_after(after_id: Int, cap: Int) -> Result[List[Att], String] !Db !io = {
+  let rs = query("select " ++ COLS ++ " from chat_attachments where state='purging' and id>? order by id limit ?", [PInt(after_id), PInt(cap)], cols())?
+  Ok(map(rs, row))
+}
+
+pub fn purging_count() -> Result[Int, String] !Db !io =
+  scalar_int("select count(*) from chat_attachments where state='purging'", [])
+
+## Put attachments into the delete queue now, whatever their evidence period: the admin's
+## destroy. `by` is the reason recorded on the row. Returns the rows that moved; `gone`
+## and `pending` rows are not touched.
+pub fn queue_now(ids: List[Int], by: String, now: Int) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("attachment destroy")?
+  var n = 0
+  for id in ids {
+    n = n + exec("update chat_attachments set state='purging',removed_at=coalesce(removed_at,?),removed_by=?,purge_after=? where id=? and state in ('ready','linked','removed','purging')", [PInt(now), PStr(by), PInt(now), PInt(id)])?
+  }
+  Ok(n)
+}
+
+## Take the file-manager row out of the way before the object is deleted. Cleanup passes
+## `force = false`: the row is deleted only while it still sits at the path the chat
+## wrote, so a file the owner moved elsewhere (adopted) is left alone, object included,
+## and the result is true. An admin's destroy passes `force = true` and removes the row
+## wherever it is. False means "go on and delete the object".
+pub fn release_mirror(key: String, mirror_path: String, force: Bool) -> Result[Bool, String] !Db !io = {
+  let _t = require_tx("attachment mirror release")?
+  let rs = query("select path from files where key=?", [PStr(key)], [ColStr])?
+  match first_map(rs, r => str_at(r, 0)) {
+    None -> Ok(false)
+    Some(path) -> if force || path == mirror_path {
+      let _d = exec("delete from files where key=?", [PStr(key)])?
+      Ok(false)
+    } else { Ok(true) }
+  }
+}
+
+## The queue entry is finished: the object is deleted (or was adopted and is no longer ours).
+## Takes its bytes out of the counter. Zero when it already was gone.
+pub fn mark_gone(a: Att) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("attachment gone")?
+  let n = exec("update chat_attachments set state='gone' where id=? and state='purging'", [PInt(a.id)])?
+  if n == 1 { add_stored(0 - unwrap_or(a.size, 0))? }
+  Ok(n)
+}
+
+## Delete finished rows that nothing refers to any more: the message they belonged to is
+## physically gone, or they never had one (a draft nobody sent).
+pub fn drop_gone(cap: Int) -> Result[Int, String] !Db !io =
+  exec("delete from chat_attachments where id in (select id from chat_attachments where state='gone' and (message_id is null or message_id not in (select id from chat_messages)) limit ?)", [PInt(cap)])
+
+## Recompute the byte counter from the rows; the incremental updates drift when a process
+## dies between a delete and its bookkeeping.
+pub fn recount_stored() -> Result[Int, String] !Db !io = {
+  let n = scalar_int("select coalesce(sum(size),0) from chat_attachments where state in " ++ COUNTED, [])?
+  let _w = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,?,0,0) on conflict(day,source) do update set bytes=excluded.bytes", [PInt(n)])?
+  Ok(n)
+}
+
+# ---- admin ----
+
+pub type Filter = { room_id: Int, state: String, kind: String, member: String, source: String, hash: String }
+
+const ADMIN_FILTER: String = " from chat_attachments a where (?=0 or a.room_id=?) and (?='' or a.state=?) and (?='' or a.kind=?) and (?='' or a.member_digest like ?||'%') and (?='' or a.source_digest like ?||'%') and (?='' or a.hash=?)"
+
+fn filter_params(f: Filter) -> List[SqlV] = [PInt(f.room_id), PInt(f.room_id), PStr(f.state), PStr(f.state), PStr(f.kind), PStr(f.kind), PStr(f.member), PStr(f.member), PStr(f.source), PStr(f.source), PStr(f.hash), PStr(f.hash)]
+
+## One page of attachments, newest first. `room_id` 0 and empty strings mean "any".
+pub fn admin_page(f: Filter, page: Int, size: Int) -> Result[(Int, List[Att]), String] !Db !io = {
+  let ps = filter_params(f)
+  let total = scalar_int("select count(*)" ++ ADMIN_FILTER, ps)?
+  let aliased = join(map(str.split(COLS, ","), c => "a." ++ c), ",")
+  let rs = query("select " ++ aliased ++ ADMIN_FILTER ++ " order by a.id desc limit ? offset ?", ps ++ [PInt(size), PInt((page - 1) * size)], cols())?
+  Ok((total, map(rs, row)))
+}
+
+## Where the file manager holds each of these objects now (absent when it holds none).
+pub fn mirror_paths(keys: List[String]) -> Result[Map[String, String], String] !Db !io =
+  if len(keys) == 0 { Ok(map.from([])) }
+  else {
+    let rs = query("select key,path from files where key in (" ++ marks(len(keys)) ++ ")", map(keys, k => PStr(k)), [ColStr, ColStr])?
+    Ok(map.from(map(rs, r => (str_at(r, 0), str_at(r, 1)))))
+  }
+
+## Ready (unsent) attachments carrying this content hash.
+pub fn ready_with_hash(hash: String) -> Result[List[Int], String] !Db !io = {
+  let rs = query("select id from chat_attachments where hash=? and state='ready' and message_id is null order by id", [PStr(hash)], [ColInt])?
+  Ok(map(rs, r => int_at(r, 0)))
+}
+
+pub fn block_hash(hash: String, reason: String, now: Int) -> Result[Unit, String] !Db !io = {
+  let _t = require_tx("hash block")?
+  let _n = exec("insert or ignore into chat_blocked_hashes(hash,reason,created_at) values(?,?,?)", [PStr(hash), PStr(reason), PInt(now)])?
+  Ok(())
+}
+
+pub type Blocked = { hash: String, reason: String, created_at: Int }
+
+pub fn blocked_list() -> Result[List[Blocked], String] !Db !io = {
+  let rs = query("select hash,reason,created_at from chat_blocked_hashes order by created_at desc, hash limit 1000", [], [ColStr, ColStr, ColInt])?
+  Ok(map(rs, r => Blocked { hash = str_at(r, 0), reason = str_at(r, 1), created_at = int_at(r, 2) }))
+}
+
+pub fn unblock_hashes(hashes: List[String]) -> Result[Int, String] !Db !io = {
+  var n = 0
+  for h in hashes { n = n + exec("delete from chat_blocked_hashes where hash=?", [PStr(h)])? }
+  Ok(n)
+}
+
+## Attachments held (ready through purging), and those asked for since `since`.
+pub fn counts(since: Int) -> Result[(Int, Int), String] !Db !io = {
+  let n = scalar_int("select count(*) from chat_attachments where state in " ++ COUNTED, [])?
+  let today = scalar_int("select count(*) from chat_attachments where created_at>=?", [PInt(since)])?
+  Ok((n, today))
 }

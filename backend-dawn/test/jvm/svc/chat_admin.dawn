@@ -264,7 +264,7 @@ test "the admin message list filters by room, text, digest prefix and deletion, 
   let _b = say(c, SRC_B, 2, "beta 50% off", T0 + 1)
   let _p = must(with_jdbc(c, () => admin_post(r2.id, "from admin", T0 + 2)))
   let _d = must(with_jdbc(c, () => delete_messages([a], T0 + 3)))
-  let page = (room: Int, q: String, src: String, mem: String, del: Int) => must(with_jdbc(c, () => repo_chat.admin_page(room, q, src, mem, del, -1, 1, 20)))
+  let page = (room: Int, q: String, src: String, mem: String, del: Int) => must(with_jdbc(c, () => repo_chat.admin_page(room, q, src, mem, del, -1, -1, 1, 20)))
   let (all, rows) = page(0, "", "", "", -1)
   assert all == 3
   let ids = map(rows, r => {
@@ -287,12 +287,12 @@ test "the admin message list filters by room, text, digest prefix and deletion, 
   let (gone, _w) = page(0, "", "", "", 1)
   assert gone == 1
   # the deleted one is still listed for the admin, flagged hidden, with its original
-  let (hidden, shown) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", -1, 1, 1, 20)))
+  let (hidden, shown) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", -1, 1, -1, 1, 20)))
   assert hidden == 1
   let (hm0, _s0) = shown[0]
   assert hm0.id == a
   assert hm0.removed_body == Some("alpha text")
-  let (recalled_only, _r0) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", 1, 0, 1, 20)))
+  let (recalled_only, _r0) = must(with_jdbc(c, () => repo_chat.admin_page(0, "", "", "", 1, 0, -1, 1, 20)))
   assert recalled_only == 0
   let digest = chat_token.source_digest(SECRET, SRC_B)
   let (by_source, _v) = page(0, "", str.slice(digest, 0, 6), "", -1)

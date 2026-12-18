@@ -7,7 +7,7 @@ test "signatures match the qiniu SDK byte-for-byte" {
     domain = "",
     expires = 3600,
     rs_host = "",
-    up_host = "",
+    up_host = "", fusion_host = "",
   }
   assert upload_token(q, "path/to/key.jpg", 1783976183) ==
     "AKtest:KLG8cbqVk0uxt7p5j2DX07Vyna8=:eyJzY29wZSI6Im15YnVja2V0OnBhdGgvdG8va2V5LmpwZyIsImRlYWRsaW5lIjoxNzgzOTc2MTgzLCJpbnNlcnRPbmx5IjoxfQ=="
@@ -40,7 +40,7 @@ test "a limited upload token carries insertOnly and fsizeLimit after scope and d
     domain = "",
     expires = 3600,
     rs_host = "",
-    up_host = "",
+    up_host = "", fusion_host = "",
   }
   assert upload_token_limited(q, "path/to/key.jpg", 1783976183, 1048576) ==
     "AKtest:6zGYQhyncrYVUlKVvSiVDuIgP0Q=:eyJzY29wZSI6Im15YnVja2V0OnBhdGgvdG8va2V5LmpwZyIsImRlYWRsaW5lIjoxNzgzOTc2MTgzLCJpbnNlcnRPbmx5IjoxLCJmc2l6ZUxpbWl0IjoxMDQ4NTc2fQ=="

@@ -155,6 +155,18 @@ pub fn domains_decode(j: Json) -> List[String] = {
   }
 }
 
+## Ask the CDN to drop its cached copies of these URLs (POST /v2/tune/refresh). The caller treats
+## a failure as a log line, not an error: the object is already gone from the bucket. An unset
+## `fusion_host` or an empty list asks nothing.
+pub fn cdn_refresh(q: Qiniu, urls: List[String]) -> Result[Unit, String] !Upstream !io =
+  if len(urls) == 0 || q.fusion_host == "" { Ok(()) }
+  else {
+    let body = render(obj([("urls", JArr(map(urls, u => jstr(u))))]))
+    let started = begin(mac_request(q, "POST", q.fusion_host, "/v2/tune/refresh", body))?
+    let _answer = finish_q(started)?
+    Ok(())
+  }
+
 ## flux (bytes) or bandwidth (bps) by day, summed across domains and regions.
 ## Returns (times as unix seconds, totals). CDN buckets days in Beijing time.
 pub fn cdn_tune(q: Qiniu, kind: String, days: Int, domains: List[String]) -> Result[(List[Int], List[Int]), String] !Upstream !io =

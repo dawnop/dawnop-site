@@ -11,5 +11,6 @@
 ## subtree, PUT, DELETE of an object) to a golden without a live bucket — point
 ## them, and QINIU_DOMAIN, at a local fake. main.dawn defaults them to the real
 ## qiniu hosts, so an unconfigured deployment is byte-identical to before; no
-## code below this line knows whether it is talking to a fake.
-pub type Qiniu = { ak: String, sk: String, bucket: String, domain: String, expires: Int, rs_host: String, up_host: String }
+## code below this line knows whether it is talking to a fake. `fusion_host` is the
+## same seam for the CDN management API, a bare host the way qiniu/stats names its hosts.
+pub type Qiniu = { ak: String, sk: String, bucket: String, domain: String, expires: Int, rs_host: String, up_host: String, fusion_host: String }

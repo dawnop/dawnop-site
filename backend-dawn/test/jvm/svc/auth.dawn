@@ -84,7 +84,7 @@ fn tv_auth(c: DbConn) -> Auth = Auth {
   secret = TV_SECRET,
   expire_min = 60,
   storage_quota = 1,
-  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "" },
+  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "", fusion_host = "" },
 }
 
 fn tv_run(c: DbConn, sql: String) -> Unit !io = {

@@ -9,7 +9,7 @@ use site_core/util/crypto.{b64url_decode}
 
 fn creds() -> Qiniu = Qiniu {
   ak = "test-ak", sk = "test-sk", bucket = "bkt", domain = "http://cdn.test",
-  expires = 3600, rs_host = "http://rs.test", up_host = "http://up.test",
+  expires = 3600, rs_host = "http://rs.test", up_host = "http://up.test", fusion_host = "",
 }
 
 const GRACE: Int = 86400

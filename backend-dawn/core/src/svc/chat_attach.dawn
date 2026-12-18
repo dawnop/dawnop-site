@@ -45,7 +45,8 @@ use repo/repo_chat_att
 use repo/repo_fm.{ensure_dirs}
 use qiniu/creds.{Qiniu}
 use qiniu/sign.{upload_token_chat, private_url}
-use qiniu/rs.{stat}
+use qiniu/rs.{stat, delete_obj}
+use qiniu/stats.{cdn_refresh}
 use util/chat_token
 use util/crypto.{hmac_sha256_hex, uuid_hex}
 use util/errkind.{upstream}
@@ -56,7 +57,7 @@ use util/time.{utc_date}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int}
 use json/value.{Json, JObj, JInt, JNum, JStr}
 use json/parser.{parse}
-use std/io.{Random}
+use std/io.{Random, eprintln}
 
 fn no(status: Int, message: String, retry: Int) -> Refusal = Refusal { status = status, message = message, retry = retry }
 
@@ -391,25 +392,48 @@ fn url_pair(q: Qiniu, a: Att, suffix: String, deadline: Int) -> String = private
 ## still look at a recalled one.
 pub fn attachment_json(q: Qiniu, a: Att, present: Bool, admin: Bool, now: Int, ttl_hours: Int) -> Json = {
   let usable = (a.state == "ready" || a.state == "linked") && present
-  let shown = usable || (admin && a.kind != "" && present)
+  let shown = usable || (admin && signable_by_admin(a, present))
   if not shown { return obj([("id", jint(a.id)), ("removed", jbool(true))]) }
   let deadline = url_deadline(now, ttl_hours)
   let size = unwrap_or(a.size, a.declared_size)
   let head: List[(String, Json)] = [("id", jint(a.id)), ("kind", jstr(a.kind)), ("name", jstr(a.name)), ("size", jint(size))]
-  let urls: List[(String, Json)] = if a.kind == "image" {
+  let tail: List[(String, Json)] = [("urls_expire_at", jint(deadline))]
+  let extra: List[(String, Json)] = if admin { bookkeeping(a) } else { [] }
+  obj(head ++ urls_of(q, a, deadline) ++ tail ++ extra)
+}
+
+# The owner may still look at an attachment that was recalled or deleted, until its object is
+# queued for deletion; one that was destroyed or is being deleted is never signed again.
+fn signable_by_admin(a: Att, present: Bool) -> Bool = a.kind != "" && present && a.state != "purging" && a.state != "gone" && a.state != "pending"
+
+# The signed URLs of a shown attachment.
+fn urls_of(q: Qiniu, a: Att, deadline: Int) -> List[(String, Json)] =
+  if a.kind == "image" {
     [("width", jopt_int(a.width)), ("height", jopt_int(a.height)),
      ("thumb_url", jstr(url_pair(q, a, THUMB_FOP, deadline))), ("view_url", jstr(url_pair(q, a, VIEW_FOP, deadline))),
      ("download_url", jstr(url_pair(q, a, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg"), deadline)))]
   } else {
     [("mime", jstr(a.mime)), ("download_url", jstr(url_pair(q, a, "?attname=" ++ pct_encode(a.name), deadline)))]
   }
-  let tail: List[(String, Json)] = [("urls_expire_at", jint(deadline))]
-  let extra: List[(String, Json)] = if admin {
-    [("room_id", jint(a.room_id)), ("message_id", jopt_int(a.message_id)), ("state", jstr(a.state)), ("hash", jstr(unwrap_or(a.hash, ""))),
-     ("mirror_path", jstr(a.mirror_path)), ("removed_by", match a.removed_by { Some(s) -> jstr(s)
-       None -> json_null() }), ("purge_after", jopt_int(a.purge_after)), ("key_short", jstr(str.slice(a.key, 5, 13)))]
-  } else { [] }
-  obj(head ++ urls ++ tail ++ extra)
+
+fn bookkeeping(a: Att) -> List[(String, Json)] =
+  [("room_id", jint(a.room_id)), ("message_id", jopt_int(a.message_id)), ("state", jstr(a.state)), ("hash", jstr(unwrap_or(a.hash, ""))),
+   ("mirror_path", jstr(a.mirror_path)), ("removed_by", match a.removed_by { Some(s) -> jstr(s)
+     None -> json_null() }), ("purge_after", jopt_int(a.purge_after)), ("key_short", jstr(str.slice(a.key, 5, 13)))]
+
+## A row of the admin attachment list. Unlike the message view it always says what the row is
+## (state, who removed it, where the file manager holds it) and signs only while the object
+## is still meant to be looked at. `fm_path` is the file manager's current path, None when it
+## holds no row for the object.
+pub fn admin_row(q: Qiniu, a: Att, fm_path: Option[String], now: Int, ttl_hours: Int) -> Json = {
+  let deadline = url_deadline(now, ttl_hours)
+  let size = unwrap_or(a.size, a.declared_size)
+  let head: List[(String, Json)] = [("id", jint(a.id)), ("kind", jstr(a.kind)), ("name", jstr(a.name)), ("size", jint(size)),
+    ("created_at", jint(a.created_at)), ("removed_at", jopt_int(a.removed_at)),
+    ("fm_path", match fm_path { Some(p) -> jstr(p)
+      None -> json_null() })]
+  let signed: List[(String, Json)] = if signable_by_admin(a, fm_path != None) { urls_of(q, a, deadline) ++ [("urls_expire_at", jint(deadline))] } else { [] }
+  obj(head ++ bookkeeping(a) ++ signed)
 }
 
 fn json_null() -> Json = jopt_int(None)
@@ -465,3 +489,164 @@ fn message_live(message_id: Option[Int]) -> Result[Bool, String] !Db !io =
       None -> Ok(false)
     }
   }
+
+# ---- deleting objects ----
+#
+# Three things reach here: the cleanup run (an attachment whose evidence period is over), the
+# admin's "destroy now" and the same with a hash ban. They share one executor. A row in the
+# `purging` state is the work item; the object delete is the one step that can fail for a reason
+# nobody here controls, so a failure leaves the row where it is and the next run tries again.
+
+## Can this process delete objects? Without credentials the queue only grows.
+pub fn can_delete(q: Qiniu) -> Bool = q.ak != "" && q.sk != "" && q.bucket != ""
+
+# The URLs a CDN may have cached for the object, without the per-read signature. Cache keys are
+# not known to ignore the signature (see the design's open question), so the plain object and
+# every form this module serves are all named.
+fn cdn_urls(q: Qiniu, a: Att) -> List[String] = {
+  let base = host(q, a.key)
+  if a.kind == "image" {
+    [base, base ++ THUMB_FOP, base ++ VIEW_FOP, base ++ DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg")]
+  } else { [base, base ++ "?attname=" ++ pct_encode(a.name)] }
+}
+
+# Qiniu takes at most this many URLs in one refresh request.
+const REFRESH_BATCH: Int = 100
+
+# Best effort: the object is already gone, so a CDN that cannot be reached is a log line.
+fn refresh(q: Qiniu, urls: List[String]) -> Unit !Upstream !io = {
+  var rest = urls
+  while len(rest) > 0 {
+    match cdn_refresh(q, list.take(rest, REFRESH_BATCH)) { Ok(_) -> ()
+      Err(m) -> eprintln("chat attachments: CDN refresh failed: ${m}") }
+    rest = list.drop(rest, REFRESH_BATCH)
+  }
+}
+
+## How one pass over the delete queue went.
+pub type Purged = { deleted: Int, adopted: Int, failed: Int }
+
+# Finish one queue entry. Ok(true): the object is deleted. Ok(false): the owner moved the
+# mirror file out of the chat's folder (cleanup only), so the file is theirs now and nothing is
+# deleted. Err: the object could not be deleted; the row stays queued.
+fn purge_one(q: Qiniu, a: Att, force: Bool) -> Result[Bool, String] !Db !Upstream !io = {
+  let adopted = with_immediate_tx(() => repo_chat_att.release_mirror(a.key, a.mirror_path, force))?
+  if adopted {
+    let _g = with_immediate_tx(() => repo_chat_att.mark_gone(a))?
+    return Ok(false)
+  }
+  match delete_obj(q, a.key) {
+    Err(m) -> Err("${a.key}: ${m}")
+    Ok(_) -> {
+      let _g = with_immediate_tx(() => repo_chat_att.mark_gone(a))?
+      Ok(true)
+    }
+  }
+}
+
+fn tally(p: Purged, r: Result[Bool, String]) -> Purged !io =
+  match r {
+    Ok(true) -> Purged { ..p, deleted = p.deleted + 1 }
+    Ok(false) -> Purged { ..p, adopted = p.adopted + 1 }
+    Err(m) -> {
+      eprintln("chat attachments: object not deleted, will retry: ${m}")
+      Purged { ..p, failed = p.failed + 1 }
+    }
+  }
+
+## Delete the objects of everything in the delete queue, `cap` rows at a time, then ask the CDN to
+## forget them. Needs the object store; the caller checks `can_delete` first.
+pub fn purge_queue(q: Qiniu, cap: Int) -> Result[Purged, String] !Db !Upstream !io = {
+  var out = Purged { deleted = 0, adopted = 0, failed = 0 }
+  var after = 0
+  var more = true
+  while more {
+    let batch = repo_chat_att.purging_after(after, cap)?
+    var urls: List[String] = []
+    for a in batch {
+      after = a.id
+      let r = purge_one(q, a, false)
+      if r == Ok(true) { urls = urls ++ cdn_urls(q, a) }
+      out = tally(out, r)
+    }
+    refresh(q, urls)
+    more = len(batch) >= cap
+  }
+  Ok(out)
+}
+
+## What an admin's destroy did.
+pub type Destroyed = { destroyed: Int, failed: Int, blocked: Int, rooms: List[Int] }
+
+fn destroyable(a: Att) -> Bool = a.state == "ready" || a.state == "linked" || a.state == "removed" || a.state == "purging"
+
+fn distinct_ids(ids: List[Int]) -> List[Int] = fold(ids, [], (acc, id) => if fold(acc, false, (hit, x) => hit || x == id) { acc } else { acc ++ [id] })
+
+# One transaction: pick the rows, ban their bytes if asked, queue them, and give the messages that
+# carried them a new cursor so clients that are reading right now see the attachment disappear.
+# Returns the rows to delete the objects of, how many hashes were banned and the rooms to wake.
+fn destroy_tx(ids: List[Int], block: Bool, reason: String, now: Int) -> Result[(List[Att], Int, List[Int]), String] !Db !io = {
+  var rows: List[Att] = []
+  for id in distinct_ids(ids) {
+    match repo_chat_att.by_id(id)? {
+      Some(a) -> if destroyable(a) { rows = rows ++ [a] }
+      None -> { }
+    }
+  }
+  let base = rows
+  var banned = 0
+  var extra: List[Att] = []
+  if block {
+    # The same bytes waiting unsent in somebody's composer go with it: a ban that left them
+    # sendable would not be one.
+    for a in base {
+      match a.hash {
+        Some(h) -> {
+          repo_chat_att.block_hash(h, reason, now)?
+          banned = banned + 1
+          for twin in repo_chat_att.ready_with_hash(h)? {
+            let known = fold(base ++ extra, false, (hit, r) => hit || r.id == twin)
+            if not known {
+              match repo_chat_att.by_id(twin)? { Some(t) -> { extra = extra ++ [t] }
+                None -> { } }
+            }
+          }
+        }
+        None -> { }
+      }
+    }
+  }
+  let all = base ++ extra
+  let _q = repo_chat_att.queue_now(map(all, a => a.id), if block { "blocked" } else { "purge" }, now)?
+  var rooms: List[Int] = []
+  for a in all {
+    if a.state == "linked" {
+      match a.message_id {
+        Some(mid) -> {
+          match repo_chat.touch_message(mid, now)? { Some(room) -> { rooms = rooms ++ [room] }
+            None -> { } }
+        }
+        None -> { }
+      }
+    }
+  }
+  Ok((all, banned, distinct_ids(rooms)))
+}
+
+## Destroy attachments now: no evidence period. The rows go to the delete queue, the file manager
+## row and the object are deleted at once and the CDN is asked to forget the URLs. `block` also
+## bans the content hash (of every row asked for) against future uploads. A refusal (503) when
+## there is no object store to delete from, before anything changes.
+pub fn destroy(q: Qiniu, ids: List[Int], block: Bool, reason: String, now: Int) -> Result[Result[Destroyed, Refusal], String] !Db !Upstream !io = {
+  if not can_delete(q) { return Ok(Err(no(503, "七牛未配置，无法销毁附件", 0))) }
+  let (rows, banned, rooms) = with_immediate_tx(() => destroy_tx(ids, block, reason, now))?
+  var out = Purged { deleted = 0, adopted = 0, failed = 0 }
+  var urls: List[String] = []
+  for a in rows {
+    let r = purge_one(q, a, true)
+    if r == Ok(true) { urls = urls ++ cdn_urls(q, a) }
+    out = tally(out, r)
+  }
+  refresh(q, urls)
+  Ok(Ok(Destroyed { destroyed = out.deleted + out.adopted, failed = out.failed, blocked = banned, rooms = rooms }))
+}

@@ -1,6 +1,8 @@
 use db/jdbc.{DbConn, open, with_jdbc}
 use db/sql.{exec, scalar_int}
 use util/crypto.{b64url_decode}
+use site_core/util/http.{HttpResp, TextBody, pending, no_answer}
+use test_support
 use rep_support
 use svc/chat
 
@@ -340,7 +342,7 @@ test "a rejected slot is dropped with its ledger entry, a ready one is not" {
 }
 
 test "the credential policy names one key, insert-only, the exact size and a short life" {
-  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "" }
+  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
   let t = upload_token_chat(q, "chat/abc.png", T0 + 600, 4096, false)
   let parts = str.split(t, ":")
   assert len(parts) == 3
@@ -353,7 +355,7 @@ test "the credential policy names one key, insert-only, the exact size and a sho
 }
 
 test "a picture's read URLs are re-encoded and stripped, a file's is an attachment, and nothing hands out the original" {
-  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test/", expires = 3600, rs_host = "", up_host = "" }
+  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test/", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
   let img = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/board/2027-01/5-a.png", name = "截图 1.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(640), height = Some(480), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
   let shown = "${attachment_json(q, img, true, false, T0, 2)}"
   assert str.contains(shown, "imageView2/2/w/480/h/480/format/webp/q/80/strip")
@@ -374,7 +376,7 @@ test "a picture's read URLs are re-encoded and stripped, a file's is an attachme
 }
 
 test "an attachment that cannot be shown is a bare marker; the admin shape adds bookkeeping and still signs" {
-  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "" }
+  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
   let a = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/board/2027-01/5-a.png", name = "a.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(1), height = Some(1), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
   assert attachment_json(q, a, false, false, T0, 2) == obj([("id", jint(5)), ("removed", jbool(true))])
   let gone = Att { ..a, state = "removed", removed_by = Some("admin") }
@@ -471,7 +473,7 @@ test "the duplicate check compares the files too, by content hash" {
   assert said(say(c, 1, "same", [], T0 + 13)) == 429
 }
 
-fn qiniu() -> Qiniu = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "" }
+fn qiniu() -> Qiniu = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
 
 fn msg(c: DbConn, id: Int) -> repo_chat.Message !io = match must(with_jdbc(c, () => repo_chat.message_by_id(id))) { Some(m) -> m
   None -> panic("no message") }
@@ -522,4 +524,225 @@ test "re-signing only covers live attachments of the asked room" {
   let other = Room { ..room, id = 999 }
   let foreign = must(with_jdbc(c, () => resign(qiniu(), other, [1], T0 + 50, 2)))
   assert foreign == [removed(1)]
+}
+
+# ---- recall, delete and the delete queue ----
+
+fn att(c: DbConn, id: Int) -> Att !io = match must(with_jdbc(c, () => repo_chat_att.by_id(id))) { Some(a) -> a
+  None -> panic("no attachment ${id}") }
+
+fn state(c: DbConn, id: Int) -> String !io = att(c, id).state
+
+fn qstore() -> Qiniu = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "http://rs.test", up_host = "", fusion_host = "fusion.test" }
+
+fn key_of(url: String) -> String = {
+  let entry = unwrap_or(get(str.split(url, "/delete/"), 1), "")
+  match b64url_decode(entry) { Ok(t) -> unwrap_or(str.strip_prefix(t, "bk:"), "?")
+    Err(_) -> "?" }
+}
+
+# The bucket and the CDN behind the Upstream effect. Every delete is logged as "del:<key>;" and
+# every refresh as "refresh:<request body>;". `delete_status` answers all deletes.
+fn with_store[T](seen: String, delete_status: Int, body: fn() -> T !Upstream !io) -> T !io = {
+  with handle Upstream {
+    exchange_head(req) => Err(no_answer("exchange_head"))
+    exchange(req) => {
+      if str.contains(req.url, "/delete/") {
+        test_support.log_add(seen, "del:${key_of(req.url)}")
+        Ok(HttpResp { status = delete_status, body = "{}" })
+      } else { Err(no_answer("exchange ${req.url}")) }
+    }
+    exchange_bytes(req) => Err(no_answer("exchange_bytes"))
+    exchange_stream(req) => Err(no_answer("exchange_stream"))
+    exchange_start(req) => {
+      if str.contains(req.url, "/v2/tune/refresh") {
+        let sent = match req.body { TextBody(t) -> t
+          _ -> "" }
+        test_support.log_add(seen, "refresh:${sent}")
+        Ok(pending(req.budget_s, () => Ok(HttpResp { status = 200, body = "{}" })))
+      } else { Err(no_answer("exchange_start")) }
+    }
+  }
+  body()
+}
+
+fn step(c: DbConn, now: Int) -> Int !io = must(with_jdbc(c, () => repo_chat_att.cleanup_step(now, 500, 600, 24)))
+
+fn purge(c: DbConn, seen: String, status: Int) -> Purged !io =
+  with_store(seen, status, () => must(with_jdbc(c, () => purge_queue(qstore(), 500))))
+
+# An image sent as a message by member 1: attachment `id`, message `id` (ids move together here).
+fn sent(c: DbConn, id: Int, now: Int) -> Unit !io = {
+  ready(c, 1, id, "image", now)
+  if said(say(c, 1, "m${id}", [id], now + 5)) != 201 { panic("not sent") }
+}
+
+test "recalling or deleting a message retires its attachments for the evidence period, once" {
+  let c = db()
+  sent(c, 1, T0)
+  assert state(c, 1) == "linked"
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 100)))
+  let a = att(c, 1)
+  assert a.state == "removed"
+  assert a.removed_by == Some("admin")
+  assert a.removed_at == Some(T0 + 100)
+  assert a.purge_after == Some(T0 + 100 + 7 * 86400)
+  # the object and the file-manager row stay: it is evidence, and counted until deleted
+  assert n(c, "select count(*) from files") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 101
+  # deleting the recalled message afterwards does not restart the evidence clock
+  let _h = must(with_jdbc(c, () => repo_chat.hide(1, "admin", T0 + 5000)))
+  assert att(c, 1).purge_after == Some(T0 + 100 + 7 * 86400)
+  assert att(c, 1).removed_at == Some(T0 + 100)
+}
+
+test "the attachment evidence period is its own setting, and zero means the next cleanup" {
+  let c = db()
+  set(c, "att_evidence_days", 0)
+  sent(c, 1, T0)
+  let _r = must(with_jdbc(c, () => repo_chat.hide(1, "self", T0 + 100)))
+  assert att(c, 1).removed_by == Some("self")
+  assert att(c, 1).purge_after == Some(T0 + 100)
+  set(c, "att_evidence_days", 30)
+  sent(c, 2, T0 + 200)
+  let _s = must(with_jdbc(c, () => repo_chat.soft_delete(2, "admin", T0 + 300)))
+  assert att(c, 2).purge_after == Some(T0 + 300 + 30 * 86400)
+}
+
+test "a removed attachment is queued for deletion exactly when its evidence period ends" {
+  let c = db()
+  sent(c, 1, T0)
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 100)))
+  let due = T0 + 100 + 7 * 86400
+  assert step(c, due - 1) == 0
+  assert state(c, 1) == "removed"
+  assert step(c, due) == 1
+  assert state(c, 1) == "purging"
+  # nothing more to do the second time
+  assert step(c, due + 1) == 0
+}
+
+test "cleanup retires unfinished slots, unsent uploads and attachments of vanished messages" {
+  let c = db()
+  # 1: a slot whose upload never finished; 2: finished, never sent; 3: sent, then its message was trimmed away
+  let _a = ask(c, 1, 100, T0)
+  ready(c, 2, 2, "image", T0)
+  sent_by(c, 3, 3, T0)
+  # a slot is dropped once its credential is long dead (ttl 600 s plus an hour), its ledger entry stays
+  assert step(c, T0 + 600 + 3600 - 1) == 0
+  assert n(c, "select count(*) from chat_attachments where state='pending'") == 1
+  assert step(c, T0 + 600 + 3600 + 1) == 1
+  assert n(c, "select count(*) from chat_attachments where id=1") == 0
+  assert n(c, "select count(*) from pending_uploads") == 1
+  # an upload nobody sent is collected after att_draft_hours, with no evidence period
+  assert state(c, 2) == "ready"
+  let late = T0 + 1 + 24 * 3600
+  assert step(c, late) == 0
+  assert step(c, late + 1) == 2
+  assert att(c, 2).removed_by == Some("draft")
+  assert att(c, 2).purge_after == Some(late + 1)
+  # the draft was queued in the same pass; message 3 is still there, so its attachment is untouched
+  assert state(c, 2) == "purging"
+  assert state(c, 3) == "linked"
+  # physically deleting the message (retention, purge, deleted room) retires the attachment at once
+  let _d = must(with_jdbc(c, () => exec("delete from chat_messages", [])))
+  assert step(c, late + 2) == 2
+  assert att(c, 3).removed_by == Some("retention")
+  assert state(c, 3) == "purging"
+}
+
+fn sent_by(c: DbConn, member: Int, id: Int, now: Int) -> Unit !io = {
+  ready(c, member, id, "image", now)
+  if said(say(c, member, "m${id}", [id], now + 5)) != 201 { panic("not sent") }
+}
+
+test "deleting the objects of the queue removes the mirror row, the object, the bytes and refreshes the CDN" {
+  let c = db()
+  sent(c, 1, T0)
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 100)))
+  let key = att(c, 1).key
+  assert step(c, T0 + 100 + 7 * 86400) == 1
+  let seen = test_support.log_new()
+  let out = purge(c, seen, 200)
+  assert out.deleted == 1
+  assert out.adopted == 0
+  assert out.failed == 0
+  assert state(c, 1) == "gone"
+  assert n(c, "select count(*) from files") == 0
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+  let log = test_support.log_read(seen)
+  assert str.starts_with(log, "del:${key};refresh:")
+  # the plain object and the three re-encoded forms, without any signature
+  assert str.contains(log, "\"https://cdn.test/${key}\"")
+  assert str.contains(log, "${key}?imageView2/2/w/480/h/480/format/webp/q/80/strip\"")
+  assert str.contains(log, "${key}?imageView2/2/w/2048/h/2048/format/webp/q/85/strip\"")
+  assert str.contains(log, "format/jpg/q/90/strip&attname=pic.jpg\"")
+  assert not str.contains(log, "token=")
+  # a second pass has nothing to do, so nothing more reaches the store
+  let again = test_support.log_new()
+  let out2 = purge(c, again, 200)
+  assert out2.deleted + out2.adopted + out2.failed == 0
+  assert test_support.log_read(again) == ""
+}
+
+test "a file the owner moved out of chat/ is theirs: cleanup keeps the row and the object" {
+  let c = db()
+  sent(c, 1, T0)
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 100)))
+  # the owner "adopts" it in the file manager: same object, another path
+  let _m = must(with_jdbc(c, () => exec("update files set path='keep/portrait.png'", [])))
+  assert step(c, T0 + 100 + 7 * 86400) == 1
+  let seen = test_support.log_new()
+  let out = purge(c, seen, 200)
+  assert out.adopted == 1
+  assert out.deleted == 0
+  assert test_support.log_read(seen) == ""
+  assert state(c, 1) == "gone"
+  assert n(c, "select count(*) from files where path='keep/portrait.png'") == 1
+  # it no longer counts against the chat's attachment storage
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+}
+
+test "an object that cannot be deleted stays queued and is deleted by a later pass" {
+  let c = db()
+  sent(c, 1, T0)
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 100)))
+  let _s = step(c, T0 + 100 + 7 * 86400)
+  let seen = test_support.log_new()
+  let bad = purge(c, seen, 500)
+  assert bad.failed == 1
+  assert bad.deleted == 0
+  assert state(c, 1) == "purging"
+  # the mirror row is already out of the file manager; the bytes still count until the object is gone
+  assert n(c, "select count(*) from files") == 0
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 101
+  assert not str.contains(test_support.log_read(seen), "refresh:")
+  let good = purge(c, seen, 200)
+  assert good.deleted == 1
+  assert state(c, 1) == "gone"
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+  # an object already missing from the bucket (612) counts as deleted
+  sent(c, 2, T0 + 1000)
+  let _t = must(with_jdbc(c, () => repo_chat.soft_delete(2, "admin", T0 + 1100)))
+  let _u = step(c, T0 + 1100 + 7 * 86400)
+  assert purge(c, seen, 612).deleted == 1
+}
+
+test "finished rows go with their message, and the byte counter is recomputed from the rows" {
+  let c = db()
+  sent(c, 1, T0)
+  sent_by(c, 2, 2, T0 + 100)
+  let _r = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 200)))
+  let _s = step(c, T0 + 200 + 7 * 86400)
+  let seen = test_support.log_new()
+  let _p = purge(c, seen, 200)
+  # attachment 1 is gone but its message row still exists: the row stays, to show "destroyed"
+  assert must(with_jdbc(c, () => repo_chat_att.drop_gone(500))) == 0
+  let _d = must(with_jdbc(c, () => exec("delete from chat_messages where id=1", [])))
+  assert must(with_jdbc(c, () => repo_chat_att.drop_gone(500))) == 1
+  assert n(c, "select count(*) from chat_attachments") == 1
+  # counter drift is repaired from the rows: only attachment 2 (102 bytes) is held
+  let _x = must(with_jdbc(c, () => exec("update chat_budgets set bytes=99999 where source='att-stored'", [])))
+  assert must(with_jdbc(c, () => repo_chat_att.recount_stored())) == 102
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 102
 }
