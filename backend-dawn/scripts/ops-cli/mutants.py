@@ -73,8 +73,8 @@ MUTANTS = [
         "check-ignores-missing-config",
         "check",
         "app/jvm/src/main.dawn",
-        "if len(missing) > 0 {",
-        "if len(missing) > 99 {",
+        'if len(missing) > 0 { return fail(2, "check-qiniu',
+        'if len(missing) > 99 { return fail(2, "check-qiniu',
         "check-qiniu exits 2 naming the missing settings",
     ),
 ]
