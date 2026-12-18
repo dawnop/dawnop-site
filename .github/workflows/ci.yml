@@ -612,8 +612,8 @@ jobs:
   # mutant added here wants a shard with it.
   #
   # chat-boundary-mutants (2026-12-17) started unsharded with 8 mutants (about 10
-  # minutes with the fixed cost). The password rooms of P2 took it to 27, about 24
-  # minutes alone, so it runs as two shards of 13 and 14 (about 12 minutes each, level
+  # minutes with the fixed cost). The password rooms of P2 took it to 27 and the recall and delete mutants to 33, about 29
+  # minutes alone, so it runs as two shards of 17 and 16 (about 15 minutes each, level
   # with the biggest fm-ancestor shard): 17 jobs in this matrix, 34 on a full run.
   # Its name cannot join another harness's shard.
   #
