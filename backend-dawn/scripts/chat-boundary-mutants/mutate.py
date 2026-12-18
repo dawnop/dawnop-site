@@ -254,7 +254,7 @@ MUTANTS = {
     ),
     "join-by-password-trusts-lookup": (
         "src/svc/chat.dawn",
-        "        # The lookup matched, so this is the password; bcrypt confirms it against the stored hash.\n        if not check(password, unwrap_or(r.pw_hash, \"\")) {",
+        '        # The lookup matched, so this is the password; bcrypt confirms it against the stored hash.\n        if not check(password, unwrap_or(r.pw_hash, "")) {',
         "        # The lookup matched, so this is the password; bcrypt confirms it against the stored hash.\n        if false {",
     ),
     "join-by-password-charges-room-tier": (
