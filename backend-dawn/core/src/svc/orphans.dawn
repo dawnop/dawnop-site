@@ -1,0 +1,210 @@
+# Orphan sweep (the `--sweep-orphans` subcommand): qiniu objects the database
+# does not know about.
+#
+# An orphan is a direct upload that landed in the bucket and was never
+# registered (tab closed, network lost, script killed), or an object left
+# behind by restoring the database to an older point in time. Two modes:
+#
+#   ledger (default)  Only keys this database itself signed (`pending_uploads`)
+#                     that are still unregistered after the grace period. Never
+#                     touches an object another environment registered, so it
+#                     is safe on a bucket shared with a development database.
+#   full              Lists the whole bucket and subtracts every registered key.
+#                     Dangerous on a shared bucket or against a stale database,
+#                     so it only ever deletes objects older than the grace
+#                     period, and refuses a database that registers nothing.
+#
+# Nothing is deleted unless the caller asks (`apply_plan`); planning only reads.
+use std/set
+use std/fmt.{parse_int}
+use std/map
+use qiniu/creds.{Qiniu}
+use qiniu/rs.{delete_obj}
+use qiniu/sign.{management_token}
+use db/runtime.{DbConfig, with_db, without_extension}
+use db/sql.{Db, PStr, ColStr, query, exec, scalar_int, str_at, with_immediate_tx}
+use util/http.{Upstream, fetch}
+use util/jsonread.{parse_text}
+use json/value.{Json, JObj, JArr, JStr, JInt, JNum}
+use svc/export.{pct_encode}
+
+## One object slated for deletion. `size` is -1 when only the ledger knows it.
+pub type Orphan = { key: String, size: Int }
+
+## What a sweep found. `stale_rows` counts ledger rows whose key is already
+## registered (leftovers, removed on apply without touching the bucket).
+pub type Plan = { full: Bool, orphans: List[Orphan], stale_rows: Int, scanned: Int }
+
+## What `apply_plan` did. `failed` holds "key: reason" lines.
+pub type Outcome = { deleted: Int, skipped: Int, stale_cleared: Int, failed: List[String] }
+
+## The parsed command line after `--sweep-orphans`.
+pub type SweepOpts = { full: Bool, apply: Bool, grace_hours: Int }
+
+## `[--full] [--dry-run | --apply] [--grace-hours N]`. A dry run is the default;
+## `--dry-run` only says so out loud, and naming it together with `--apply` is
+## a contradiction, refused rather than resolved in either direction.
+pub fn parse_args(rest: List[String]) -> Result[SweepOpts, String] = {
+  var full = false
+  var apply = false
+  var dry = false
+  var hours = 24
+  var i = 0
+  while i < len(rest) {
+    let a = rest[i]
+    if a == "--full" { full = true }
+    else if a == "--apply" { apply = true }
+    else if a == "--dry-run" { dry = true }
+    else if a == "--grace-hours" {
+      let v = unwrap_or(get(rest, i + 1), "")
+      match parse_int(v) {
+        Some(n) if n > 0 -> { hours = n }
+        _ -> return Err("--grace-hours needs a positive integer")
+      }
+      i = i + 1
+    } else { return Err("unknown argument ${a}") }
+    i = i + 1
+  }
+  if apply && dry { return Err("--dry-run and --apply contradict each other") }
+  Ok(SweepOpts { full = full, apply = apply, grace_hours = hours })
+}
+
+const LIST_PAGE: Int = 1000
+const MAX_PAGES: Int = 100000
+
+## The grace period must outlive any upload credential this server can have
+## issued, or a key could still be in the middle of its upload.
+pub fn check_grace(q: Qiniu, grace_s: Int) -> Result[Unit, String] =
+  if grace_s < q.expires {
+    Err("grace period ${grace_s}s is shorter than the upload credential lifetime ${q.expires}s")
+  } else {
+    Ok(())
+  }
+
+# ---- planning (reads only) ----
+
+fn cutoff(grace_s: Int) -> String = "-${grace_s} seconds"
+
+## Ledger mode: signed, unregistered, and older than the grace period.
+pub fn plan_ledger(db: DbConfig, grace_s: Int) -> Result[Plan, String] !io =
+  with_db(without_extension(db), () => {
+    let rows = query("select p.key from pending_uploads p where p.created_at <= datetime('now', ?) and not exists (select 1 from files f where f.key = p.key) order by p.key", [PStr(cutoff(grace_s))], [ColStr])?
+    let stale = scalar_int("select count(*) from pending_uploads p where exists (select 1 from files f where f.key = p.key)", [])?
+    let total = scalar_int("select count(*) from pending_uploads", [])?
+    Ok(Plan { full = false, orphans = map(rows, r => Orphan { key = str_at(r, 0), size = -1 }), stale_rows = stale, scanned = total })
+  })
+
+type Remote = { key: String, size: Int, put_s: Int }
+type Page = { items: List[Remote], marker: String }
+
+fn int_field(m: Map[String, Json], name: String) -> Int =
+  match map.get(m, name) {
+    Some(JInt(n)) -> n
+    Some(JNum(x)) -> to_int(x)
+    _ -> 0
+  }
+
+fn page_of(body: String) -> Result[Page, String] =
+  match parse_text(body)? {
+    JObj(top) -> {
+      let items = match map.get(top, "items") {
+        Some(JArr(xs)) -> fold(xs, [], (acc: List[Remote], j) => match j {
+          JObj(o) -> match map.get(o, "key") {
+            Some(JStr(k)) -> acc ++ [Remote { key = k, size = int_field(o, "fsize"), put_s = int_field(o, "putTime") / 10000000 }]
+            _ -> acc
+          }
+          _ -> acc
+        })
+        _ -> []
+      }
+      let marker = match map.get(top, "marker") {
+        Some(JStr(s)) -> s
+        _ -> ""
+      }
+      Ok(Page { items = items, marker = marker })
+    }
+    _ -> Err("list: unexpected response shape")
+  }
+
+fn list_page(q: Qiniu, rsf_host: String, marker: String) -> Result[Page, String] !Upstream !io = {
+  let tail = if marker == "" { "" } else { "&marker=${pct_encode(marker)}" }
+  let path = "/list?bucket=${q.bucket}&limit=${LIST_PAGE}${tail}"
+  let r = fetch("${rsf_host}${path}", [("Authorization", management_token(q, "${path}\n"))])?
+  if r.status != 200 { Err("list: qiniu ${r.status} ${r.body}") } else { page_of(r.body) }
+}
+
+## Every object in the bucket, page by page.
+fn list_all(q: Qiniu, rsf_host: String) -> Result[List[Remote], String] !Upstream !io = {
+  var out: List[Remote] = []
+  var marker = ""
+  var pages = 0
+  var more = true
+  while more {
+    let p = list_page(q, rsf_host, marker)?
+    out = out ++ p.items
+    pages = pages + 1
+    if pages > MAX_PAGES { return Err("list: more than ${MAX_PAGES} pages, giving up") }
+    if p.marker == "" || p.marker == marker { more = false } else { marker = p.marker }
+  }
+  Ok(out)
+}
+
+## Full mode: every bucket object that no file row references and that is older
+## than the grace period (newer ones may be uploads in flight).
+pub fn plan_full(db: DbConfig, q: Qiniu, rsf_host: String, grace_s: Int, now_s: Int) -> Result[Plan, String] !Upstream !io = {
+  let known = with_db(without_extension(db), () => query("select key from files where key is not null", [], [ColStr]))?
+  if len(known) == 0 {
+    return Err("refusing --full: this database registers no object keys (wrong or empty database?)")
+  }
+  let registered = set.from(map(known, r => str_at(r, 0)))
+  let remote = list_all(q, rsf_host)?
+  let stale = with_db(without_extension(db), () => scalar_int("select count(*) from pending_uploads p where exists (select 1 from files f where f.key = p.key)", []))?
+  let orphans = filter(remote, o => not set.has(registered, o.key) && o.put_s <= now_s - grace_s)
+  Ok(Plan { full = true, orphans = map(orphans, o => Orphan { key = o.key, size = o.size }), stale_rows = stale, scanned = len(remote) })
+}
+
+# ---- applying ----
+
+type One = Deleted | Skipped
+
+# One key, in one writer transaction (the same shape files.gc uses): look again
+# whether a file row references it, consume its ledger rows so a late
+# /register can no longer claim it, then delete the object. A failed delete
+# rolls the consumed rows back, so the key stays visible to the next sweep.
+fn sweep_one(q: Qiniu, key: String) -> Result[One, String] !Upstream !Db !io =
+  with_immediate_tx(() => {
+    if scalar_int("select count(*) from files where key = ?", [PStr(key)])? > 0 {
+      Ok(Skipped)
+    } else {
+      let _p = exec("delete from pending_uploads where key = ?", [PStr(key)])?
+      if scalar_int("select count(*) from sqlite_master where type = 'table' and name = 'drop_pending'", [])? == 1 {
+        let _d = exec("delete from drop_pending where key = ?", [PStr(key)])?
+        ()
+      }
+      let _o = delete_obj(q, key)?
+      Ok(Deleted)
+    }
+  })
+
+## Delete the planned orphans one by one, and clear ledger leftovers whose key
+## is registered. A key that became registered since planning is skipped.
+pub fn apply_plan(db: DbConfig, q: Qiniu, plan: Plan) -> Outcome !Upstream !io = {
+  var deleted = 0
+  var skipped = 0
+  var failed: List[String] = []
+  for o in plan.orphans {
+    match with_db(without_extension(db), () => sweep_one(q, o.key)) {
+      Ok(Deleted) -> { deleted = deleted + 1 }
+      Ok(Skipped) -> { skipped = skipped + 1 }
+      Err(m) -> { failed = failed ++ ["${o.key}: ${m}"] }
+    }
+  }
+  let cleared = match with_db(without_extension(db), () => with_immediate_tx(() => exec("delete from pending_uploads where key in (select key from files where key is not null)", []))) {
+    Ok(n) -> n
+    Err(m) -> {
+      failed = failed ++ ["ledger cleanup: ${m}"]
+      0
+    }
+  }
+  Outcome { deleted = deleted, skipped = skipped, stale_cleared = cleared, failed = failed }
+}

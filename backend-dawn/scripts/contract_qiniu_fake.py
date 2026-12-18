@@ -15,6 +15,7 @@ This serves qiniu's documented wire protocol for exactly what the backend uses:
     POST /copy/<srcEntry>/<dstEntry>/force/true   (bucket manager)
     POST /delete/<entry>
     GET  /stat/<entry>
+    GET  /list?bucket=&marker=&limit=             (the rsf listing)
     POST /                                        (upload, multipart form)
     GET  /<key>?e=<deadline>&token=<ak>:<sign>    (private download, Range-aware)
 
@@ -39,7 +40,7 @@ Control plane (not qiniu; only the contract script calls it):
     GET  /__fake/calls          -> the ops seen since the last reset
     POST /__fake/reset          -> reseed objects, clear calls and refusals
     POST /__fake/refuse         -> {"op","status","body"}; status 0 disarms
-    POST /__fake/put            -> {"key","content","mime"}; plant an object
+    POST /__fake/put            -> {"key","content","mime","put_time"}; plant an object
     POST /__fake/pause          -> {"op"}; pause matching object requests
     POST /__fake/stall          -> {"op","seconds"}; go quiet for that long
     POST /__fake/release        -> {"op"}; release and disarm that pause
@@ -78,6 +79,9 @@ import contract_fixture
 FAKE_AK = "contract-fake-ak"
 FAKE_SK = "contract-fake-sk"
 FAKE_BUCKET = "contract-fake-bucket"
+
+# When an object nobody dated was "uploaded" (unix seconds, 2026-01-01).
+OLD_PUT = 1767225600
 
 # The multipart boundary qiniu_rs.dawn frames its upload bodies with.
 BOUNDARY = "----DawnFmBoundary7MA4YWxkTrZu0gW"
@@ -302,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._control_get(segs)
         if segs[:1] == ["stat"] and len(segs) == 2:
             return self._stat(segs[1])
+        if segs == ["list"]:
+            return self._list(query)
         if segs and segs[0] not in ("stat", "list"):
             # a key may hold slashes (the --check-qiniu temp object does)
             return self._download("/".join(segs), query)
@@ -407,6 +413,38 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
+    def _list(self, query: str):
+        """The bucket listing (`rsf`): QBox over "/list?<query>\\n", key-ordered,
+        paged by an opaque marker (the index of the next key, as text)."""
+        if not self._check_qbox(f"/list?{query}\n"):
+            return self._qiniu_error(401, "bad token")
+        q = urllib.parse.parse_qs(query, keep_blank_values=True)
+        if (q.get("bucket") or [""])[0] != FAKE_BUCKET:
+            return self._qiniu_error(631, "no such bucket")
+        start = int((q.get("marker") or ["0"])[0] or 0)
+        limit = int((q.get("limit") or ["1000"])[0])
+        keys = sorted(self.bucket.objects)
+        page = keys[start : start + limit]
+        self.bucket.log(op="list", start=start, count=len(page))
+        out = {
+            "items": [
+                {
+                    "key": k,
+                    "fsize": len(self.bucket.objects[k]["content"]),
+                    "mimeType": self.bucket.objects[k]["mime"],
+                    # 100 ns ticks; objects without a recorded upload time are old
+                    "putTime": int(
+                        self.bucket.objects[k].get("put_time", OLD_PUT) * 10_000_000
+                    ),
+                    "type": 0,
+                }
+                for k in page
+            ]
+        }
+        if start + limit < len(keys):
+            out["marker"] = str(start + limit)
+        return self._json(200, out)
+
     def _delete(self, encoded: str):
         if not self._check_qbox(f"/delete/{encoded}\n"):
             return self._qiniu_error(401, "bad token")
@@ -467,7 +505,11 @@ class Handler(BaseHTTPRequestHandler):
         if policy.get("insertOnly") == 1 and key in self.bucket.objects:
             self.bucket.log(op="upload", key=key, outcome="insert-only")
             return self._qiniu_error(614, "file exists")
-        self.bucket.objects[key] = {"content": content, "mime": mime}
+        self.bucket.objects[key] = {
+            "content": content,
+            "mime": mime,
+            "put_time": time.time(),
+        }
         self.bucket.log(op="upload", key=key, size=len(content), mime=mime)
         return self._json(200, {"key": key, "hash": hashlib.sha1(content).hexdigest()})
 
@@ -642,6 +684,7 @@ class Handler(BaseHTTPRequestHandler):
                 "mime": payload.get("mime", "application/octet-stream"),
             }
             for name in (
+                "put_time",
                 "stat_size",
                 "etag",
                 "last_modified",

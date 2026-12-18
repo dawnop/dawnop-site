@@ -79,6 +79,87 @@ MUTANTS = [
     ),
 ]
 
+MUTANTS += [
+    (
+        "sweep-dry-run-deletes",
+        "sweep",
+        "app/jvm/src/main.dawn",
+        "  if not apply {",
+        "  if false {",
+        "sweep-orphans (no flags) lists orphans and deletes nothing",
+    ),
+    (
+        "sweep-ignores-grace-period",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "p.created_at <= datetime('now', ?)",
+        "(1 = 1 or p.created_at <= datetime('now', ?))",
+        "sweep-orphans (no flags) lists orphans and deletes nothing",
+    ),
+    (
+        "sweep-full-lists-registered-objects",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "not set.has(registered, o.key) &&",
+        "true &&",
+        "sweep-orphans --full defaults to a dry run too",
+    ),
+    (
+        "sweep-full-ignores-recent-uploads",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "o.put_s <= now_s - grace_s",
+        "true",
+        "sweep-orphans --full defaults to a dry run too",
+    ),
+    (
+        "sweep-full-accepts-empty-registry",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "if len(known) == 0 {",
+        "if len(known) < 0 {",
+        "sweep-orphans --full refuses a database that registers nothing",
+    ),
+    (
+        "sweep-keeps-ledger-row-after-delete",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        'exec("delete from pending_uploads where key = ?", [PStr(key)])?',
+        'exec("delete from pending_uploads where key = ? and 0", [PStr(key)])?',
+        "sweep-orphans --apply deletes the old unregistered ledger keys and their rows",
+    ),
+    (
+        "sweep-rejects-nothing-on-grace-below-credential-life",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "if grace_s < q.expires {",
+        "if grace_s < 0 {",
+        "sweep-orphans refuses a grace period shorter than the upload credentials",
+    ),
+]
+
+# Mutants only the white-box tests can see: the end-to-end run cannot make a key
+# become registered between planning and applying. The scratch copy of the tree
+# runs its own scripts/test_project.py; `red` is a substring of the failing test.
+UNIT_MUTANTS = [
+    (
+        "sweep-deletes-a-key-registered-after-planning",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        'scalar_int("select count(*) from files where key = ?", [PStr(key)])? > 0',
+        'scalar_int("select count(*) from files where key = ?", [PStr(key)])? > 999',
+        "a key registered between planning and applying is skipped",
+    ),
+    (
+        "sweep-ledger-mode-deletes-registered-key",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "and not exists (select 1 from files f where f.key = p.key) order by p.key",
+        "order by p.key",
+        "ledger mode plans only old, signed and still unregistered keys",
+    ),
+]
+
 
 def runner() -> list[str]:
     return shlex.split(os.environ.get("OPS_CLI_RUNNER", ""))
@@ -91,6 +172,22 @@ def build(scratch: pathlib.Path, jar: pathlib.Path) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def run_unit(scratch: pathlib.Path) -> tuple[int, str]:
+    dawn = subprocess.check_output([ROOT / "scripts/fetch-dawn.sh"], text=True).strip()
+    done = subprocess.run(
+        [
+            *runner(),
+            sys.executable,
+            scratch / "scripts/test_project.py",
+            "--dawn",
+            dawn,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode, done.stdout + done.stderr
 
 
 def run_checks(jar: pathlib.Path, area: str) -> tuple[int, str]:
@@ -113,12 +210,13 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ops-cli-mutants-") as directory:
         work = pathlib.Path(directory)
         scratch = work / "backend-dawn"
-        for sub in ("core", "app/jvm"):
-            shutil.copytree(
-                BACKEND / sub,
-                scratch / sub,
-                ignore=shutil.ignore_patterns("lib", "*.jar", "target"),
-            )
+        # The whole tree (4 MB): the unit-test mutants stage test/ and
+        # scripts/test_project.py from their own copy, the others only build.
+        shutil.copytree(
+            BACKEND,
+            scratch,
+            ignore=shutil.ignore_patterns("lib", "*.jar", "target", "__pycache__"),
+        )
         clean = opts.jar
         if clean is None:
             clean = work / "clean" / "backend-dawn.jar"
@@ -130,35 +228,40 @@ def main() -> int:
                 if rc != 0:
                     print(out)
                     bad += 1
-        for name, area, rel, anchor, replacement, red in MUTANTS:
-            if opts.only not in (None, area):
-                continue
-            started = time.monotonic()
-            path = scratch / rel
-            original = path.read_text(encoding="utf-8")
-            if original.count(anchor) != 1:
-                print(
-                    f"FAIL  {name}: anchor found {original.count(anchor)} times in {rel}"
+        for unit, table in ((False, MUTANTS), (True, UNIT_MUTANTS)):
+            for name, area, rel, anchor, replacement, red in table:
+                if opts.only not in (None, area):
+                    continue
+                started = time.monotonic()
+                path = scratch / rel
+                original = path.read_text(encoding="utf-8")
+                if original.count(anchor) != 1:
+                    print(
+                        f"FAIL  {name}: anchor found {original.count(anchor)} times in {rel}"
+                    )
+                    bad += 1
+                    continue
+                path.write_text(original.replace(anchor, replacement), encoding="utf-8")
+                try:
+                    if unit:
+                        rc, out = run_unit(scratch)
+                    else:
+                        jar = work / name / "backend-dawn.jar"
+                        build(scratch, jar)
+                        rc, out = run_checks(jar, area)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+                caught = rc != 0 and any(
+                    line.startswith(("FAIL", "error")) and red in line
+                    for line in out.splitlines()
                 )
-                bad += 1
-                continue
-            path.write_text(original.replace(anchor, replacement), encoding="utf-8")
-            try:
-                jar = work / name / "backend-dawn.jar"
-                build(scratch, jar)
-                rc, out = run_checks(jar, area)
-            finally:
-                path.write_text(original, encoding="utf-8")
-            caught = rc != 0 and any(
-                line.startswith("FAIL") and red in line for line in out.splitlines()
-            )
-            print(
-                f"{'PASS' if caught else 'FAIL'}  mutant {name} is caught"
-                f" ({time.monotonic() - started:.0f}s)"
-            )
-            if not caught:
-                print(out)
-                bad += 1
+                print(
+                    f"{'PASS' if caught else 'FAIL'}  mutant {name} is caught"
+                    f" ({time.monotonic() - started:.0f}s)"
+                )
+                if not caught:
+                    print(out)
+                    bad += 1
     return 1 if bad else 0
 
 

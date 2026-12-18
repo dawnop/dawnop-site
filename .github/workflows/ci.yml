@@ -236,6 +236,16 @@ jobs:
       - name: chat long polling and admission budgets
         run: python3 backend-dawn/scripts/check-chat.py
 
+      # --seed-admin, --check-qiniu and --sweep-orphans against the real jar and
+      # the contract suite's fake bucket (every qiniu signature is recomputed),
+      # then their negative controls: each mutant breaks one safety rule (a dry
+      # run that deletes, a registered key listed, a leaked secret ...) and the
+      # checks must go red on exactly it. Mutants build their own jars.
+      - name: operational subcommands and their negative controls
+        run: |
+          python3 backend-dawn/scripts/ops-cli/run.py --jar backend-dawn/backend-dawn.jar
+          python3 backend-dawn/scripts/ops-cli/mutants.py --jar backend-dawn/backend-dawn.jar
+
       # Nothing checked formatting here, so by v0.94.0 fourteen files had drifted
       # from what `dawn fmt` prints, unnoticed. The formatter is the pinned one
       # that fetch-dawn.sh resolves from .dawn-version, the same compiler that

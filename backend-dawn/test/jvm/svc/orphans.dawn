@@ -1,0 +1,205 @@
+use test_support
+use std/io
+use std/str
+use db/db.{config}
+use db/runtime.{with_db}
+use db/sql.{execute, scalar_int}
+use site_core/util/http.{HttpResp, no_answer}
+use site_core/util/crypto.{b64url_decode}
+
+fn creds() -> Qiniu = Qiniu {
+  ak = "test-ak", sk = "test-sk", bucket = "bkt", domain = "http://cdn.test",
+  expires = 3600, rs_host = "http://rs.test", up_host = "http://up.test",
+}
+
+const GRACE: Int = 86400
+const NOW: Int = 1000000
+
+fn temp_db() -> DbConfig !io = {
+  let path = match io.with_fs_real(() => io.temp_file("", "orphans-")) { Ok(p) -> p
+    Err(e) -> panic(e.message) }
+  let db = config(path, "")
+  sql(db, "create table files (path text primary key, key text)")
+  sql(db, "create table pending_uploads (key text primary key, path text not null, created_at text not null)")
+  sql(db, "create table drop_pending (key text primary key, drop_id integer not null, rel text not null, size_limit integer not null, created_at text not null)")
+  db
+}
+
+fn sql(db: DbConfig, text: String) -> Unit !io =
+  match with_db(without_extension(db), () => execute(text, [])) {
+    Ok(_) -> ()
+    Err(m) -> panic(m)
+  }
+
+fn count(db: DbConfig, text: String) -> Int !io =
+  match with_db(without_extension(db), () => scalar_int(text, [])) {
+    Ok(n) -> n
+    Err(m) -> panic(m)
+  }
+
+# A ledger row `age_s` seconds old.
+fn pend(db: DbConfig, key: String, age_s: Int) -> Unit !io =
+  sql(db, "insert into pending_uploads values ('${key}', 'qiniu://${key}', datetime('now', '-${age_s} seconds'))")
+
+fn register(db: DbConfig, key: String) -> Unit !io =
+  sql(db, "insert into files values ('/${key}', '${key}')")
+
+# The bucket behind the Upstream effect. `delete_status` answers every delete;
+# deletes are logged as "del:<key>;" and listing pages as "list;". Two pages:
+# the first carries the marker "m2", the second ends the listing.
+fn with_bucket[T](seen: String, delete_status: Int, body: fn() -> T !Upstream !io) -> T !io = {
+  with handle Upstream {
+    exchange_head(req) => Err(no_answer("exchange_head"))
+    exchange(req) => {
+      if str.contains(req.url, "/delete/") {
+        let entry = unwrap_or(get(str.split(req.url, "/delete/"), 1), "")
+        test_support.log_add(seen, "del:${key_of(entry)}")
+        Ok(HttpResp { status = delete_status, body = "{}" })
+      } else if str.contains(req.url, "/list?") {
+        test_support.log_add(seen, "list")
+        if str.contains(req.url, "marker=m2") {
+          Ok(HttpResp { status = 200, body = "{\"items\":[{\"key\":\"page2-old\",\"fsize\":7,\"putTime\":${(NOW - 3 * GRACE) * 10000000}}]}" })
+        } else {
+          Ok(HttpResp { status = 200, body = "{\"marker\":\"m2\",\"items\":[{\"key\":\"reg\",\"fsize\":1,\"putTime\":${(NOW - 3 * GRACE) * 10000000}},{\"key\":\"stray\",\"fsize\":5,\"putTime\":${(NOW - 2 * GRACE) * 10000000}},{\"key\":\"fresh\",\"fsize\":2,\"putTime\":${(NOW - 60) * 10000000}}]}" })
+        }
+      } else {
+        Err(no_answer("exchange ${req.url}"))
+      }
+    }
+    exchange_bytes(req) => Err(no_answer("exchange_bytes"))
+    exchange_stream(req) => Err(no_answer("exchange_stream"))
+    exchange_start(req) => Err(no_answer("exchange_start"))
+  }
+  body()
+}
+
+fn key_of(entry: String) -> String =
+  match b64url_decode(entry) {
+    Ok(text) -> unwrap_or(str.strip_prefix(text, "bkt:"), "?")
+    Err(_) -> "?"
+  }
+
+fn keys(p: Plan) -> List[String] = map(p.orphans, o => o.key)
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(m) -> panic(m) }
+
+test "ledger mode plans only old, signed and still unregistered keys" {
+  let db = temp_db()
+  pend(db, "old-orphan", GRACE + 60)
+  pend(db, "young-orphan", 60)
+  pend(db, "old-registered", GRACE + 60)
+  register(db, "old-registered")
+  let p = must(plan_ledger(db, GRACE))
+  assert keys(p) == ["old-orphan"]
+  assert p.stale_rows == 1
+  assert p.scanned == 3
+}
+
+test "planning, in either mode, never deletes anything" {
+  let db = temp_db()
+  pend(db, "old-orphan", GRACE + 60)
+  register(db, "reg")
+  let seen = test_support.log_new()
+  let ledger = must(plan_ledger(db, GRACE))
+  let full = with_bucket(seen, 200, () => must(plan_full(db, creds(), "http://rsf.test", GRACE, NOW)))
+  assert len(ledger.orphans) == 1 && len(full.orphans) == 2
+  assert not str.contains(test_support.log_read(seen), "del:")
+  assert count(db, "select count(*) from pending_uploads") == 1
+}
+
+test "full mode lists every page and keeps registered and recent objects" {
+  let db = temp_db()
+  register(db, "reg")
+  let seen = test_support.log_new()
+  let p = with_bucket(seen, 200, () => must(plan_full(db, creds(), "http://rsf.test", GRACE, NOW)))
+  assert test_support.log_read(seen) == "list;list;"
+  assert keys(p) == ["stray", "page2-old"]
+  assert p.scanned == 4
+  assert map(p.orphans, o => o.size) == [5, 7]
+}
+
+test "full mode refuses a database that registers no keys at all" {
+  let db = temp_db()
+  let seen = test_support.log_new()
+  let r = with_bucket(seen, 200, () => plan_full(db, creds(), "http://rsf.test", GRACE, NOW))
+  match r {
+    Ok(_) -> panic("an empty registry must be refused")
+    Err(m) -> {
+      assert str.contains(m, "registers no object keys")
+    }
+  }
+  # refused before the bucket was even listed
+  assert test_support.log_read(seen) == ""
+}
+
+test "apply deletes the orphan, consumes its ledger rows and leaves everything else" {
+  let db = temp_db()
+  pend(db, "orphan", GRACE + 60)
+  sql(db, "insert into drop_pending values ('orphan', 1, 'a.txt', 10, 'now')")
+  pend(db, "young", 60)
+  pend(db, "registered", GRACE + 60)
+  register(db, "registered")
+  let seen = test_support.log_new()
+  let plan = must(plan_ledger(db, GRACE))
+  let out = with_bucket(seen, 200, () => apply_plan(db, creds(), plan))
+  assert test_support.log_read(seen) == "del:orphan;"
+  assert out.deleted == 1 && out.skipped == 0 && out.stale_cleared == 1 && out.failed == []
+  assert count(db, "select count(*) from pending_uploads where key = 'orphan'") == 0
+  assert count(db, "select count(*) from drop_pending") == 0
+  assert count(db, "select count(*) from pending_uploads where key = 'young'") == 1
+  assert count(db, "select count(*) from files where key = 'registered'") == 1
+}
+
+test "a key registered between planning and applying is skipped, never deleted" {
+  let db = temp_db()
+  pend(db, "raced", GRACE + 60)
+  let plan = must(plan_ledger(db, GRACE))
+  assert keys(plan) == ["raced"]
+  register(db, "raced")
+  let seen = test_support.log_new()
+  let out = with_bucket(seen, 200, () => apply_plan(db, creds(), plan))
+  assert out.deleted == 0 && out.skipped == 1
+  assert test_support.log_read(seen) == ""
+  assert count(db, "select count(*) from files where key = 'raced'") == 1
+}
+
+test "a refused delete is reported and the ledger row survives for the next sweep" {
+  let db = temp_db()
+  pend(db, "stuck", GRACE + 60)
+  sql(db, "insert into drop_pending values ('stuck', 1, 'a.txt', 10, 'now')")
+  let plan = must(plan_ledger(db, GRACE))
+  let seen = test_support.log_new()
+  let out = with_bucket(seen, 500, () => apply_plan(db, creds(), plan))
+  assert out.deleted == 0 && len(out.failed) == 1
+  assert str.starts_with(unwrap_or(get(out.failed, 0), ""), "stuck: ")
+  assert count(db, "select count(*) from pending_uploads where key = 'stuck'") == 1
+  assert count(db, "select count(*) from drop_pending where key = 'stuck'") == 1
+}
+
+test "a full sweep applies to unledgered keys and never touches a registered one" {
+  let db = temp_db()
+  register(db, "reg")
+  let seen = test_support.log_new()
+  let out = with_bucket(seen, 200, () => {
+    let plan = must(plan_full(db, creds(), "http://rsf.test", GRACE, NOW))
+    apply_plan(db, creds(), plan)
+  })
+  assert test_support.log_read(seen) == "list;list;del:stray;del:page2-old;"
+  assert out.deleted == 2
+}
+
+test "the command line defaults to a dry run in ledger mode and rejects contradictions" {
+  assert parse_args([]) == Ok(SweepOpts { full = false, apply = false, grace_hours = 24 })
+  assert parse_args(["--dry-run"]) == Ok(SweepOpts { full = false, apply = false, grace_hours = 24 })
+  assert parse_args(["--full", "--apply", "--grace-hours", "48"]) == Ok(SweepOpts { full = true, apply = true, grace_hours = 48 })
+  assert parse_args(["--dry-run", "--apply"]) == Err("--dry-run and --apply contradict each other")
+  assert parse_args(["--delete"]) == Err("unknown argument --delete")
+  assert parse_args(["--grace-hours"]) == Err("--grace-hours needs a positive integer")
+  assert parse_args(["--grace-hours", "0"]) == Err("--grace-hours needs a positive integer")
+}
+
+test "the grace period must outlive the upload credentials" {
+  assert check_grace(creds(), 3600) == Ok(())
+  assert check_grace(creds(), 3599) == Err("grace period 3599s is shorter than the upload credential lifetime 3600s")
+}

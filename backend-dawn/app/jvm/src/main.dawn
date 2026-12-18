@@ -1,5 +1,6 @@
 # JVM listener with the shared portable application and existing artifact interface.
 use std/io
+use std/list
 use site_core/config.{load, get_or}
 use db/db.{config, probe_engine, backup_database}
 use util/application_http.{new_client}
@@ -8,9 +9,11 @@ use site_core/application.{configure, app_routes_with_download}
 use site_core/maintenance
 use site_core/db/runtime.{DbConfig}
 use site_core/svc/qiniu_check.{check_qiniu, missing_config, passed}
+use site_core/svc/orphans.{parse_args, plan_ledger, plan_full, apply_plan, check_grace}
 use site_core/svc/seed_admin.{seed_admin, choose_password, BCRYPT_COST, Created, Seeded}
 use site_core/util/jsonx.{fastapi_errors}
 use site_core/util/crypto.{uuid_hex}
+use site_core/util/clock.{system_s}
 use site_core/util/http_runtime.{with_upstream}
 use site_core/qiniu/creds.{Qiniu}
 use web_jvm/server.{serve_app_with, ServerConfig}
@@ -45,6 +48,9 @@ pub fn main() -> Unit !io = {
   }
   if mode == "--seed-admin" { return run_seed_admin(db) }
   if mode == "--check-qiniu" { return run_check_qiniu(app.auth.qiniu) }
+  if mode == "--sweep-orphans" {
+    return run_sweep_orphans(db, app.auth.qiniu, get_or(cfg, "QINIU_RSF_HOST", "https://rsf.qiniu.com"))
+  }
   required(maintenance.migrate(db))
   if mode == "--migrate" { io.eprintln("database migrations completed")
     return () }
@@ -108,4 +114,40 @@ fn run_check_qiniu(q: Qiniu) -> Unit !io = {
   for s in steps { io.eprintln("${if s.ok { "ok  " } else { "FAIL" }} ${s.name}: ${s.detail}") }
   if passed(steps) { io.eprintln("PASS: qiniu configuration and connectivity are fine") }
   else { fail(1, "FAIL: qiniu self-check did not pass") }
+}
+
+# `--sweep-orphans [--full] [--dry-run | --apply] [--grace-hours N]`: qiniu objects
+# the database does not reference. A dry run is the default and deletes nothing;
+# only --apply does. Ledger mode (default) looks at keys this database signed but
+# never registered; --full compares the whole bucket and is for the one database
+# that owns it. Exit codes: 0 done (or dry run), 1 some deletion failed or the
+# listing failed, 2 bad usage or incomplete qiniu settings.
+fn run_sweep_orphans(db: DbConfig, q: Qiniu, rsf_host: String) -> Unit !io = {
+  let opts = match parse_args(list.drop(args(), 1)) { Ok(o) -> o
+    Err(m) -> return fail(2, "sweep-orphans: ${m}\nusage: --sweep-orphans [--full] [--dry-run | --apply] [--grace-hours N]") }
+  let hours = opts.grace_hours
+  let missing = missing_config(q)
+  if len(missing) > 0 { return fail(2, "sweep-orphans: not configured: ${join(missing, ", ")}") }
+  let grace_s = hours * 3600
+  match check_grace(q, grace_s) { Err(m) -> return fail(2, "sweep-orphans: ${m}")
+    Ok(_) -> () }
+  let full = opts.full
+  let apply = opts.apply
+  let planned = if full {
+    with_upstream(new_client(), () => plan_full(db, q, rsf_host, grace_s, system_s()))
+  } else {
+    plan_ledger(db, grace_s)
+  }
+  let plan = match planned { Ok(p) -> p
+    Err(m) -> return fail(1, "sweep-orphans: ${m}") }
+  io.eprintln("bucket ${q.bucket}, ${if full { "full comparison" } else { "ledger" }} mode, grace ${hours}h: ${plan.scanned} scanned, ${len(plan.orphans)} orphans, ${plan.stale_rows} ledger rows already registered")
+  for o in plan.orphans { io.eprintln("  ${o.key}${if o.size >= 0 { "  ${o.size}" } else { "" }}") }
+  if not apply {
+    io.eprintln("dry run: nothing deleted. Review the list, then add --apply to delete.")
+    return ()
+  }
+  let outcome = with_upstream(new_client(), () => apply_plan(db, q, plan))
+  io.eprintln("deleted ${outcome.deleted}, skipped ${outcome.skipped} (registered meanwhile), ledger rows cleared ${outcome.stale_cleared}")
+  for f in outcome.failed { io.eprintln("FAILED ${f}") }
+  if len(outcome.failed) > 0 { fail(1, "sweep-orphans: ${len(outcome.failed)} failure(s)") }
 }

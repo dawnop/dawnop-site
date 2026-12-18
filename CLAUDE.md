@@ -120,7 +120,7 @@ dawnop-site/
 >
 > 七牛的连通性自检是 `--check-qiniu`（**要求配置里是真密钥**：上传 → stat → 签名下载比对字节 → 删除一个
 > 临时对象，退出码 0 通过 / 1 某步失败 / 2 七牛配置不全，不打印密钥），不进 CI；CI 只在假桶上跑它的逻辑。
-> 配错密钥或换了空间时在服务器上跑。孤儿清理（原 `sweep_qiniu_orphans.py`）的 Dawn 版尚未落地。
+> 配错密钥或换了空间时在服务器上跑。孤儿清理是 `--sweep-orphans`（默认干跑，`--apply` 才删；默认账本模式，`--full` 全量比对仅限唯一权威库，细则见 `deploy/README.md` 2c）。
 
 ## 5. 关键 API 草图
 
@@ -144,7 +144,7 @@ dawnop-site/
 >
 > **孤儿治理靠账本（`pending_uploads` 表）**：`/upload-token` 每签发一个 key 就记一行，`/register`
 > 成功后删该行。于是「孤儿」= 本环境**亲自签发过、却始终没登记**的 key——与共用空间里另一环境
-> 登记的对象无关，共用空间清理也不误伤。孤儿清理工具随 FastAPI 退役，Dawn 侧未移植；账本表仍在，可人工核对。
+> 登记的对象无关，共用空间清理也不误伤。清理用 Dawn 的 `--sweep-orphans`（账本模式，见第 9 节）。
 >
 > **预览/下载 = 302 重定向到签名 URL**（不经后端中转，省流量）：后端校验登录后 302 跳到
 > 七牛私有签名 URL，浏览器随后**直连七牛**取字节；下载用 `?attname=` 强制附件名。这两个 GET
@@ -314,6 +314,7 @@ backend-dawn/scripts/native-sqlite/run.sh # native handler、SQL 双臂、真实
 java -jar backend-dawn/backend-dawn.jar # 跑起来（lib/ 须在 jar 旁边）
 printf '%s\n' "$PW" | java -jar backend-dawn/backend-dawn.jar --seed-admin [username] # 建/重置管理员，密码不进 argv
 java -jar backend-dawn/backend-dawn.jar --check-qiniu # 七牛真密钥自检（临时对象，退出码 0/1/2）
+java -jar backend-dawn/backend-dawn.jar --sweep-orphans [--full] [--apply] # 七牛孤儿清理，默认干跑
 python3 backend-dawn/scripts/ops-cli/run.py --jar backend-dawn/backend-dawn.jar # 三个运维子命令对假七牛的端到端
 python3 backend-dawn/scripts/ops-cli/mutants.py --jar backend-dawn/backend-dawn.jar # 它们的先红负控（每个变异体建一个 jar，约 10 s）
 python3 backend-dawn/scripts/test_project.py # 独立运行全量白盒单测

@@ -55,6 +55,8 @@ TEMPLATE_OMIT = {
     "（backend-dawn/scripts/contract_qiniu_fake.py）把 Dawn 指到 127.0.0.1。"
     "真实部署永远不该设，写进模板等于邀请人去设。",
     "QINIU_UP_HOST": "同 QINIU_RS_HOST，上传域名那一半。",
+    "QINIU_RSF_HOST": "同 QINIU_RS_HOST，列举域名那一半（--sweep-orphans --full 用）；"
+    "只有契约假桶会设，真实部署用默认的 rsf.qiniu.com。",
     "TAILCAT_DERP_HOST": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
     "TAILCAT_DERP_PORT": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
     "TAILCAT_DERP_CERT_PIN": "中继（derper）的部署配置，随服务器的私有运维笔记走；默认留空即 /api/net/remote 回 503，模板不邀请人去设。",
