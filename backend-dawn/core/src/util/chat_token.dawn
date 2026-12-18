@@ -5,7 +5,8 @@
 use std/str
 use std/char
 use std/bytes
-use util/crypto.{hmac_sha256_hex, sha256_hex, eq_const}
+use util/crypto.{hmac_sha256_hex, sha256_hex}
+use util/hmac.{eq_const}
 use util/bcrypt
 
 ## A member key is 32 random bytes as base64url without padding: exactly 43 characters.
