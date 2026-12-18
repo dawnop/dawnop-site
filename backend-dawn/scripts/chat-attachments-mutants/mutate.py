@@ -137,6 +137,12 @@ MUTANTS = {
         'if images_only { ",\\"mimeLimit\\":\\"image/*\\"" }',
         'if images_only { ",\\"detectMime\\":1,\\"mimeLimit\\":\\"image/*\\"" }',
     ),
+    # ---- asking the CDN to forget ----
+    "refresh-ignores-url-cap": (
+        SVC,
+        "match cdn_refresh(q, list.take(rest, REFRESH_MAX_URLS)) {",
+        "match cdn_refresh(q, list.take(rest, 100)) {",
+    ),
     "ban-skips-unsent-twins": (
         SVC,
         "for twin in repo_chat_att.ready_with_hash(h)? {",

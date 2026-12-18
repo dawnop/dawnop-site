@@ -155,16 +155,36 @@ pub fn domains_decode(j: Json) -> List[String] = {
   }
 }
 
-## Ask the CDN to drop its cached copies of these URLs (POST /v2/tune/refresh). The caller treats
-## a failure as a log line, not an error: the object is already gone from the bucket. An unset
+## The most URLs one refresh request may carry (qiniu's documented per-request cap; a longer
+## list is refused whole, so callers split).
+pub const REFRESH_MAX_URLS: Int = 20
+
+## The URLs a refresh answer says it did not accept (`invalidUrls`), and an Err for a body whose
+## `code` is present and not 200. The answer is 200 even when some URLs were turned away, and
+## those URLs stay cached, so the caller has to be told.
+pub fn refresh_rejected(j: Json) -> Result[List[String], String] = {
+  match field(j, "code") {
+    JInt(c) -> if c != 200 { return Err("code ${to_string(c)}") }
+    _ -> ()
+  }
+  match field(j, "invalidUrls") {
+    JArr(us) -> Ok(fold(us, [], (acc: List[String], u) => match u { JStr(t) -> acc ++ [t]
+      _ -> acc }))
+    _ -> Ok([])
+  }
+}
+
+## Ask the CDN to drop its cached copies of these URLs (POST /v2/tune/refresh), at most
+## REFRESH_MAX_URLS of them. Returns the URLs qiniu did not accept. The caller treats a failure
+## as a log line, not an error: the object is already gone from the bucket. An unset
 ## `fusion_host` or an empty list asks nothing.
-pub fn cdn_refresh(q: Qiniu, urls: List[String]) -> Result[Unit, String] !Upstream !io =
-  if len(urls) == 0 || q.fusion_host == "" { Ok(()) }
+pub fn cdn_refresh(q: Qiniu, urls: List[String]) -> Result[List[String], String] !Upstream !io =
+  if len(urls) == 0 || q.fusion_host == "" { Ok([]) }
+  else if len(urls) > REFRESH_MAX_URLS { Err("at most ${to_string(REFRESH_MAX_URLS)} URLs per refresh") }
   else {
     let body = render(obj([("urls", JArr(map(urls, u => jstr(u))))]))
     let started = begin(mac_request(q, "POST", q.fusion_host, "/v2/tune/refresh", body))?
-    let _answer = finish_q(started)?
-    Ok(())
+    refresh_rejected(finish_q(started)?)
   }
 
 ## flux (bytes) or bandwidth (bps) by day, summed across domains and regions.

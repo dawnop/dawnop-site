@@ -46,7 +46,7 @@ use repo/repo_fm.{ensure_dirs}
 use qiniu/creds.{Qiniu}
 use qiniu/sign.{upload_token_chat, private_url}
 use qiniu/rs.{stat, delete_obj}
-use qiniu/stats.{cdn_refresh}
+use qiniu/stats.{cdn_refresh, REFRESH_MAX_URLS}
 use util/chat_token
 use util/crypto.{hmac_sha256_hex, uuid_hex}
 use util/errkind.{upstream}
@@ -525,16 +525,16 @@ fn cdn_urls(q: Qiniu, a: Att) -> List[String] = {
   } else { [base, base ++ "?attname=" ++ pct_encode(a.name)] }
 }
 
-# Qiniu takes at most this many URLs in one refresh request.
-const REFRESH_BATCH: Int = 100
-
-# Best effort: the object is already gone, so a CDN that cannot be reached is a log line.
+# Best effort: the object is already gone, so a CDN that cannot be reached is a log line. URLs
+# the CDN turned away are logged too, since those copies stay cached until they expire.
 fn refresh(q: Qiniu, urls: List[String]) -> Unit !Upstream !io = {
   var rest = urls
   while len(rest) > 0 {
-    match cdn_refresh(q, list.take(rest, REFRESH_BATCH)) { Ok(_) -> ()
-      Err(m) -> eprintln("chat attachments: CDN refresh failed: ${m}") }
-    rest = list.drop(rest, REFRESH_BATCH)
+    match cdn_refresh(q, list.take(rest, REFRESH_MAX_URLS)) {
+      Ok(bad) -> if len(bad) > 0 { eprintln("chat attachments: CDN refused to refresh ${len(bad)} URL(s): ${join(bad, " ")}") }
+      Err(m) -> eprintln("chat attachments: CDN refresh failed: ${m}")
+    }
+    rest = list.drop(rest, REFRESH_MAX_URLS)
   }
 }
 

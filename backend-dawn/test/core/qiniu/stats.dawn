@@ -15,3 +15,13 @@ test "coercions accept ints, floats and strings" {
   assert num_of(JInt(2)) == 2.0
   assert int_of(JNull) == 0
 }
+
+test "a refresh answer names the URLs it turned away, and a failing code is an error" {
+  assert refresh_rejected(obj([("code", JInt(200)), ("invalidUrls", JArr([JStr("https://a/x?y"), JStr("https://a/z")]))])) == Ok(["https://a/x?y", "https://a/z"])
+  assert refresh_rejected(obj([("code", JInt(200)), ("invalidUrls", JNull)])) == Ok([])
+  assert refresh_rejected(obj([])) == Ok([])
+  match refresh_rejected(obj([("code", JInt(400031))])) {
+    Err(_) -> { assert true }
+    Ok(_) -> { assert false }
+  }
+}
