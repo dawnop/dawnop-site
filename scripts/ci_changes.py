@@ -172,9 +172,13 @@ MUTANT_CASES = [
     (f"{T}/svc/chat.dawn", CHAT, {"fm-ancestor-contract"}),
     # imported by the chat anchors: runs chat, not the harnesses that never reach it
     (f"{A}/svc/paste.dawn", CHAT, {"fm-ancestor-contract", "auth-header-mutants"}),
-    # a widely imported util reaches most harnesses, but not an unrelated leaf
-    (f"{A}/util/time.dawn", {"fm-ancestor-contract", "http-timeout-mutants"}, CHAT),
-    (f"{A}/svc/files.dawn", {"fm-ancestor-contract"}, CHAT | {"auth-header-mutants"}),
+    # a widely imported util reaches most harnesses (the chat attachment code imports both), but not an unrelated leaf
+    (
+        f"{A}/util/time.dawn",
+        {"fm-ancestor-contract", "http-timeout-mutants"} | CHAT,
+        {"auth-header-mutants"},
+    ),
+    (f"{A}/svc/files.dawn", {"fm-ancestor-contract"} | CHAT, {"auth-header-mutants"}),
     (f"{A}/svc/auth.dawn", {"auth-header-mutants"}, {"http-body-boundary-mutants"}),
     (f"{S}/fm-ancestor-contract/mutate.py", {"fm-ancestor-contract"}, CHAT),
     (f"{S}/chat-boundary-mutants/matrix.txt", CHAT, {"fm-ancestor-contract"}),
