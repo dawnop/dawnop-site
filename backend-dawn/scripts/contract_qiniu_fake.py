@@ -18,6 +18,8 @@ This serves qiniu's documented wire protocol for exactly what the backend uses:
     GET  /list?bucket=&marker=&limit=             (the rsf listing)
     POST /                                        (upload, multipart form)
     GET  /<key>?e=<deadline>&token=<ak>:<sign>    (private download, Range-aware)
+    GET  /<key>?imageInfo&e=...&token=...         (image service: format, width, height)
+    GET  /<key>?imageView2/...&e=...&token=...    (image service: served as webp, not resized)
 
 It is a *protocol* fake, not a stub: every request's signature is recomputed
 with HMAC-SHA1 and rejected if it does not match, so qiniu_sign.dawn's tokens
@@ -25,8 +27,9 @@ are exercised end to end rather than asserted against themselves. An upload
 token's putPolicy deadline is held to the same standard: it must still be in
 date and inside a day, so a token that cannot be spent cannot pass. The two
 limits the drop links put in a policy are enforced as the real bucket does:
-`fsizeLimit` refuses a larger upload with 413, and `insertOnly` refuses an
-upload to a key that already holds an object with 614. What it does
+`fsizeLimit` refuses a larger upload with 413, `insertOnly` refuses an
+upload to a key that already holds an object with 614, and `mimeLimit`
+("image/*") refuses bytes that do not sniff as an image with 403. What it does
 not model — regions, quotas, rate limits, real 612/631 taxonomy beyond the two
 codes the backend branches on — is exactly the part a golden could not pin
 against the live bucket either.
@@ -397,6 +400,8 @@ class Handler(BaseHTTPRequestHandler):
         # logged before stalling, so the call log is the same whether or not the
         # caller waited around for an answer
         self.bucket.stall_if_armed("stat")
+        if self._refused("stat", key=key):
+            return None
         if bucket != FAKE_BUCKET:
             return self._qiniu_error(631, "no such bucket")
         obj = self.bucket.objects.get(key)
@@ -509,6 +514,10 @@ class Handler(BaseHTTPRequestHandler):
                 op="upload", key=key, outcome="fsize-limit", size=len(content)
             )
             return self._qiniu_error(413, "request entity too large")
+        # mimeLimit is judged on the sniffed bytes, not on the form's Content-Type.
+        if policy.get("mimeLimit") == "image/*" and _image_info(content) is None:
+            self.bucket.log(op="upload", key=key, outcome="mime-limit")
+            return self._qiniu_error(403, "limited mimeType: this file is not an image")
         if policy.get("insertOnly") == 1 and key in self.bucket.objects:
             self.bucket.log(op="upload", key=key, outcome="insert-only")
             return self._qiniu_error(614, "file exists")
@@ -530,21 +539,53 @@ class Handler(BaseHTTPRequestHandler):
         # The signed string is the whole URL up to and including ?e=<deadline>,
         # which is why the fake has to know the base the backend was configured
         # with: a mismatch here means the download URL was assembled wrong.
-        signed = f"{self.bucket.public_base}{self.path.partition('?')[0]}?e={deadline}"
+        #
+        # A fop (imageView2, imageInfo) and an attname sit before `e=` in that
+        # URL, and the signature covers them, so a URL whose processing was edited
+        # after signing is refused like any other forgery.
+        signed_query = query.rsplit("&token=", 1)[0] if "&token=" in query else query
+        signed = (
+            f"{self.bucket.public_base}{self.path.partition('?')[0]}?{signed_query}"
+        )
         if token != f"{FAKE_AK}:{_sign(signed)}":
             self.bucket.log(op="download", key=key, outcome="bad-signature")
             return self._qiniu_error(401, "bad token")
+        if deadline.isdigit() and int(deadline) < time.time():
+            self.bucket.log(op="download", key=key, outcome="expired")
+            return self._qiniu_error(401, "expired token")
         obj = self.bucket.objects.get(key)
         if obj is None:
             self.bucket.log(op="download", key=key, outcome="missing")
             return self._qiniu_error(612, "no such file or directory")
         content = obj["content"]
+        fops = [k for k in q if k == "imageInfo" or k.startswith("imageView2/")]
+        if fops and self.command != "HEAD":
+            info = _image_info(content)
+            if self._refused(fops[0].split("/")[0], key=key):
+                return None
+            if fops[0] == "imageInfo":
+                self.bucket.log(op="imageInfo", key=key, ok=info is not None)
+                if info is None:
+                    return self._qiniu_error(400, "unsupported image format")
+                return self._json(200, info)
+            if info is None:
+                self.bucket.log(op="imageView2", key=key, ok=False)
+                return self._qiniu_error(400, "unsupported image format")
+            # The processed bytes are not modelled: the original stands in, labelled as
+            # the re-encoded type the fop asks for, with an attachment name when asked.
+            self.bucket.log(op="imageView2", key=key, ok=True, fop=fops[0])
+            extra = {}
+            if (q.get("attname") or [""])[0]:
+                extra["Content-Disposition"] = "attachment"
+            return self._send(200, content, "image/webp", extra)
         metadata = {
             "ETag": obj.get(
                 "etag", '"download-' + hashlib.sha256(content).hexdigest() + '"'
             ),
             "Last-Modified": obj.get("last_modified", "Thu, 01 Jan 2026 00:00:00 GMT"),
         }
+        if (q.get("attname") or [""])[0]:
+            metadata["Content-Disposition"] = "attachment"
         tag, modified = metadata["ETag"], metadata["Last-Modified"]
 
         def timestamp(value):
@@ -766,6 +807,56 @@ def _upload_policy(token: str, key: str):
         return None
     now = int(time.time())
     return policy if now < deadline <= now + MAX_TOKEN_LIFETIME else None
+
+
+def _image_info(content: bytes):
+    """What qiniu's imageInfo answers for these bytes, or None when it declines.
+
+    Reads only the headers of the formats the harness uses (PNG, JPEG, GIF, BMP,
+    WebP VP8X); SVG and everything else are declined, as the real service does.
+    """
+    if content[:8] == b"\x89PNG\r\n\x1a\n" and len(content) >= 24:
+        w, h = (
+            int.from_bytes(content[16:20], "big"),
+            int.from_bytes(content[20:24], "big"),
+        )
+        return {"format": "png", "width": w, "height": h, "colorModel": "nrgba"}
+    if content[:6] in (b"GIF87a", b"GIF89a") and len(content) >= 10:
+        w, h = (
+            int.from_bytes(content[6:8], "little"),
+            int.from_bytes(content[8:10], "little"),
+        )
+        return {"format": "gif", "width": w, "height": h, "colorModel": "palette"}
+    if content[:2] == b"BM" and len(content) >= 26:
+        w = int.from_bytes(content[18:22], "little", signed=True)
+        h = abs(int.from_bytes(content[22:26], "little", signed=True))
+        return {"format": "bmp", "width": w, "height": h, "colorModel": "rgb"}
+    if (
+        content[:4] == b"RIFF"
+        and content[8:12] == b"WEBP"
+        and content[12:16] == b"VP8X"
+    ):
+        w = int.from_bytes(content[24:27], "little") + 1
+        h = int.from_bytes(content[27:30], "little") + 1
+        return {"format": "webp", "width": w, "height": h, "colorModel": "nrgba"}
+    if content[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(content):
+            if content[i] != 0xFF:
+                i += 1
+                continue
+            marker = content[i + 1]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                h = int.from_bytes(content[i + 5 : i + 7], "big")
+                w = int.from_bytes(content[i + 7 : i + 9], "big")
+                return {
+                    "format": "jpeg",
+                    "width": w,
+                    "height": h,
+                    "colorModel": "ycbcr",
+                }
+            i += 2 + int.from_bytes(content[i + 2 : i + 4], "big")
+    return None
 
 
 def _range(header: str, total: int):

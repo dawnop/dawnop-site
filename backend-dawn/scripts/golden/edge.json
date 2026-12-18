@@ -6574,6 +6574,238 @@
    "body": {
     "ok": true
    }
+  },
+  "chat.att.disabled.ask": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.disabled.complete": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments/1/complete",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.disabled.unknown_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/no-such-room/attachments",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.att.settings.get": {
+   "method": "GET",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "max_chars": 1000,
+    "max_links": 3,
+    "source_minute": 20,
+    "source_day": 500,
+    "source_day_bytes": 1048576,
+    "room_minute": 120,
+    "global_minute": 300,
+    "global_day": 20000,
+    "global_day_bytes": 20971520,
+    "stored_bytes": 52428800,
+    "room_token_days": 7,
+    "evidence_days": 30,
+    "retention_days": 30,
+    "max_messages": 5000,
+    "slowmode_public": 3,
+    "slowmode_password": 0,
+    "max_waiters": 300,
+    "max_waiters_per_source": 6,
+    "max_wait_s": 25,
+    "self_delete_minutes": 10,
+    "duplicate_window_s": 60,
+    "guest_create": 0,
+    "listed_password": 0,
+    "join_room_source_minute": 5,
+    "join_room_source_day": 20,
+    "join_source_minute": 20,
+    "join_source_day": 200,
+    "join_room_fail_hour": 20,
+    "join_fail_global_minute": 600,
+    "join_hash_global_minute": 1200,
+    "att_enabled": 0,
+    "att_default_public": 1,
+    "att_default_password": 2,
+    "att_per_message": 4,
+    "att_max_image_bytes": 10485760,
+    "att_max_file_bytes": 20971520,
+    "att_pending_per_member": 8,
+    "att_source_minute": 6,
+    "att_source_day": 50,
+    "att_source_day_bytes": 104857600,
+    "att_room_day_bytes": 524288000,
+    "att_global_day": 1000,
+    "att_global_day_bytes": 2147483648,
+    "att_stored_bytes": 5368709120,
+    "att_upload_ttl_s": 600,
+    "att_draft_hours": 24,
+    "att_evidence_days": 7,
+    "att_url_ttl_hours": 2
+   }
+  },
+  "chat.att.settings.enable": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
+  },
+  "chat.att.room.off": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.room.enable": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 1,
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "attachments": 1,
+    "seq": 8,
+    "last_msg_at": null,
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.att.unconfigured.ask": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 503,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "附件功能未配置"
+   }
+  },
+  "chat.att.unconfigured.complete_unknown": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments/1/complete",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "附件不存在或已完成"
+   }
+  },
+  "chat.att.room.bad_mode": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/1",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "attachments 只能是 0、1 或 2"
+   }
+  },
+  "chat.att.room.disable": {
+   "method": "PUT",
+   "path": "/api/chat/admin/rooms/1",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "id": 1,
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "has_password": false,
+    "pw_changed_at": null,
+    "epoch": 0,
+    "listed": true,
+    "state": "open",
+    "slowmode_s": 0,
+    "retention_days": null,
+    "max_messages": null,
+    "allow_links": true,
+    "attachments": 0,
+    "seq": 9,
+    "last_msg_at": null,
+    "sort_order": 0,
+    "created_at": "<ts>",
+    "updated_at": "<ts>",
+    "messages": 0,
+    "bytes": 0,
+    "today_messages": 0,
+    "online": "<arm>"
+   }
+  },
+  "chat.att.settings.disable": {
+   "method": "PUT",
+   "path": "/api/chat/admin/settings",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "ok": true
+   }
   }
  }
 }

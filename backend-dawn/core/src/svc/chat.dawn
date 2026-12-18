@@ -105,18 +105,18 @@ pub fn validate_client_id(id: String) -> Result[String, Refusal] =
 
 # ---- budgets ----
 
-fn budget(day: Int, source: String) -> Result[(Int, Int, Int, Int), String] !Db !io = {
+pub fn budget(day: Int, source: String) -> Result[(Int, Int, Int, Int), String] !Db !io = {
   let rs = query("select count,bytes,minute,minute_count from chat_budgets where day=? and source=?", [PInt(day), PStr(source)], [ColInt, ColInt, ColInt, ColInt])?
   Ok(match first_row(rs) { Some(r) -> (int_at(r, 0), int_at(r, 1), int_at(r, 2), int_at(r, 3))
     None -> (0, 0, 0, 0) })
 }
 
-fn charge(day: Int, source: String, size: Int, minute: Int) -> Result[Unit, String] !Db !io = {
+pub fn charge(day: Int, source: String, size: Int, minute: Int) -> Result[Unit, String] !Db !io = {
   let _n = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(?,?,1,?,?,1) on conflict(day,source) do update set count=count+1,bytes=bytes+excluded.bytes,minute_count=case when minute=excluded.minute then minute_count+1 else 1 end,minute=excluded.minute", [PInt(day), PStr(source), PInt(size), PInt(minute)])?
   Ok(())
 }
 
-fn minute_full(row: (Int, Int, Int, Int), minute: Int, limit: Int) -> Bool = {
+pub fn minute_full(row: (Int, Int, Int, Int), minute: Int, limit: Int) -> Bool = {
   let (_c, _b, m, mc) = row
   m == minute && mc >= limit
 }

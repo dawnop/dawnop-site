@@ -1,0 +1,130 @@
+# Chat attachments: the rows and the SQL that reads and writes them. The rules
+# (admission, budgets, what counts as an image, who may bind what) live in
+# svc/chat_attach; this module only knows rows. Every state change names the
+# state it expects in its WHERE clause, so a lost race changes nothing and the
+# caller sees it as a zero row count.
+use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, first_map, require_tx}
+use repo/repo_fm.{ledger_insert, representation_params}
+use util/representation.{Published}
+use util/paths.{full}
+
+pub type Att = { id: Int, room_id: Int, message_id: Option[Int], member_digest: String, source_digest: String, key: String, mirror_path: String, name: String, kind: String, declared_size: Int, size: Option[Int], mime: String, width: Option[Int], height: Option[Int], hash: Option[String], state: String, created_at: Int, ready_at: Option[Int], removed_at: Option[Int], removed_by: Option[String], purge_after: Option[Int] }
+
+const COLS: String = "id,room_id,message_id,member_digest,source_digest,key,mirror_path,name,kind,declared_size,size,mime,width,height,hash,state,created_at,ready_at,removed_at,removed_by,purge_after"
+fn cols() -> List[Col] = [ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColInt, ColInt, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColInt]
+
+fn row(r: List[Cell]) -> Att = Att { id = int_at(r, 0), room_id = int_at(r, 1), message_id = opt_int_at(r, 2), member_digest = str_at(r, 3), source_digest = str_at(r, 4), key = str_at(r, 5), mirror_path = str_at(r, 6), name = str_at(r, 7), kind = str_at(r, 8), declared_size = int_at(r, 9), size = opt_int_at(r, 10), mime = str_at(r, 11), width = opt_int_at(r, 12), height = opt_int_at(r, 13), hash = opt_str_at(r, 14), state = str_at(r, 15), created_at = int_at(r, 16), ready_at = opt_int_at(r, 17), removed_at = opt_int_at(r, 18), removed_by = opt_str_at(r, 19), purge_after = opt_int_at(r, 20) }
+
+fn marks(n: Int) -> String = join(map(range(0, n), _i => "?"), ",")
+
+pub fn by_id(id: Int) -> Result[Option[Att], String] !Db !io = {
+  let rs = query("select " ++ COLS ++ " from chat_attachments where id=?", [PInt(id)], cols())?
+  Ok(first_map(rs, row))
+}
+
+## The attachments of these messages, oldest first.
+pub fn of_messages(message_ids: List[Int]) -> Result[List[Att], String] !Db !io =
+  if len(message_ids) == 0 { Ok([]) }
+  else {
+    let rs = query("select " ++ COLS ++ " from chat_attachments where message_id in (" ++ marks(len(message_ids)) ++ ") order by id", map(message_ids, i => PInt(i)), cols())?
+    Ok(map(rs, row))
+  }
+
+## Attachments a member holds in a room that no message carries yet (asked for or finished).
+pub fn unbound_count(room_id: Int, member_digest: String) -> Result[Int, String] !Db !io =
+  scalar_int("select count(*) from chat_attachments where room_id=? and member_digest=? and state in ('pending','ready')", [PInt(room_id), PStr(member_digest)])
+
+## Declared bytes of uploads that were asked for and not finished: the part of the stored
+## ceiling that is promised but not yet in the counter.
+pub fn pending_declared() -> Result[Int, String] !Db !io =
+  scalar_int("select coalesce(sum(declared_size),0) from chat_attachments where state='pending'", [])
+
+## Reserve a row for an upload. The mirror path needs the row id, so it is written in a second step.
+pub fn insert_pending(room_id: Int, member_digest: String, source_digest: String, key: String, name: String, declared: Int, now: Int) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("attachment insert")?
+  let _n = exec("insert into chat_attachments(room_id,member_digest,source_digest,key,mirror_path,name,declared_size,state,created_at) values(?,?,?,?,'',?,?,'pending',?)", [PInt(room_id), PStr(member_digest), PStr(source_digest), PStr(key), PStr(name), PInt(declared), PInt(now)])?
+  last_id()
+}
+
+## Record where the file will appear in the file manager, and the same path in the orphan
+## ledger, so a key that was signed but never finished is found by the sweeper.
+pub fn set_mirror(id: Int, key: String, rel: String) -> Result[Unit, String] !Db !io = {
+  let _t = require_tx("attachment mirror")?
+  let _n = exec("update chat_attachments set mirror_path=? where id=?", [PStr(rel), PInt(id)])?
+  let _l = ledger_insert(key, full(rel))?
+  Ok(())
+}
+
+## Mark a pending row ready with what the bucket reported. Zero when it was no longer pending.
+pub fn mark_ready(id: Int, kind: String, size: Int, mime: String, width: Option[Int], height: Option[Int], hash: String, now: Int) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("attachment ready")?
+  exec("update chat_attachments set state='ready',kind=?,size=?,mime=?,width=?,height=?,hash=?,ready_at=? where id=? and state='pending'", [PStr(kind), PInt(size), PStr(mime), opt_p(width), opt_p(height), PStr(hash), PInt(now), PInt(id)])
+}
+
+fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
+  None -> PNull }
+
+## Drop a row that never became usable (rejected, or never finished) and its ledger entry.
+pub fn discard(id: Int, key: String) -> Result[Unit, String] !Db !io = {
+  let _t = require_tx("attachment discard")?
+  let _n = exec("delete from chat_attachments where id=? and state in ('pending','ready') and message_id is null", [PInt(id)])?
+  let _l = exec("delete from pending_uploads where key=?", [PStr(key)])?
+  Ok(())
+}
+
+## The files-table row that makes the attachment visible to the file manager. A plain
+## insert, never an upsert: the unique path index turns any collision into an error
+## instead of an overwrite.
+pub fn insert_mirror(rel: String, key: String, mime: String, size: Int, representation: Published) -> Result[Unit, String] !Db !io = {
+  let _t = require_tx("attachment mirror insert ${rel}")?
+  let n = exec("insert into files (path, is_dir, key, content_type, size, created_at, updated_at,representation_kind,representation_key,representation_profile,representation_etag,representation_last_modified_s) values (?, 0, ?, ?, ?, datetime('now'), datetime('now'),?,?,?,?,?)",
+    [PStr(rel), PStr(key), PStr(mime), PInt(size)] ++ representation_params(representation, key, size)?)?
+  if n == 1 { Ok(()) } else { Err("attachment mirror insert count changed: ${rel}") }
+}
+
+## Does a file-manager row still hold this object? The attachment is usable only while it does.
+pub fn mirrored(key: String) -> Result[Bool, String] !Db !io =
+  Ok(scalar_int("select count(*) from files where key=?", [PStr(key)])? > 0)
+
+## Which of these keys still have a file-manager row.
+pub fn mirrored_keys(keys: List[String]) -> Result[List[String], String] !Db !io =
+  if len(keys) == 0 { Ok([]) }
+  else {
+    let rs = query("select key from files where key in (" ++ marks(len(keys)) ++ ")", map(keys, k => PStr(k)), [ColStr])?
+    Ok(map(rs, r => str_at(r, 0)))
+  }
+
+pub fn blocked(hash: String) -> Result[Bool, String] !Db !io =
+  Ok(scalar_int("select count(*) from chat_blocked_hashes where hash=?", [PStr(hash)])? > 0)
+
+## Attach a ready attachment to a message. Zero when it was not ready, not unbound, or not theirs.
+pub fn bind(id: Int, room_id: Int, member_digest: String, message_id: Int) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("attachment bind")?
+  exec("update chat_attachments set state='linked',message_id=? where id=? and room_id=? and member_digest=? and state='ready' and message_id is null", [PInt(message_id), PInt(id), PInt(room_id), PStr(member_digest)])
+}
+
+## Has this member, in the last `since` seconds window, already sent the same text with the
+## same files (compared by content hash, so a re-upload of one picture counts as the same)?
+## A text-only message matches only earlier messages that carried nothing.
+pub fn posted_same_since(room_id: Int, member_digest: String, body: String, hashes: List[String], since: Int) -> Result[Bool, String] !Db !io = {
+  let n = len(hashes)
+  let base = "select count(*) from chat_messages m where m.room_id=? and m.member_digest=? and m.kind='msg' and m.deleted_at is null and m.body=? and m.created_at>=? and (select count(*) from chat_attachments a where a.message_id=m.id)=?"
+  let ps: List[SqlV] = [PInt(room_id), PStr(member_digest), PStr(body), PInt(since), PInt(n)]
+  if n == 0 { Ok(scalar_int(base, ps)? > 0) }
+  else {
+    let sql = base ++ " and (select count(distinct a.hash) from chat_attachments a where a.message_id=m.id and a.hash in (" ++ marks(n) ++ "))=" ++ to_string(n)
+    Ok(scalar_int(sql, ps ++ map(hashes, h => PStr(h)))? > 0)
+  }
+}
+
+## Add to (or take from) the attachment byte counter; the row lives in chat_budgets like the message one.
+pub fn add_stored(delta: Int) -> Result[Unit, String] !Db !io = {
+  let _n = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,max(?,0),0,0) on conflict(day,source) do update set bytes=max(bytes+?,0)", [PInt(delta), PInt(delta)])?
+  Ok(())
+}
+
+pub fn stored_bytes() -> Result[Int, String] !Db !io = {
+  let rs = query("select bytes from chat_budgets where day=0 and source='att-stored'", [], [ColInt])?
+  Ok(match get(rs, 0) { Some(r) -> int_at(r, 0)
+    None -> 0 })
+}

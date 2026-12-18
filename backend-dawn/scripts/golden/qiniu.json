@@ -3373,6 +3373,645 @@
    ],
    "code_not_stored_here": true
   },
+  "chat.att.off.by_default": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.off.complete": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments/1/complete",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.off.room_shows_none": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "state": "open",
+    "slowmode_s": 30,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": null,
+    "online": null,
+    "attachments": 0
+   }
+  },
+  "chat.att.room_off": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.setup.board_images": {
+   "status": 200,
+   "attachments": 1
+  },
+  "chat.att.setup.mode_range": {
+   "status": 422
+  },
+  "chat.att.setup.vault": {
+   "status": 201,
+   "attachments": 2,
+   "kind": "password"
+  },
+  "chat.att.room_shows_mode": {
+   "method": "GET",
+   "path": "/api/chat/rooms/board",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "board",
+    "name": "留言板",
+    "topic": "留下你想说的话",
+    "kind": "public",
+    "state": "open",
+    "slowmode_s": 30,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": null,
+    "online": null,
+    "attachments": 1,
+    "attachment_limits": {
+     "per_message": 4,
+     "max_image_bytes": 100000,
+     "max_file_bytes": 200000
+    }
+   }
+  },
+  "chat.att.ask.unknown_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/no-such/attachments",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.att.ask.password_room_no_token": {
+   "method": "POST",
+   "path": "/api/chat/rooms/vault/attachments",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.att.ask.no_key": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "缺少成员密钥"
+   }
+  },
+  "chat.att.ask.bad_key": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "成员密钥格式无效"
+   }
+  },
+  "chat.att.ask.key_twice": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "X-Chat-Key 只能出现一次"
+   }
+  },
+  "chat.att.ask.not_json": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "expected a string key in object at offset 1"
+   }
+  },
+  "chat.att.ask.size_type": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "size 必须是整数"
+   }
+  },
+  "chat.att.ask.no_size": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "size 必须是整数"
+   }
+  },
+  "chat.att.ask.size_zero": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "size 必须是正整数"
+   }
+  },
+  "chat.att.ask.body_too_big": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 413,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "request body exceeds 2048 bytes"
+   }
+  },
+  "chat.att.ask.name_path": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "文件名不能包含 / 或 \\"
+   }
+  },
+  "chat.att.ask.name_blank": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "名称不能以空白开头或结尾"
+   }
+  },
+  "chat.att.ask.name_svg": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "不支持的文件类型"
+   }
+  },
+  "chat.att.ask.name_html": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "不支持的文件类型"
+   }
+  },
+  "chat.att.ask.name_exe": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "不支持的文件类型"
+   }
+  },
+  "chat.att.ask.name_bidi": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "文件名不能含控制字符或不可见字符"
+   }
+  },
+  "chat.att.ask.name_empty": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "文件名不能为空"
+   }
+  },
+  "chat.att.ask.hint_bad": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "kind_hint 只能是 image 或 file"
+   }
+  },
+  "chat.att.ask.file_in_image_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "这个房间不能发送附件"
+   }
+  },
+  "chat.att.ask.too_big": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments",
+   "status": 413,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "文件太大（上限 100000 字节）"
+   }
+  },
+  "chat.att.ask.refusals_wrote_nothing": {
+   "rows_added": 0
+  },
+  "chat.att.ask.ok": {
+   "status": 201,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "attachment_id": 1,
+    "key": "<key>",
+    "token": "<upload-token>",
+    "expires_at": "<deadline>",
+    "up_host": "<fake-qiniu>"
+   },
+   "body_fields": [
+    "attachment_id",
+    "expires_at",
+    "key",
+    "token",
+    "up_host"
+   ]
+  },
+  "chat.att.credential": {
+   "scope_is_the_key": true,
+   "key_under_chat": true,
+   "insert_only": 1,
+   "fsize_limit_is_the_declared_size": true,
+   "images_only": "image/*",
+   "lives_ten_minutes": true,
+   "expires_at_is_the_deadline": true
+  },
+  "chat.att.ask.rows": {
+   "attachment_row": [
+    "pending",
+    "",
+    78,
+    "chat/board/<yyyy-mm>/<id>-截图 1.png",
+    1,
+    1
+   ],
+   "ledger_path_is_the_mirror_path": [
+    "qiniu://chat/board/<yyyy-mm>/<id>-截图 1.png"
+   ],
+   "mirror_row_yet": 0
+  },
+  "chat.att.complete.before_upload": {
+   "status": 409,
+   "body": {
+    "detail": "文件还没有上传完成"
+   }
+  },
+  "chat.att.upload.over_the_declared_size": {
+   "status": 413
+  },
+  "chat.att.upload.ok": {
+   "status": 200
+  },
+  "chat.att.upload.twice": {
+   "status": 614
+  },
+  "chat.att.complete.other_member": {
+   "status": 404,
+   "body": {
+    "detail": "附件不存在或已完成"
+   }
+  },
+  "chat.att.complete.other_room": {
+   "status": 404,
+   "body": {
+    "detail": "附件不存在或已完成"
+   }
+  },
+  "chat.att.complete.no_such_id": {
+   "status": 404,
+   "body": {
+    "detail": "附件不存在或已完成"
+   }
+  },
+  "chat.att.complete.image": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "id": 1,
+    "kind": "image",
+    "name": "截图 1.png",
+    "size": 78,
+    "width": 16,
+    "height": 8,
+    "thumb_url": "<fake-qiniu>/chat/<key>?imageView2/2/w/480/h/480/format/webp/q/80/strip&e=<deadline>&token=<signature>",
+    "view_url": "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/webp/q/85/strip&e=<deadline>&token=<signature>",
+    "download_url": "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/jpg/q/90/strip&attname=%E6%88%AA%E5%9B%BE%201.jpg&e=<deadline>&token=<signature>",
+    "urls_expire_at": "<deadline>"
+   }
+  },
+  "chat.att.complete.what_the_bucket_was_asked": {
+   "calls": [
+    {
+     "op": "stat",
+     "key": "<key>"
+    },
+    {
+     "op": "imageInfo",
+     "ok": true,
+     "key": "<key>"
+    },
+    {
+     "op": "head",
+     "outcome": "full",
+     "key": "<key>"
+    }
+   ]
+  },
+  "chat.att.complete.mirror": {
+   "files_row": [
+    [
+     "chat/board/<yyyy-mm>/<id>-截图 1.png",
+     78,
+     "application/octet-stream",
+     0
+    ]
+   ],
+   "ledger_rows_left": 0,
+   "state": [
+    "ready",
+    "image",
+    78,
+    16,
+    8
+   ],
+   "hash_is_the_buckets": true,
+   "directories": [
+    "chat",
+    "chat/board"
+   ]
+  },
+  "chat.att.complete.twice": {
+   "status": 404,
+   "body": {
+    "detail": "附件不存在或已完成"
+   }
+  },
+  "chat.att.read.urls_work": {
+   "fetched": {
+    "thumb_url": {
+     "status": 200,
+     "content_type": "image/webp",
+     "disposition": null,
+     "is_the_original": true
+    },
+    "view_url": {
+     "status": 200,
+     "content_type": "image/webp",
+     "disposition": null,
+     "is_the_original": true
+    },
+    "download_url": {
+     "status": 200,
+     "content_type": "image/webp",
+     "disposition": "attachment",
+     "is_the_original": true
+    }
+   },
+   "fops_served": [
+    [
+     "imageView2",
+     true
+    ],
+    [
+     "imageView2",
+     true
+    ],
+    [
+     "imageView2",
+     true
+    ]
+   ]
+  },
+  "chat.att.read.original_url_is_not_signed_for_anyone": {
+   "status": 401
+  },
+  "chat.att.read.edited_fop_is_refused": {
+   "status": 401
+  },
+  "chat.att.html_as_jpg.picture_room": {
+   "upload_status": 403,
+   "complete_status": 409,
+   "complete_body": {
+    "detail": "文件还没有上传完成"
+   },
+   "policy_images_only": "image/*",
+   "object_in_bucket": false
+  },
+  "chat.att.html_as_jpg.files_room": {
+   "policy_images_only": null,
+   "upload_status": 200,
+   "complete_status": 422,
+   "complete_body": {
+    "detail": "不支持的文件类型"
+   },
+   "image_service_asked": [
+    false
+   ],
+   "row_gone": 0,
+   "ledger_gone": 0,
+   "object_deleted": true,
+   "no_mirror_row": 0
+  },
+  "chat.att.svg.is_never_an_image": {
+   "complete_status": 200,
+   "kind": "file",
+   "has_view_url": false,
+   "has_thumb_url": false,
+   "download_has_attname": true,
+   "download_has_no_fop": true
+  },
+  "chat.att.complete.file": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "id": 5,
+    "kind": "file",
+    "name": "讲义.pdf",
+    "size": 45,
+    "mime": "application/octet-stream",
+    "download_url": "<fake-qiniu>/chat/<key>?attname=%E8%AE%B2%E4%B9%89.pdf&e=<deadline>&token=<signature>",
+    "urls_expire_at": "<deadline>"
+   }
+  },
+  "chat.att.read.file_download": {
+   "status": 200,
+   "disposition": "attachment",
+   "bytes_match": true
+  },
+  "chat.att.ask.allowed_file": {
+   "status": 201
+  },
+  "chat.att.complete.size_mismatch": {
+   "status": 422,
+   "body": {
+    "detail": "上传的文件大小与声明不符"
+   },
+   "object_deleted": true,
+   "row_gone": 0
+  },
+  "chat.att.complete.blocked_hash": {
+   "status": 422,
+   "body": {
+    "detail": "该文件不允许发送"
+   },
+   "object_deleted": true
+  },
+  "chat.att.complete.bucket_down_keeps_the_slot": {
+   "status": 502,
+   "body": {
+    "detail": "对象存储暂时不可用，请稍后重试"
+   },
+   "still_pending": "pending",
+   "ledger_kept": 1
+  },
+  "chat.att.complete.retry_succeeds": {
+   "status": 200,
+   "kind": "image"
+  },
+  "chat.att.vault.ask_without_token": {
+   "method": "POST",
+   "path": "/api/chat/rooms/vault/attachments",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.att.vault.ask_with_token": {
+   "status": 201,
+   "images_only": null
+  },
+  "chat.att.vault.complete_without_token": {
+   "status": 401,
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.att.vault.complete_with_token": {
+   "status": 200,
+   "kind": "file"
+  },
+  "chat.att.ledger": {
+   "ready_attachments_all_in_files": true,
+   "ready_attachments_none_in_ledger": true,
+   "unfinished_slot_in_ledger": 1,
+   "unfinished_slot_not_in_files": 0
+  },
   "k2.dav-three-methods": {
    "assertions": "PASS"
   },
