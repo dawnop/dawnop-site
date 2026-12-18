@@ -6,7 +6,7 @@ burned the same 148 minutes of runner time as a compiler bump. This maps the
 changed paths of a pull request to four booleans that the workflow reads:
 
     dawn    backend-dawn and everything its jobs build or compare against
-    py      python-backend, backup-mutants (frozen FastAPI, ruff over every .py, backup tests)
+    py      python-backend, backup-mutants (frozen FastAPI, ruff over every .py, tooling tests)
     fe      frontend
     client  dawnnet (Go)
 
@@ -45,6 +45,7 @@ RULES = [
     # that build and run real Dawn code and read the deploy scripts.
     (r"^backend/", {"py"}),
     (r"^deploy/", {"py"}),
+    (r"^config/", {"py"}),
     (r"^pyproject\.toml$", {"py"}),
     (r"\.py$", {"py"}),
     (r"^backend-dawn/(core|app|deploy)/", {"py"}),
@@ -101,6 +102,7 @@ CASES = [
     ("scripts/fetch-dawn.sh", {"dawn", "py"}),
     ("backend/app/main.py", {"py"}),
     ("deploy/README.md", {"py"}),
+    ("config/.env.example", {"py"}),
     ("pyproject.toml", {"py"}),
     ("scripts/check_config_defaults.py", {"py"}),
     ("client/scripts/third_party.py", {"client", "py"}),

@@ -436,7 +436,7 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `.py` 任意位置（ruff）、`backend-dawn/{core,app,deploy}`（配置默认值比对、备份测试）都会带上它。
   **`backend-dawn/deploy/deploy_native.py` 按名字核对 CI 的 job**（含矩阵腿的完整名字，如
   `native-acceptance (sqlite-ttl)`），改 job 名或拆腿要同改它、`deploy-native.sh` 里的 blob 钉与
-  `backend/tests/test_native_deploy_proxy.py`。同一 PR 的新推送会取消上一轮（`concurrency`），main 与手动触发不取消。
+  `tests/test_native_deploy_proxy.py`。同一 PR 的新推送会取消上一轮（`concurrency`），main 与手动触发不取消。
 - **本地 hook（每台开发机装一次）**：`git config core.hooksPath .githooks`（`.githooks/` 已入库）。
   三个 hook 都是把 CI 的红灯提前、省一次往返，临时跳过 `git commit/push --no-verify`：
   `pre-commit`（身份守卫，`--allow-offline` 容离线）、`commit-msg`（Claude 署名守卫）、`pre-push`（身份守卫，严格在线）。

@@ -1,7 +1,7 @@
-"""下载 wangfenjin/simple 中文分词扩展到 backend/extensions/。
+"""下载 wangfenjin/simple 中文分词扩展到 config/extensions/。
 
-用法（在 backend/ 下）：
-    python scripts/fetch_simple_ext.py
+用法（仓库根）：
+    python3 scripts/fetch_simple_ext.py
 
 按当前系统/架构选对应的预编译库，只取共享库本体（不含 jieba 词典——本项目仅用
 simple_query，字级 + 拼音，不启用 jieba）。生产（Ubuntu 22.04 x86-64）上直接跑本脚本即可。
@@ -28,7 +28,7 @@ _ASSETS = {
     ("Windows", "x86_64"): "libsimple-windows-x64.zip",
 }
 
-DEST = Path(__file__).resolve().parent.parent / "extensions"
+DEST = Path(__file__).resolve().parent.parent / "config" / "extensions"
 
 
 def main() -> None:

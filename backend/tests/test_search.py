@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-_EXT = Path(__file__).resolve().parents[1] / "extensions" / "libsimple"
+_EXT = Path(__file__).resolve().parents[2] / "config" / "extensions" / "libsimple"
 
 
 def _ext_present() -> bool:

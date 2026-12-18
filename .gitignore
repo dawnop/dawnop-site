@@ -3,14 +3,16 @@
 *.env
 !*.env.example
 backend/.env
+config/.env
 
 # ---- Databases ----
 *.db
 *.sqlite
 *.sqlite3
 
-# ---- 中文分词扩展二进制（各平台自行下载，见 backend/extensions/README.md）----
+# ---- 中文分词扩展二进制（各平台自行下载，见 config/extensions/README.md）----
 backend/extensions/libsimple.*
+config/extensions/libsimple.*
 
 # ---- Python ----
 __pycache__/

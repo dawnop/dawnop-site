@@ -179,8 +179,8 @@ chmod 600 .env
 **libsimple**（中文分词，写 `articles` 必须有它——FTS 触发器用 `tokenize='simple'`）：
 ```bash
 # 服务器连不上 GitHub releases，fetch_simple_ext.py 在上面跑不通 → 本地下好再传
-python backend/scripts/fetch_simple_ext.py        # 本地（若本地也连不上，手动下 linux 版）
-scp backend/extensions/libsimple.so <user>@<server>:/opt/dawnop/backend/extensions/
+python3 scripts/fetch_simple_ext.py        # 本地（若本地也连不上，手动下 linux 版）
+scp config/extensions/libsimple.so <user>@<server>:/opt/dawnop/backend/extensions/
 ```
 
 **装 uvicorn 的 systemd 单元**（现在就装：它是回滚目标，不装的话第 3 步的
@@ -440,7 +440,7 @@ curl -s -H "X-Rollback-Probe: $(sudo cat /opt/dawnop/backend/.rollback-probe)" \
 `PRAGMA integrity_check` 结果与所有 FTS5 的 `integrity-check`（rank=1，同时验证外部正文）。
 任何失败都不压缩、不发布、不轮转；不运行 migrate，不修改源库日志模式。
 
-判词在 `backend/tests/test_backup_db.py`，同一组真库判词运行 JVM/native 两臂；
+判词在 `tests/test_backup_db.py`，同一组真库判词运行 JVM/native 两臂；
 负控在 `scripts/backup_db_mutants.py`，只改带哨兵的隔离副本。
 方案比较见 [`backup-engine-design.md`](../docs/backup-engine-design.md)。
 
