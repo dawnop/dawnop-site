@@ -1,0 +1,11 @@
+# Files whose change can change this harness's verdict. Derived, then
+# checked by `mutant_anchors.py --check`; regenerate with `--write`.
+shards=1
+backend-dawn/app/jvm/src/util/http_jvm.dawn
+backend-dawn/core/src/api/api_fm.dawn
+backend-dawn/core/src/api/webdav.dawn
+backend-dawn/core/src/util/http.dawn
+backend-dawn/test/jvm/api/api_fm.dawn
+backend-dawn/test/jvm/api/webdav.dawn
+backend-dawn/test/jvm/svc/files.dawn
+backend-dawn/test/jvm/util/http_jvm.dawn

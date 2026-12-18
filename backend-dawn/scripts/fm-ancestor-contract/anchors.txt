@@ -1,0 +1,24 @@
+# Files whose change can change this harness's verdict. Derived, then
+# checked by `mutant_anchors.py --check`; regenerate with `--write`.
+shards=6
+backend-dawn/core/src/api/api_fm.dawn
+backend-dawn/core/src/api/webdav.dawn
+backend-dawn/core/src/config.dawn
+backend-dawn/core/src/db/sql.dawn
+backend-dawn/core/src/qiniu/rs.dawn
+backend-dawn/core/src/repo/repo_fm.dawn
+backend-dawn/core/src/svc/files.dawn
+backend-dawn/core/src/util/jsonread.dawn
+backend-dawn/core/src/util/multipart.dawn
+backend-dawn/core/src/util/paths.dawn
+backend-dawn/scripts/contract_qiniu.py
+backend-dawn/scripts/contract_run.py
+backend-dawn/test/core/config.dawn
+backend-dawn/test/core/util/multipart.dawn
+backend-dawn/test/core/util/paths.dawn
+backend-dawn/test/jvm/api/api_fm.dawn
+backend-dawn/test/jvm/api/webdav.dawn
+backend-dawn/test/jvm/db/jdbc.dawn
+backend-dawn/test/jvm/qiniu/rs.dawn
+backend-dawn/test/jvm/repo/repo_fm.dawn
+backend-dawn/test/jvm/svc/files.dawn

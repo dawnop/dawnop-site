@@ -409,8 +409,13 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   > 也就不再省墙钟时间。上限的具体数字与这笔账记在 ci.yml 里，改分片数以那儿为准。
   > **这个数以前一直少算一个**（`mutants-complete` 没被数进去，两处都写「另外四个」），
   > 2026-08-15 按 GitHub API 逐次核实后改正：`30c7e79` 21、`52879b2` 22、`8c0046b` 23。
-  > **新增 harness 不必改覆盖检查器**：`mutants_coverage.py` 的期望集合是从
-  > `scripts/*/matrix.txt` 问树要的，但 ci.yml 的矩阵要手加一行，漏加会被它点名报红。
+  > **新增 harness 不必改覆盖检查器，也不必改 ci.yml**：`mutants_coverage.py` 的期望集合是从
+  > `scripts/*/matrix.txt` 问树要的；ci.yml 的 `mutants` 矩阵由 `ci_changes.py` 生成，分片数写在
+  > 该 harness 的 `anchors.txt`（`shards=N` + 它依赖的文件，`mutant_anchors.py --check` 与 mutate.py /
+  > matrix.txt / run.sh 对账，`--write` 重新生成）。**PR 上只跑锚点有改动的 harness**
+  > （锚点 = 被变异的源码、断言所在的测试、run.sh 调的脚本，及它们 `use` 的全部模块；工具链钉、
+  > 共享 runner、未知路径、已删除的源文件一律全跑）。push main 与手动触发永远全矩阵，
+  > `mutants_coverage.py` 对非 PR 事件拒收选集。
 - **按路径裁剪（仅 PR）**：`changes` job 跑 `scripts/ci_changes.py`，由改动文件算出 `dawn` / `py` / `fe` /
   `client` 四个布尔，被裁掉的 job 显示为 skipped（GitHub 视为通过，分支保护目前没有 required checks）。
   push main 与手动触发永远全量：部署产物与变异体对账只信全量运行。**路径没被任何规则认出就全量**，
