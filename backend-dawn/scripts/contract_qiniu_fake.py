@@ -433,10 +433,17 @@ class Handler(BaseHTTPRequestHandler):
                     "fsize": len(self.bucket.objects[k]["content"]),
                     "mimeType": self.bucket.objects[k]["mime"],
                     # 100 ns ticks; objects without a recorded upload time are old
-                    "putTime": int(
-                        self.bucket.objects[k].get("put_time", OLD_PUT) * 10_000_000
-                    ),
                     "type": 0,
+                    **(
+                        {}
+                        if self.bucket.objects[k].get("put_time", OLD_PUT) is None
+                        else {
+                            "putTime": int(
+                                self.bucket.objects[k].get("put_time", OLD_PUT)
+                                * 10_000_000
+                            )
+                        }
+                    ),
                 }
                 for k in page
             ]

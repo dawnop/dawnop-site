@@ -150,7 +150,8 @@ fn list_all(q: Qiniu, rsf_host: String) -> Result[List[Remote], String] !Upstrea
 }
 
 ## Full mode: every bucket object that no file row references and that is older
-## than the grace period (newer ones may be uploads in flight).
+## than the grace period (newer ones may be uploads in flight). An object whose
+## putTime is missing or malformed has an unknown age and is skipped.
 pub fn plan_full(db: DbConfig, q: Qiniu, rsf_host: String, grace_s: Int, now_s: Int) -> Result[Plan, String] !Upstream !io = {
   let known = with_db(without_extension(db), () => query("select key from files where key is not null", [], [ColStr]))?
   if len(known) == 0 {
@@ -159,7 +160,7 @@ pub fn plan_full(db: DbConfig, q: Qiniu, rsf_host: String, grace_s: Int, now_s: 
   let registered = set.from(map(known, r => str_at(r, 0)))
   let remote = list_all(q, rsf_host)?
   let stale = with_db(without_extension(db), () => scalar_int("select count(*) from pending_uploads p where exists (select 1 from files f where f.key = p.key)", []))?
-  let orphans = filter(remote, o => not set.has(registered, o.key) && o.put_s <= now_s - grace_s)
+  let orphans = filter(remote, o => not set.has(registered, o.key) && o.put_s > 0 && o.put_s <= now_s - grace_s)
   Ok(Plan { full = true, orphans = map(orphans, o => Orphan { key = o.key, size = o.size }), stale_rows = stale, scanned = len(remote) })
 }
 

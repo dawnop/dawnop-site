@@ -58,7 +58,7 @@ fn with_bucket[T](seen: String, delete_status: Int, body: fn() -> T !Upstream !i
       } else if str.contains(req.url, "/list?") {
         test_support.log_add(seen, "list")
         if str.contains(req.url, "marker=m2") {
-          Ok(HttpResp { status = 200, body = "{\"items\":[{\"key\":\"page2-old\",\"fsize\":7,\"putTime\":${(NOW - 3 * GRACE) * 10000000}}]}" })
+          Ok(HttpResp { status = 200, body = "{\"items\":[{\"key\":\"page2-old\",\"fsize\":7,\"putTime\":${(NOW - 3 * GRACE) * 10000000}},{\"key\":\"no-time\",\"fsize\":1},{\"key\":\"bad-time\",\"fsize\":1,\"putTime\":\"soon\"}]}" })
         } else {
           Ok(HttpResp { status = 200, body = "{\"marker\":\"m2\",\"items\":[{\"key\":\"reg\",\"fsize\":1,\"putTime\":${(NOW - 3 * GRACE) * 10000000}},{\"key\":\"stray\",\"fsize\":5,\"putTime\":${(NOW - 2 * GRACE) * 10000000}},{\"key\":\"fresh\",\"fsize\":2,\"putTime\":${(NOW - 60) * 10000000}}]}" })
         }
@@ -115,7 +115,7 @@ test "full mode lists every page and keeps registered and recent objects" {
   let p = with_bucket(seen, 200, () => must(plan_full(db, creds(), "http://rsf.test", GRACE, NOW)))
   assert test_support.log_read(seen) == "list;list;"
   assert keys(p) == ["stray", "page2-old"]
-  assert p.scanned == 4
+  assert p.scanned == 6
   assert map(p.orphans, o => o.size) == [5, 7]
 }
 

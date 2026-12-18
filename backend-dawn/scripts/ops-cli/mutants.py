@@ -113,6 +113,14 @@ MUTANTS += [
         "sweep-orphans --full defaults to a dry run too",
     ),
     (
+        "sweep-full-treats-missing-put-time-as-old",
+        "sweep",
+        "core/src/svc/orphans.dawn",
+        "o.put_s > 0 &&",
+        "",
+        "sweep-orphans --full defaults to a dry run too",
+    ),
+    (
         "sweep-full-accepts-empty-registry",
         "sweep",
         "core/src/svc/orphans.dawn",
