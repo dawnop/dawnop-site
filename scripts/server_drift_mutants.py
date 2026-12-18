@@ -22,7 +22,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-BACKEND = REPO
 TEST_FILE = "tests/test_server_drift.py"
 DRIFT = REPO / "scripts" / "check_server_drift.py"
 
@@ -125,26 +124,6 @@ MUTANTS: list[tuple[str, str, Callable[[str], str], set[str]]] = [
         },
     ),
     (
-        "remote-script-keeps-pycache",
-        "远端不排除 __pycache__/*.pyc，55 个 .pyc 变成 55 处假漂移",
-        sub("! -path '*/__pycache__/*' ! -name '*.pyc' ", ""),
-        {"test_remote_script_excludes_pycache"},
-    ),
-    (
-        "repo-side-keeps-the-backend-prefix",
-        "仓库侧的键带上 backend/ 前缀，与服务器布局对不上（全缺 + 全多）",
-        sub(
-            'expected["fastapi-app"][rel[len("backend/") :]]',
-            'expected["fastapi-app"][rel]',
-        ),
-        # 「三个文件在不在 manifest 里」那条也会红：它按服务器布局的键去找，
-        # 前缀一变就都找不到。两条查的是同一件事的两面，一起红是对的。
-        {
-            "test_repo_side_maps_backend_app_onto_the_server_layout",
-            "test_the_three_files_that_were_missing_in_production_are_in_the_manifest",
-        },
-    ),
-    (
         "backup-group-not-registered",
         "manifest 里没有 unit:dawnop-backup 这一组（= #263 装的东西没人盯）",
         sub('    "unit:dawnop-backup": "库备份的 service + timer（#263）",\n', ""),
@@ -157,8 +136,6 @@ MUTANTS: list[tuple[str, str, Callable[[str], str], set[str]]] = [
             "test_backup_timer_missing_on_server_is_reported",
             "test_an_unknown_script_under_opt_dawnop_is_reported",
             "test_backup_script_edited_on_the_server_is_reported",
-            "test_repo_side_maps_backend_app_onto_the_server_layout",
-            "test_the_three_files_that_were_missing_in_production_are_in_the_manifest",
         },
     ),
     (
@@ -177,9 +154,7 @@ MUTANTS: list[tuple[str, str, Callable[[str], str], set[str]]] = [
     (
         "backup-hashes-the-wrong-repo-file",
         "键对、哈希取自 deploy/ 下另一个文件——比对的不再是这三样的正本",
-        sub(
-            FROM_DEPLOY_LOOP, FROM_DEPLOY_LOOP.replace("name)", '"deploy-fastapi.sh")')
-        ),
+        sub(FROM_DEPLOY_LOOP, FROM_DEPLOY_LOOP.replace("name)", '"gzip.conf")')),
         # 只有「哈希得等于正本」那条能看见：键没变，三个方向的判词两边同源，照绿。
         {"test_the_backup_pieces_installed_by_263_are_in_the_manifest"},
     ),
@@ -215,7 +190,7 @@ def run_tests() -> tuple[set[str], int]:
             "-p",
             "no:cacheprovider",
         ],
-        cwd=BACKEND,
+        cwd=REPO,
         capture_output=True,
         text=True,
     )

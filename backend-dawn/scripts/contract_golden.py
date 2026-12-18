@@ -4,16 +4,13 @@
 Why these scripts changed shape
 -------------------------------
 They were written during M6 as *differential* harnesses: fire the same request
-at Dawn (:8001) and FastAPI (:8000) and diff the answers. That needed two
-backends up at once, so CI never ran them — and `backend/` is frozen, so the
-reference was going to rot. The case lists, though, are the only byte-level
+at Dawn (:8001) and the Python FastAPI backend (since retired) and diff the
+answers. That needed two backends up at once, so CI never ran them. The case lists, though, are the only byte-level
 record of this API's wire shape; M6 cut production over on their evidence.
 
 So the reference moved from "the other process" to "a file in git". One backend
 plus a pinned fixture reproduces the same request set, and the expected answers
-are reviewable in a diff. The scripts still work against FastAPI (`--base
-http://127.0.0.1:8000`): the golden is the contract, and either backend may be
-held to it.
+are reviewable in a diff. The golden is the contract.
 
 What this module enforces
 -------------------------

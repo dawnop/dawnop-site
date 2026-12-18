@@ -1,6 +1,5 @@
 """Run a local rollback matrix with pinned engines and real application adapters."""
 
-import ast
 import hashlib
 import os
 import selectors
@@ -9,6 +8,15 @@ import subprocess
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[2]
+
+
+# The article FTS triggers deployed in production, verbatim (formerly read from
+# the retired FastAPI tree's search.py).
+TRIGGERS = [
+    "\n    CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN\n        INSERT INTO article_fts(rowid, title, summary, content)\n        VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content, ''));\n    END\n    ",
+    "\n    CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN\n        INSERT INTO article_fts(article_fts, rowid, title, summary, content)\n        VALUES ('delete', old.id, coalesce(old.title, ''), coalesce(old.summary, ''), coalesce(old.content, ''));\n    END\n    ",
+    "\n    CREATE TRIGGER IF NOT EXISTS articles_fts_au AFTER UPDATE ON articles BEGIN\n        INSERT INTO article_fts(article_fts, rowid, title, summary, content)\n        VALUES ('delete', old.id, coalesce(old.title, ''), coalesce(old.summary, ''), coalesce(old.content, ''));\n        INSERT INTO article_fts(rowid, title, summary, content)\n        VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content, ''));\n    END\n    ",
+]
 
 
 def run(argv, env):
@@ -84,16 +92,7 @@ def matrix(work, dawn, dawnc, fixture, fixtures, env):
             ],
             current,
         )
-    # Read the existing deployed trigger definitions without importing the frozen backend.
-    tree = ast.parse((BACKEND.parent / "backend/app/core/search.py").read_text())
-    triggers = next(
-        ast.literal_eval(node.value)
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(t, ast.Name) and t.id == "_CREATE_TRIGGERS" for t in node.targets
-        )
-    )
+    triggers = TRIGGERS
     # Seed via the pinned native engine, including real production article schema.
     import ctypes
 

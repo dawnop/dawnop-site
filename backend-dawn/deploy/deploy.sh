@@ -6,7 +6,7 @@
 # `backend-dawn-<sha>`. This script pulls that exact artifact, so what runs in
 # production is what CI tested, from a known commit.
 #
-# Run as root from the laptop (same convention as rollback-to-fastapi.sh) — it
+# Run as root from the laptop — it
 # installs code the service must not be able to rewrite, and restarts the unit:
 #   ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh        # latest green main
 #   ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh <sha>  # a specific commit

@@ -7,7 +7,7 @@
 
 - 搜索**已发布**文章的标题 / 摘要 / 正文，按相关度排序，返回高亮片段。
 - 中文为主，兼顾英文、代码符号（如 `CUDA`、`bitonic`）。
-- 部署环境：**单台 4 核 4G**，同机还跑着 FastAPI + Nginx + 前端静态，数据库是 **SQLite（无 Alembic）**。
+- 部署环境：**单台 4 核 4G**，同机还跑着后端 + Nginx + 前端静态，数据库是 **SQLite（无 Alembic）**。
   → 内存预算紧张，**不愿为搜索单独常驻一个重进程**。
 - 文章数量级：几十~几百篇（个人博客），不是大规模语料。
 
@@ -46,7 +46,7 @@ FTS5 自带 `trigram`，但对中文有硬伤；社区常用 wangfenjin/simple �
 
 对个人博客这种「宁可多召回、不要漏」的场景非常合适。**故只启用 `simple_query`，不启用 jieba**。
 
-## 3. 后端设计（`backend/app/core/search.py`）
+## 3. 后端设计（`backend-dawn/core/src/svc/search.dawn`；原 Python 实现已退役，下文细节是其设计依据）
 
 ### 3.1 索引：FTS5 外部内容表
 
@@ -83,7 +83,7 @@ simple 扩展可用 ?  → 用 simple
 ### 3.3 扩展加载（`app/database.py`）
 
 - 对每条 SQLite 连接的 `connect` 事件 `enable_load_extension(True)` + `load_extension(path)`。
-- 路径默认 `backend/extensions/libsimple`（**不带后缀**，SQLite 按平台自动补 `.so`/`.dylib`/`.dll`，
+- 路径默认 `config/extensions/libsimple`（**不带后缀**，SQLite 按平台自动补 `.so`/`.dylib`/`.dll`，
   一个配置值跨平台通用）；可用 `.env` 的 `SIMPLE_EXTENSION_PATH` 覆盖。
 - 缺文件 / 环境不支持 `load_extension` → **静默跳过**（try/except pass），退回 trigram。
 
@@ -117,7 +117,7 @@ simple 扩展可用 ?  → 用 simple
 
 ## 5. 部署（务必照做）
 
-- simple 共享库是**平台相关二进制，不入库**（`.gitignore` 排除 `backend/extensions/libsimple.*`）。
+- simple 共享库是**平台相关二进制，不入库**（`.gitignore` 排除 `config/extensions/libsimple.*`）。
 - 获取：`python3 scripts/fetch_simple_ext.py`（按平台下载 v0.7.1 预编译库，**只取共享库不取词典**）。
 - ⚠️ **生产服务器直连 GitHub Releases 会卡死，脚本在服务器上跑不通**。正确做法：
   1. 在能访问 GitHub 的机器下载 `libsimple-linux-ubuntu-22.04.zip`，取出里面的 `libsimple.so`；
@@ -125,7 +125,7 @@ simple 扩展可用 ?  → 用 simple
   3. 验证：`.venv/bin/python -c` 里 `load_extension` 后 `SELECT simple_query('内存')` 应得 `"内" AND "存"`。
 - **rsync 后端务必 `--exclude='extensions/libsimple.*'`**（本地是 mac dylib，不能覆盖服务器的 linux so），
   同时排除 `.env` / `.env.*` / `*.db`。
-- 重启后端后会自动把 `article_fts` 以 simple 重建（FastAPI 走 lifespan；Dawn 后端同理）。
+- 重启后端后会自动把 `article_fts` 以 simple 重建。
   M6 之后生产是 `dawnop-dawn`（`systemctl restart dawnop-dawn`），它经 `DAWN_SIMPLE_EXT`
   指向同一个 `/opt/dawnop/backend/extensions/libsimple.so`。前端只需 rsync `dist`。
 - 换机 / 重装：重复上面「手动下载 + scp」即可。生产 Python（Ubuntu 22.04 标准 python3.10）已确认允许

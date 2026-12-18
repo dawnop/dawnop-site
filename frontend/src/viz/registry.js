@@ -4,7 +4,7 @@ import { buildComponent } from './runtime'
 
 // 内置组件：随博客构建打包、懒加载（重型/想随代码版本管理的可放这里）。
 // 注意：内置优先级高于数据库，同名 slug 会遮蔽数据库版本。
-// 示例 coalescing 已改为「种子数据」初始化进数据库（backend/scripts/seed_viz.json），故此处为空。
+// 示例 coalescing 已改为「种子数据」初始化进数据库（已随 FastAPI 退役），故此处为空。
 const builtin = {}
 
 export function builtinIds() {

@@ -26,10 +26,8 @@
 
 > **后端跑在 Dawn 上。** 站点最初是 FastAPI + SQLAlchemy 写的；M6 用 strangler-fig 的方式
 > 逐个路由迁到 [dawn-lang](https://github.com/dawnop/dawn-lang)（同作者的自制语言），
-> 2026-07 全量切流，uvicorn 已退役。`backend/` 里的 FastAPI 实现**仍在维护**：它是紧急
-> 回滚目标（`backend-dawn/deploy/rollback-to-fastapi.sh`）。两套的测试都在 CI 里跑，
-> 另有 `backend-dawn/scripts/contract_*.py`：一套钉住线上 JSON/XML 形状的 golden 契约，
-> 两个后端都可以拿它验（`--base` 指哪个就验哪个）。
+> 2026-07 全量切流，2026-12 FastAPI 实现从仓库删除（回滚 = 还原上一个 jar）。
+> `backend-dawn/scripts/contract_*.py` 加 `golden/*.json` 钉住线上 JSON/XML 形状。
 
 ## 目录结构
 
@@ -38,7 +36,8 @@ backend-dawn/   Dawn 后端。core/src 共享全部路由、业务与可移植 D
                 app/jvm/src 保存 JVM listener/JDBC/JDK HTTP；app/native/src/main.dawn 是 stdin/stdout 单交换入口；core/backup.dawn 是双臂备份维护逻辑
                 native 的 SQLite/curl 与有界 fd teardown 独立；test/ 和 scripts/native-entry 验证字节、状态与资源
                 scripts/native-package 与 deploy/native-package.md 提供私有 SQLite 包、真单元验收和 0% 候选安装
-backend/        FastAPI 实现：回滚目标 + 契约参照
+config/         .env 模板（`.env.example`）与本地开发的默认配置/分词扩展位置
+tests/          部署、备份、服务器漂移的 Python 测试（pytest）
 frontend/       Vue 3 + Vite
 client/         dawnnet 远程控制客户端（Go，MIT；remote / connect）。构建与端到端见 client/README.md
 deploy/         nginx / systemd / 证书 / vaultwarden
@@ -70,19 +69,6 @@ backend-dawn/scripts/native-sqlite/run.sh  # native handler、SQL 双臂、真�
 或 `DAWN_BIN=~/workspace/dawn-lang/bin/dawn ./backend-dawn/build.sh`——两条都跳过校验，
 脚本会明说。
 
-### 后端（FastAPI，回滚目标）
-
-```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate   # 生产是 Python 3.10，代码须保持 3.10 兼容
-pip install -r requirements-dev.txt                 # 生产只装 requirements.txt
-cp .env.example .env                                # 填入七牛密钥、JWT secret 等
-python scripts/seed_admin.py                        # 初始化管理员账号
-python scripts/fetch_simple_ext.py                  # 可选：中文分词扩展（缺失则搜索降级为 trigram/LIKE）
-uvicorn app.main:app --reload                       # http://127.0.0.1:8000  文档 /docs
-pytest                                              # 全量
-```
-
 ### 前端
 
 ```bash
@@ -98,16 +84,17 @@ npm run format        # prettier
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"   # ★ 必须在仓库根跑：根 pyproject.toml 管着
-                                        #   backend/、backend-dawn/scripts/、deploy/、scripts/，
-                                        #   在 backend/ 里跑会漏掉后三个，而 CI 跑的是根
+                                        #   backend-dawn/scripts/、deploy/、tests/、scripts/
+pip install -r requirements-dev.txt     # ruff、pytest、xdist，版本钉死
 ruff check . && ruff format --check .   # Python，配置见 pyproject.toml，target 钉 3.10
+pytest -n auto --dist loadfile         # 根 tests/：部署、备份、服务器漂移（备份测试会编译 JVM/native 引擎，较慢）
 cd frontend && npm run lint && npm run format:check
 ```
 
 ## 配置与安全
 
-- 敏感信息（七牛 AccessKey/SecretKey、Bucket、JWT secret、管理员密码等）放在 `backend/.env`，**不提交**。
-- 仓库仅提交 `.env.example` 模板。
+- 敏感信息（七牛 AccessKey/SecretKey、Bucket、JWT secret、管理员密码等）放在 `config/.env`（生产在服务器 `/opt/dawnop/backend/.env`，由 systemd 单元的 `DAWNOP_ENV` 指定），**不提交**。
+- 仓库仅提交 `config/.env.example` 模板。
 
 ## 部署
 

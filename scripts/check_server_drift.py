@@ -3,14 +3,14 @@
 
 **为什么存在。** 2026-08-14 一天之内查出三处漂移，全是同一个形状：
 
-  1. `/opt/dawnop-dawn/rollback-to-fastapi.sh` 是 7-16 的 50 行旧版，仓库里那份 414 行；
-  2. 装机的 `dawnop-backend.service` 写 `User=dawnop`，仓库副本写 `User=dawn`；
-  3. `/opt/dawnop/backend/app` 停在 7-06，`#236` 加的三个文件从来没上过生产。
+  1. 服务器上的回滚脚本是 7-16 的 50 行旧版，仓库里那份 414 行；
+  2. 装机的单元文件写 `User=dawnop`，仓库副本写 `User=dawn`；
+  3. 服务器上的应用目录停在 7-06，后来加的三个文件从来没上过生产。
 
-第 2 条尤其说明问题：那里**有**一道门禁（`test_fastapi_identity_constants_match_the_systemd_unit`
-要求脚本常量等于单元文件的 `User=`），而且一直是绿的。它的 oracle 是**仓库的**单元文件，
-于是仓库和脚本一起漂的时候，它照绿。**没有任何东西比对过「仓库里的」和「装机的」。**
-这个脚本就是那个缺失的比对器。
+第 2 条尤其说明问题：那里**有**一道门禁，要求脚本常量等于仓库单元文件的 `User=`，
+而且一直是绿的。它的 oracle 是**仓库的**单元文件，于是仓库和脚本一起漂的时候，
+它照绿。**没有任何东西比对过「仓库里的」和「装机的」。**
+这个脚本就是那个缺失的比对器。（FastAPI 后端退役后，相关的两组已删。）
 
 **为什么不进 CI。** 它要 ssh 上生产。CI 里没有那台机器，也不该有。它是运维工具：
 发版后、演练前、以及任何「我以为服务器上是新的」的时刻手动跑。可测的那部分（`compare`）
@@ -37,11 +37,9 @@ REPO = Path(__file__).resolve().parents[1]
 # 组名同时是 remote 脚本里的第一列。加一组要同时改这里和 REMOTE_SCRIPT，
 # test_every_manifest_group_is_emitted_by_the_remote_script 会追问。
 GROUPS = {
-    "unit:dawnop-backend": "FastAPI 单元（回滚目标）",
     "unit:dawnop-dawn": "Dawn 单元（生产）",
     "unit:dawnop-backup": "库备份的 service + timer（#263）",
     "backup-engine": "库备份的公开引擎配置",
-    "fastapi-app": "FastAPI 应用代码（回滚目标跑的就是它）",
     "opt-scripts": "/opt/dawnop 下装机的脚本（正本在 deploy/）",
     "stale-scripts": "/opt/dawnop-dawn 下不该有任何 .sh",
 }
@@ -66,7 +64,7 @@ set -u
 emit() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 sha() { sha256sum <"$1" | cut -d' ' -f1; }
 
-for u in dawnop-backend dawnop-dawn; do
+for u in dawnop-dawn; do
   f="/etc/systemd/system/$u.service"
   [ -f "$f" ] && emit "unit:$u" "$u.service" "$(sha "$f")"
 done
@@ -85,15 +83,6 @@ for f in /opt/dawnop/*.sh; do
   emit opt-scripts "${f#/opt/dawnop/}" "$(sha "$f")"
 done
 
-if [ -d /opt/dawnop/backend/app ]; then
-  find /opt/dawnop/backend/app -type f \
-       ! -path '*/__pycache__/*' ! -name '*.pyc' -print0 |
-    LC_ALL=C sort -z |
-    while IFS= read -r -d '' f; do
-      emit fastapi-app "${f#/opt/dawnop/backend/}" "$(sha "$f")"
-    done
-fi
-
 for f in /opt/dawnop-dawn/*.sh; do
   [ -e "$f" ] || continue
   emit stale-scripts "${f#/opt/dawnop-dawn/}" "$(sha "$f")"
@@ -105,34 +94,16 @@ def sha256_of(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def tracked_files(prefix: str) -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", "-z", "--", prefix],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.split("\0") if p]
-
-
 def repo_side() -> dict[str, dict[str, str]]:
     """仓库这边**应该**是什么样。键与 REMOTE_SCRIPT 的第二列对齐。"""
     expected: dict[str, dict[str, str]] = {g: {} for g in GROUPS}
 
-    expected["unit:dawnop-backend"]["dawnop-backend.service"] = sha256_of(
-        REPO / "deploy" / "dawnop-backend.service"
-    )
     expected["unit:dawnop-dawn"]["dawnop-dawn.service"] = sha256_of(
         REPO / "backend-dawn" / "deploy" / "dawnop-dawn.service"
     )
     for group, names in FROM_DEPLOY_DIR.items():
         for name in names:
             expected[group][name] = sha256_of(REPO / "deploy" / name)
-
-    for rel in tracked_files("backend/app"):
-        # 服务器上 /opt/dawnop/backend/app/... 对应仓库 backend/app/...
-        expected["fastapi-app"][rel[len("backend/") :]] = sha256_of(REPO / rel)
 
     # stale-scripts 故意留空：这一组的期望就是「什么都没有」，
     # 于是服务器上冒出来的任何 .sh 都会走「只在服务器上」那条。
