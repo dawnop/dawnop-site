@@ -180,6 +180,9 @@ MUTANT_CASES = [
     (f"{S}/check-ffi-boundaries.py", {"response-stream-boundary-mutants"}, CHAT),
     # shared infrastructure and anything that runs every family: everything
     (".dawn-version", "ALL", set()),
+    (".dawn-version.sha256", "ALL", set()),
+    ("scripts/fetch-dawn-native.sh", "ALL", set()),
+    ("scripts/ci-prefetch-java-deps.sh", "ALL", set()),
     (f"{S}/test_project.py", "ALL", set()),
     (f"{S}/mutant-shard.sh", "ALL", set()),
     (".github/workflows/ci.yml", "ALL", set()),
