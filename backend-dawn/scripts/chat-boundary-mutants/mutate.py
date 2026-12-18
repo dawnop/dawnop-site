@@ -44,19 +44,19 @@ MUTANTS = {
     # ---- what the public may see ----
     "public-json-keeps-original": (
         "src/repo/repo_chat.dawn",
-        "obj(message_pairs(m, admin))",
-        "obj(message_pairs(m, admin || m.deleted_at != None))",
+        "obj(message_pairs(m, admin, if m.deleted_at != None && not admin { [] } else { atts }))",
+        "obj(message_pairs(m, admin || m.deleted_at != None, if m.deleted_at != None && not admin { [] } else { atts }))",
     ),
     # A deleted message must reach the public only as an id, a seq and "gone".
     "gone-marker-leaks-nick": (
         "src/repo/repo_chat.dawn",
         'obj([("id", jint(m.id)), ("seq", jint(m.seq)), ("gone", jbool(true))])',
-        'obj(message_pairs(m, false) ++ [("gone", jbool(true))])',
+        'obj(message_pairs(m, false, atts) ++ [("gone", jbool(true))])',
     ),
     "gone-marker-leaks-original": (
         "src/repo/repo_chat.dawn",
         'obj([("id", jint(m.id)), ("seq", jint(m.seq)), ("gone", jbool(true))])',
-        'obj(message_pairs(m, true) ++ [("gone", jbool(true))])',
+        'obj(message_pairs(m, true, atts) ++ [("gone", jbool(true))])',
     ),
     # A deleted message must not come back in the latest page or an older one.
     "history-shows-deleted": (
@@ -95,8 +95,8 @@ MUTANTS = {
     ),
     "duplicate-window-ignored": (
         "src/svc/chat.dawn",
-        "if dup_window > 0 && repo_chat.posted_since(room.id, digest, text, now - dup_window)?",
-        "if repo_chat.posted_since(room.id, digest, text, now - 60)?",
+        'if dup_window > 0 && repo_chat_att.posted_same_since(room.id, digest, text, map(atts, a => unwrap_or(a.hash, "")), now - dup_window)?',
+        'if repo_chat_att.posted_same_since(room.id, digest, text, map(atts, a => unwrap_or(a.hash, "")), now - 60)?',
     ),
     "source-minute-off-by-one": (
         "src/svc/chat.dawn",
@@ -161,8 +161,8 @@ MUTANTS = {
     ],
     "listing-leaks-password-room": (
         "src/api/api_chat.dawn",
-        'if r.kind == "public" { repo_chat.room_json(r, max_chars, None) } else { repo_chat.room_stub_json(r) }',
-        "repo_chat.room_json(r, max_chars, None)",
+        'if r.kind == "public" { repo_chat.room_json(r, conf, None) } else { repo_chat.room_stub_json(r) }',
+        "repo_chat.room_json(r, conf, None)",
     ),
     # ---- administration (P2): eviction, password changes and who may have one ----
     "evict-skips-notify": (
