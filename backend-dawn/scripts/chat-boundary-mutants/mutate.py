@@ -267,6 +267,17 @@ MUTANTS = {
         "          join_refunded_fuse(now)?\n",
         "",
     ),
+    # A ban from the room a password finds must read as a plain miss, never as a ban.
+    "join-by-password-leaks-room-ban": (
+        "src/svc/chat.dawn",
+        "            Some(_) -> None\n            None -> candidate",
+        '            Some(until) -> return Ok(Err(no(403, "你已被禁止进入此房间", match until { Some(t) -> t - now\n              None -> 0 })))\n            None -> candidate',
+    ),
+    "join-by-password-ignores-room-ban": (
+        "src/svc/chat.dawn",
+        "            Some(_) -> None\n            None -> candidate",
+        "            Some(_) -> candidate\n            None -> candidate",
+    ),
     "join-by-password-hash-before-admission": (
         "src/svc/chat.dawn",
         "  match join_admitted(secret, source, ANY_ROOM, Some(chat_token.pw_lookup(secret, password)), now)? {\n",

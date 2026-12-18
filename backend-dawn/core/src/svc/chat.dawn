@@ -291,19 +291,41 @@ fn join_admitted(secret: String, source: String, slug: String, lookup: Option[St
       Some(l) -> repo_chat.room_by_lookup(l)?
       None -> repo_chat.room_by_slug(slug)?
     }
-    let room: Option[Room] = match found {
+    let candidate: Option[Room] = match found {
       Some(r) -> if r.kind == "password" && r.pw_hash != None { Some(r) } else { None }
       None -> None
     }
-    let room_id = match room { Some(r) -> r.id
-      None -> 0 }
     let (kp, ks, kf) = join_keys(secret, source, slug, now)
-    # A room-scoped ban is only looked up for a real password room, so a banned
-    # source cannot use the answer to tell a public room from an unknown one.
-    match repo_chat.active_ban(room_id, chat_token.source_digest(secret, source), "", now)? {
-      Some(until) -> return Ok(Err(no(403, "你已被禁止进入此房间", match until { Some(t) -> t - now
-        None -> 0 })))
-      None -> { }
+    let sdigest = chat_token.source_digest(secret, source)
+    # A slug join looks up a room-scoped ban only for a real password room, so a banned
+    # source cannot use the answer to tell a public room from an unknown one. Password-only
+    # entry must not say anything about bans that depend on the password: only a site-wide
+    # ban (the same for every password) is announced; a ban from the found room makes the
+    # guess a miss, charged and answered exactly like one, or the ban would be a free oracle.
+    let room: Option[Room] = match lookup {
+      None -> {
+        let room_id = match candidate { Some(r) -> r.id
+          None -> 0 }
+        match repo_chat.active_ban(room_id, sdigest, "", now)? {
+          Some(until) -> return Ok(Err(no(403, "你已被禁止进入此房间", match until { Some(t) -> t - now
+            None -> 0 })))
+          None -> candidate
+        }
+      }
+      Some(_) -> {
+        match repo_chat.active_ban(0, sdigest, "", now)? {
+          Some(until) -> return Ok(Err(no(403, "你已被禁止进入此房间", match until { Some(t) -> t - now
+            None -> 0 })))
+          None -> { }
+        }
+        match candidate {
+          Some(r) -> match repo_chat.active_ban(r.id, sdigest, "", now)? {
+            Some(_) -> None
+            None -> candidate
+          }
+          None -> None
+        }
+      }
     }
     let rp = budget(day, kp)?
     let rs = budget(day, ks)?

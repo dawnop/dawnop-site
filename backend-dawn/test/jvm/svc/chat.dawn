@@ -953,10 +953,30 @@ test "password entry: bans are honoured and nothing is counted or hashed" {
   assert pjoin(c, log, src(1), "no", T0) == refused
   assert tallies(c) == 0
   assert calls(log) == 0
-  # a ban from this room only stops the one who knows its password; elsewhere the answer is uniform
+}
+
+test "password entry: a ban from the found room is no oracle; the right password is a charged, hashed miss" {
+  let c = db()
+  let log = spy()
+  let r = mk_findable(c, "secret")
   let room_banned = chat_token.source_digest(SECRET, src(2))
   let _b = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('source',?,?,1,null)", [PStr(room_banned), PInt(r.id)])))
-  assert pstatus(pjoin(c, log, src(2), PW, T0)) == 403
-  assert pjoin(c, log, src(2), PW, T0) != Err(join_denied())
-  assert pjoin(c, log, src(2), "no", T0) == Err(join_denied())
+  let right = pjoin(c, log, src(2), PW, T0)
+  let wrong = pjoin(c, log, src(2), "no", T0)
+  # the very same refusal as a wrong password, with no mention of the ban
+  assert right == Err(join_denied())
+  assert wrong == Err(join_denied())
+  # both were charged like any guess and both ran one bcrypt; neither got a token
+  assert tally(c, "join-p:") == 2
+  assert tally(c, "join-s:") == 2
+  assert tally(c, "join-c") == 2
+  assert calls(log) == 2
+  # the ban stops the budget like any other guesser: five a minute, then 429
+  for i in range(0, 3) { assert pstatus(pjoin(c, log, src(2), PW, T0)) == 403 }
+  assert pstatus(pjoin(c, log, src(2), PW, T0)) == 429
+  # a source that is not banned gets in with the same password
+  assert pstatus(pjoin(c, log, src(3), PW, T0)) == 200
+  # the slug join, which names the room, keeps its message
+  assert jstatus(try_join(c, log, src(2), "secret", PW, T0 + 60)) == 403
+  assert try_join(c, log, src(2), "secret", PW, T0 + 60) != Err(join_denied())
 }

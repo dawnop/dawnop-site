@@ -503,7 +503,7 @@ async function say() {
               v-model="form.password"
               maxlength="128"
               aria-label="房间密码"
-              placeholder="至少 8 位，不能与其他房间相同"
+              placeholder="至少 8 位，建议用高强度密码，不能与其他房间相同"
             />
             <el-button @click="form.password = genPassword()">生成</el-button>
           </div>
@@ -572,7 +572,7 @@ async function say() {
           v-model="pwDialog.password"
           maxlength="128"
           aria-label="新密码"
-          placeholder="至少 8 位，不能与其他房间相同"
+          placeholder="至少 8 位，建议用高强度密码，不能与其他房间相同"
         />
         <el-button @click="pwDialog.password = genPassword()">生成</el-button>
       </div>
