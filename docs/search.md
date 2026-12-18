@@ -118,7 +118,7 @@ simple 扩展可用 ?  → 用 simple
 ## 5. 部署（务必照做）
 
 - simple 共享库是**平台相关二进制，不入库**（`.gitignore` 排除 `backend/extensions/libsimple.*`）。
-- 获取：`python backend/scripts/fetch_simple_ext.py`（按平台下载 v0.7.1 预编译库，**只取共享库不取词典**）。
+- 获取：`python3 scripts/fetch_simple_ext.py`（按平台下载 v0.7.1 预编译库，**只取共享库不取词典**）。
 - ⚠️ **生产服务器直连 GitHub Releases 会卡死，脚本在服务器上跑不通**。正确做法：
   1. 在能访问 GitHub 的机器下载 `libsimple-linux-ubuntu-22.04.zip`，取出里面的 `libsimple.so`；
   2. `scp` 到服务器 `/opt/dawnop/backend/extensions/libsimple.so`；

@@ -115,7 +115,7 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
 - core 门禁：`python3 scripts/check_core.py --negative-controls`。对整个 core 根运行
   发布版 native dawnc check，再扫描所有可达源码包的完整源码及 manifest，拒绝 Java、
   java-deps、web_jvm 与回指 app/test 的本地依赖。CI 先证明 Java 导入与 app 导入负控会红。
-- 运行：`java -jar backend-dawn.jar`（读 `DAWNOP_ENV` 指定的 .env，默认 `backend/.env`；
+- 运行：`java -jar backend-dawn.jar`（读 `DAWNOP_ENV` 指定的 .env，默认 `config/.env`；
   绑定 `127.0.0.1:$DAWN_PORT`，默认 8001）。
 
 ## K2 下载表示与维护
@@ -140,7 +140,7 @@ GET/HEAD/PROPFIND 同组关闭即鉴权后503，PROPFIND 零外联。
 具名豁免并写明理由，CI 的 `python-backend` job 每次跑。Dawn 专属：
 
 - `DAWN_PORT`（默认 8001）、`DAWN_CORS_ORIGIN`（默认 `https://dawnop.com`）。
-- `DAWN_DB_PATH`（默认 `backend/dawnop.db`；生产 `/opt/dawnop/data/dawnop.db`，与 FastAPI 同文件，WAL 共享）。
+- `DAWN_DB_PATH`（默认 `config/dawnop.db`；生产 `/opt/dawnop/data/dawnop.db`，与 FastAPI 同文件，WAL 共享）。
 - `DAWN_SIMPLE_EXT`（`libsimple` 路径，无扩展名；写 `articles` 触发 FTS `tokenize='simple'` 必须加载）。
   配置非空时加载失败会拒绝启动，空串仅用于明确不使用 simple 的隔离环境。
 
@@ -228,7 +228,7 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
   不 configure、不 migrate、不请求切换 WAL，配置 tokenizer 加载失败即拒绝。
   `scripts/backup-engine/runtime.py` 构建真两臂、固定 SQLite/simple 与旧引擎负控夹具；
   根目录 `scripts/backup_db_mutants.py --work <空目录>` 只改哨兵副本并验证先红后绿。
-  `backend/tests/test_backup_db.py` 的真脚本/真库判词自动跑 JVM/native，生产安装见
+  `tests/test_backup_db.py` 的真脚本/真库判词自动跑 JVM/native，生产安装见
   [`deploy/README.md`](../deploy/README.md#五库备份)。
 - `core/src/maintenance.dawn` 显式 migrate、check_schema、cleanup。serve 路径不建表；
   native 只核对已有 WAL 和 additive schema，未准备的库在写出 wire 前失败。

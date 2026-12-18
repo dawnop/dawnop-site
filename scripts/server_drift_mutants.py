@@ -2,7 +2,7 @@
 """`check_server_drift.py` 的负控：每条判词配一个能让它转红的 production mutant。
 
 漂移检查器是个「平时永远输出 OK」的东西，而永远输出 OK 的东西和坏掉了长得一模一样。
-这个脚本把每个 mutant 打进生产文件，跑一遍 `backend/tests/test_server_drift.py`，
+这个脚本把每个 mutant 打进生产文件，跑一遍 `tests/test_server_drift.py`，
 要求至少有一个测试红了、且红的恰好是预期的那些。
 
     scripts/server_drift_mutants.py           # 全部
@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-BACKEND = REPO / "backend"
+BACKEND = REPO
 TEST_FILE = "tests/test_server_drift.py"
 DRIFT = REPO / "scripts" / "check_server_drift.py"
 
@@ -253,8 +253,7 @@ def main() -> int:
         raise SystemExit("   基线就是红的，先修好再跑变异体")
     if not passed:
         raise SystemExit(
-            "   一条都没跑起来（pytest 在这个解释器里吗？"
-            "先 source backend/.venv/bin/activate）"
+            "   一条都没跑起来（pytest 在这个解释器里吗？先 source 那个 venv）"
         )
     print(f"   全绿（{passed} 条）\n")
 

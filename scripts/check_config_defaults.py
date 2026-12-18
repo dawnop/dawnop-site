@@ -16,7 +16,7 @@
 这个脚本把那句注释变成一次比对：从 `main.dawn` 里机械抽出 `get_or(cfg, "KEY", "默认值")`
 的表，从 `config.py` 的 `Settings` 里抽出字段默认值的表，逐键比。
 
-**第三张表是模板。** `backend/.env.example` 是人唯一会照抄的那份，可它既不是代码也没被
+**第三张表是模板。** `config/.env.example` 是人唯一会照抄的那份，可它既不是代码也没被
 任何东西检查过：模板缺一个键，操作员就不知道有这个开关；模板多一个没人读的键，改了它
 不会有任何效果，而人会以为改了；模板里的值和代码默认值不同，那「不写这一行」和
 「照抄这一行」就是两种行为。三张表逐键对齐，这三种谎话才都说不出口。
@@ -55,7 +55,7 @@ DAWN_ROOTS = tuple(
     DAWN_SRC / root for root in ("core/src", "app/jvm/src", "app/native/src")
 )
 PY_CONFIG = REPO / "backend" / "app" / "config.py"
-TEMPLATE = REPO / "backend" / ".env.example"
+TEMPLATE = REPO / "config" / ".env.example"
 
 # config.dawn 是 get_or 的定义处，它自己的内联 test 里有 `get_or(c, "X", "def")`
 # 这种示例调用——那不是配置读取点。除它以外的每个 .dawn 都扫，所以哪天读配置的代码
@@ -265,7 +265,7 @@ def python_defaults(
 
 
 # --------------------------------------------------------------------------
-# 模板侧：backend/.env.example
+# 模板侧：config/.env.example
 # --------------------------------------------------------------------------
 #
 # 这里不实现「.env 语法」，只实现两个解析器**读法相同**的那个子集。凡是两边会读出
@@ -421,7 +421,7 @@ def compare_template(
         if key not in template and key not in template_omit:
             problems.append(
                 f"{key}: 后端读它（{read[key][1]}），模板里没有它。"
-                "补进 backend/.env.example，或写进 TEMPLATE_OMIT 并说明理由。"
+                "补进 config/.env.example，或写进 TEMPLATE_OMIT 并说明理由。"
             )
     # 这一条没有豁免名单，也不该有：模板里一个没人读的键就是谎话。
     for key in sorted(template):

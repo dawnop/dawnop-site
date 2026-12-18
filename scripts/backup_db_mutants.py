@@ -226,7 +226,7 @@ def pytest_run(work, env, script, owners=()):
             str(report),
             *(["-k", " or ".join(owners)] if owners else []),
         ],
-        cwd=REPO / "backend",
+        cwd=REPO,
         capture_output=True,
         text=True,
         timeout=180,

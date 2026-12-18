@@ -19,14 +19,14 @@ pub fn main() -> Unit !io = {
     backfill_cli.execute(if len(args()) == 2 { args()[1] } else { "" })
     return ()
   }
-  let cfg = io.with_fs_real(() => load(env_or("DAWNOP_ENV", "backend/.env")))
+  let cfg = io.with_fs_real(() => load(env_or("DAWNOP_ENV", "config/.env")))
   let download_origin = match get_or(cfg, "DAWN_DOWNLOAD_HANDOFF", "off") {
     "off" -> None
     "on" -> Some(get_or(cfg, "DAWN_DOWNLOAD_ORIGIN", ""))
     _ -> panic("DAWN_DOWNLOAD_HANDOFF must be on or off")
   }
-  let path = get_or(cfg, "DAWN_DB_PATH", "backend/dawnop.db")
-  let ext = get_or(cfg, "DAWN_SIMPLE_EXT", "backend/extensions/libsimple")
+  let path = get_or(cfg, "DAWN_DB_PATH", "config/dawnop.db")
+  let ext = get_or(cfg, "DAWN_SIMPLE_EXT", "config/extensions/libsimple")
   let mode = unwrap_or(get(args(), 0), "")
   if mode != "" && mode != "--migrate" && mode != "--cleanup-pastes" && mode != "--cleanup-chat" && mode != "--backup" { panic("unknown command: ${mode}") }
   if mode != "--migrate" {

@@ -14,7 +14,7 @@
 
 **为什么不进 CI。** 它要 ssh 上生产。CI 里没有那台机器，也不该有。它是运维工具：
 发版后、演练前、以及任何「我以为服务器上是新的」的时刻手动跑。可测的那部分（`compare`）
-是纯函数，`backend/tests/test_server_drift.py` 用假的两张表喂它，
+是纯函数，`tests/test_server_drift.py` 用假的两张表喂它，
 `scripts/server_drift_mutants.py` 给每条判词配了能转红的变异体。
 
     scripts/check_server_drift.py                    # 比对，有差异就 exit 1

@@ -74,7 +74,7 @@ helper 仍以完整提交 SHA 寻址，执行前由入口内固定 Git blob SHA 
 预期摘要来自本地受信任的入口，不经代理另取；代理即使改写下载内容也无法同时改 pin。
 必须使用目标提交中的入口，helper 更新须同批更新 blob pin；不匹配直接拒绝，
 不会加载或执行下载的 Python。后续 ZIP SHA-256、manifest 完整集合与逐项摘要检查保持生效。
-测试命令为 `python3 backend/tests/test_native_deploy_proxy.py`，只访问本地假服务，
+测试命令为 `python3 tests/test_native_deploy_proxy.py`，只访问本地假服务，
 同一测试由既有 Python 3.10 CI job 收集，含全局代理与取消摘要检查的源码负控。
 设计与边界见 [下载代理设计](../../docs/native-deploy-proxy-design.md)。
 

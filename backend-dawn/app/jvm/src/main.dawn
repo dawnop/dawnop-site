@@ -16,9 +16,9 @@ pub fn main() -> Unit !io = {
   let engine = probe_engine()
   io.eprintln(engine)
   if mode == "--engine-info" { return () }
-  let cfg = io.with_fs_real(() => load(env_or("DAWNOP_ENV", "backend/.env")))
-  let db_path = get_or(cfg, "DAWN_DB_PATH", "backend/dawnop.db")
-  let db_ext = get_or(cfg, "DAWN_SIMPLE_EXT", "backend/extensions/libsimple")
+  let cfg = io.with_fs_real(() => load(env_or("DAWNOP_ENV", "config/.env")))
+  let db_path = get_or(cfg, "DAWN_DB_PATH", "config/dawnop.db")
+  let db_ext = get_or(cfg, "DAWN_SIMPLE_EXT", "config/extensions/libsimple")
   if mode == "--backup" {
     if len(args()) != 2 { panic("usage: --backup <dest>") }
     match io.with_fs_real(() => io.file_size(db_path)) { Ok(_) -> ()

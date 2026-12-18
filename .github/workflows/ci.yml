@@ -808,7 +808,7 @@ jobs:
       - name: the config-defaults checker still catches drift
         run: python scripts/check_config_defaults.py --self-test
 
-      # Since #276 it compares a third table: backend/.env.example, the one a
+      # Since #276 it compares a third table: config/.env.example, the one a
       # human copies. A key the backends read but the template omits is a switch
       # nobody knows about; a key the template has but nothing reads is a lie; a
       # template value that differs from the code default makes "omit this line"
@@ -848,7 +848,6 @@ jobs:
       # here is also real news: this same script is how the server gets the .so.
       - name: fetch the simple fts extension
         run: python scripts/fetch_simple_ext.py
-        working-directory: backend
 
       # -rs so a skip is visible in the log rather than a silent dot.
       #
@@ -865,6 +864,11 @@ jobs:
       - name: tests
         run: pytest -rs -n auto --dist loadfile --cov=app --cov-report=term-missing:skip-covered
         working-directory: backend
+
+      # Deploy, backup and server-drift tests (root tests/): Dawn-era tooling,
+      # not FastAPI. Same xdist/loadfile reasoning as above.
+      - name: tooling tests
+        run: pytest -rs -n auto --dist loadfile
 
   # Was the last step of python-backend and took ~9 of its ~11 minutes: it
   # builds the JVM and native engines once per mutant, one mutant after another.
@@ -905,11 +909,9 @@ jobs:
       # case, which skips without the extension (see python-backend).
       - name: fetch the simple fts extension
         run: python scripts/fetch_simple_ext.py
-        working-directory: backend
 
       - name: backup mutants
-        run: python ../scripts/backup_db_mutants.py --work "${RUNNER_TEMP}/backup-controls"
-        working-directory: backend
+        run: python scripts/backup_db_mutants.py --work "${RUNNER_TEMP}/backup-controls"
 
   frontend:
     needs: changes
