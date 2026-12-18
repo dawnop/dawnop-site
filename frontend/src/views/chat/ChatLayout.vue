@@ -1,11 +1,14 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { Lock } from '@element-plus/icons-vue'
 import ToolLayout from '../../components/ToolLayout.vue'
 import NickDialog from '../../components/chat/NickDialog.vue'
+import EnterRoomDialog from '../../components/chat/EnterRoomDialog.vue'
 import { identity } from '../../composables/useChatIdentity'
 
 const route = useRoute()
+const enterOpen = ref(false)
 // 房间页占满视口高度（消息区自己滚动），列表页走普通文档流
 const inRoom = computed(() => route.name === 'chat-room')
 const tag = computed(() => (inRoom.value ? identity.tags[route.params.slug] || '' : ''))
@@ -16,6 +19,9 @@ const tag = computed(() => (inRoom.value ? identity.tags[route.params.slug] || '
     <template #nav>
       <nav class="chat-nav" aria-label="聊天室">
         <RouterLink to="/chat" class="chat-nav-link">房间</RouterLink>
+        <button type="button" class="chat-nav-link chat-enter" @click="enterOpen = true">
+          <el-icon aria-hidden="true"><Lock /></el-icon>密码房
+        </button>
         <button
           type="button"
           class="chat-identity"
@@ -34,6 +40,7 @@ const tag = computed(() => (inRoom.value ? identity.tags[route.params.slug] || '
       <component :is="Component" :key="r.params.slug || r.name" />
     </RouterView>
     <NickDialog />
+    <EnterRoomDialog v-model="enterOpen" />
   </ToolLayout>
 </template>
 
@@ -48,6 +55,16 @@ const tag = computed(() => (inRoom.value ? identity.tags[route.params.slug] || '
 .chat-nav-link {
   color: var(--muted);
   text-decoration: none;
+}
+.chat-enter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
 }
 .chat-nav-link:hover,
 .chat-nav-link.router-link-exact-active {

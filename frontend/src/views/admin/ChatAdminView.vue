@@ -499,7 +499,12 @@ async function say() {
         </el-form-item>
         <el-form-item v-if="!editing && form.kind === 'password'" label="密码">
           <div class="ca-pw">
-            <el-input v-model="form.password" maxlength="128" aria-label="房间密码" />
+            <el-input
+              v-model="form.password"
+              maxlength="128"
+              aria-label="房间密码"
+              placeholder="至少 8 位，不能与其他房间相同"
+            />
             <el-button @click="form.password = genPassword()">生成</el-button>
           </div>
         </el-form-item>
@@ -563,7 +568,12 @@ async function say() {
       @update:model-value="pwDialog = null"
     >
       <div v-if="pwDialog" class="ca-pw">
-        <el-input v-model="pwDialog.password" maxlength="128" aria-label="新密码" />
+        <el-input
+          v-model="pwDialog.password"
+          maxlength="128"
+          aria-label="新密码"
+          placeholder="至少 8 位，不能与其他房间相同"
+        />
         <el-button @click="pwDialog.password = genPassword()">生成</el-button>
       </div>
       <template #footer>
