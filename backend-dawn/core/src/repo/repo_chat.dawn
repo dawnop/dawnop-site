@@ -5,7 +5,7 @@ use std/map
 use std/list
 use std/str
 use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map, bool_int}
-use json/value.{Json}
+use json/value.{Json, JArr}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
 
 pub type Room = { id: Int, slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], epoch: Int, listed: Bool, state: String, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, seq: Int, reset_seq: Int, last_msg_at: Option[Int], sort_order: Int, created_at: Int, updated_at: Int, attachments: Int }
@@ -371,11 +371,12 @@ fn attach_limits(r: Room, conf: Map[String, Int]) -> List[(String, Json)] =
 ## What a listing shows of a password room: that it exists and nothing about its content.
 pub fn room_stub_json(r: Room) -> Json = obj([("slug", jstr(r.slug)), ("name", jstr(r.name)), ("kind", jstr(r.kind)), ("state", jstr(r.state))])
 
-fn message_pairs(m: Message, admin: Bool) -> List[(String, Json)] = {
+fn message_pairs(m: Message, admin: Bool, atts: List[Json]) -> List[(String, Json)] = {
   let deleted = m.deleted_at != None
   let base: List[(String, Json)] = [
     ("id", jint(m.id)), ("seq", jint(m.seq)), ("kind", jstr(m.kind)), ("nick", jstr(m.nick)), ("tag", jstr(m.tag)),
     ("body", jstr(if deleted { "" } else { m.body })), ("created_at", jint(m.created_at)), ("deleted", jbool(deleted)),
+    ("attachments", JArr(atts)),
   ]
   let gone: List[(String, Json)] = if deleted { [("deleted_by", jstr(unwrap_or(m.deleted_by, "admin")))] } else { [] }
   let extra: List[(String, Json)] = if admin {
@@ -388,9 +389,13 @@ fn message_pairs(m: Message, admin: Bool) -> List[(String, Json)] = {
 ## original (removed_body) never appears here; `admin` adds it.
 ## A deleted message reaches the public only as `{id, seq, gone: true}`, so a client
 ## already showing it can drop it; nick, tag, time and text never leave the server.
-pub fn message_json(m: Message, admin: Bool) -> Json =
+pub fn message_json(m: Message, admin: Bool) -> Json = message_json_with(m, admin, [])
+
+## `message_json` with the message's attachments already rendered (and signed) by the caller,
+## who has checked the reader's token first. A deleted message never carries any publicly.
+pub fn message_json_with(m: Message, admin: Bool, atts: List[Json]) -> Json =
   if m.hidden_at != None && not admin { obj([("id", jint(m.id)), ("seq", jint(m.seq)), ("gone", jbool(true))]) }
-  else { obj(message_pairs(m, admin)) }
+  else { obj(message_pairs(m, admin, if m.deleted_at != None && not admin { [] } else { atts })) }
 
 # ---- retention ----
 
@@ -531,8 +536,8 @@ fn short(d: String) -> String = str.slice(d, 0, 8)
 
 ## A message for the admin list: the public shape plus the kept original of a
 ## deleted one, the room, and the digests' short forms (never the full digest).
-pub fn message_admin_json(m: Message, room_slug: String) -> Json =
-  obj(message_pairs(m, true) ++ [
+pub fn message_admin_json(m: Message, room_slug: String, atts: List[Json]) -> Json =
+  obj(message_pairs(m, true, atts) ++ [
     ("room_id", jint(m.room_id)), ("room_slug", jstr(room_slug)), ("deleted_at", jopt_int(m.deleted_at)), ("hidden_at", jopt_int(m.hidden_at)),
     ("source_short", jstr(short(m.source_digest))), ("member_short", jstr(short(m.member_digest))),
   ])

@@ -29,6 +29,7 @@
 #     inside an hour (cacheable) and dies within hours.
 use std/str
 use std/map
+use std/list
 use std/bytes
 use db/sql.{Db, with_immediate_tx, exec, PStr}
 use db/runtime.{with_db}
@@ -37,7 +38,7 @@ use svc/chat.{Refusal, admitted_to, gated, budget, charge, minute_full, plain_li
 use svc/drop
 use svc/export.{pct_encode}
 use svc/files.{signed_url, gc_unreferenced}
-use repo/repo_chat.{Room, setting, attach_mode}
+use repo/repo_chat.{Room, Message, setting, attach_mode}
 use repo/repo_chat
 use repo/repo_chat_att.{Att}
 use repo/repo_chat_att
@@ -412,3 +413,55 @@ pub fn attachment_json(q: Qiniu, a: Att, present: Bool, admin: Bool, now: Int, t
 }
 
 fn json_null() -> Json = jopt_int(None)
+
+## The rendered attachments of these messages as (message id, attachment json), oldest
+## attachment first. Public readers get nothing for a recalled or deleted message; the
+## caller has already judged the reader's token, so the URLs are signed here.
+pub fn for_messages(q: Qiniu, msgs: List[Message], admin: Bool, now: Int, ttl_hours: Int) -> Result[List[(Int, Json)], String] !Db !io = {
+  let live = filter(msgs, m => admin || m.deleted_at == None)
+  let atts = repo_chat_att.of_messages(map(live, m => m.id))?
+  let held = repo_chat_att.mirrored_keys(map(atts, a => a.key))?
+  Ok(map(atts, a => (unwrap_or(a.message_id, 0), attachment_json(q, a, list.contains(held, a.key), admin, now, ttl_hours))))
+}
+
+fn same_id(p: (Int, Json), id: Int) -> Bool = {
+  let (mid, _j) = p
+  mid == id
+}
+
+fn shown(p: (Int, Json)) -> Json = {
+  let (_mid, j) = p
+  j
+}
+
+## The entries of `for_messages` that belong to one message.
+pub fn of_message(rendered: List[(Int, Json)], message_id: Int) -> List[Json] =
+  map(filter(rendered, p => same_id(p, message_id)), p => shown(p))
+
+## Fresh URLs for attachments the caller names (POST .../attachments/sign). Only an attachment
+## carried by a live message of this room is signed; anything else, ids of other rooms
+## included, comes back as the same removed marker.
+pub fn resign(q: Qiniu, room: Room, ids: List[Int], now: Int, ttl_hours: Int) -> Result[List[Json], String] !Db !io = {
+  var out: List[Json] = []
+  for id in ids {
+    let j = match repo_chat_att.by_id(id)? {
+      None -> obj([("id", jint(id)), ("removed", jbool(true))])
+      Some(a) -> {
+        let live = a.room_id == room.id && a.state == "linked" && message_live(a.message_id)?
+        let held = live && repo_chat_att.mirrored(a.key)?
+        if held { attachment_json(q, a, true, false, now, ttl_hours) } else { obj([("id", jint(id)), ("removed", jbool(true))]) }
+      }
+    }
+    out = out ++ [j]
+  }
+  Ok(out)
+}
+
+fn message_live(message_id: Option[Int]) -> Result[Bool, String] !Db !io =
+  match message_id {
+    None -> Ok(false)
+    Some(mid) -> match repo_chat.message_by_id(mid)? {
+      Some(m) -> Ok(m.deleted_at == None && m.hidden_at == None)
+      None -> Ok(false)
+    }
+  }

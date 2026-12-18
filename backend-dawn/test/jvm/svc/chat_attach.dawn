@@ -2,6 +2,7 @@ use db/jdbc.{DbConn, open, with_jdbc}
 use db/sql.{exec, scalar_int}
 use util/crypto.{b64url_decode}
 use rep_support
+use svc/chat
 
 const SECRET: String = "unit-test-secret"
 const T0: Int = 1800000000
@@ -384,4 +385,141 @@ test "an attachment that cannot be shown is a bare marker; the admin shape adds 
   assert str.contains(admin, "thumb_url")
   assert str.contains(admin, "mirror_path")
   assert str.contains(admin, "removed_by")
+}
+
+# ---- binding attachments to messages ----
+
+fn say(c: DbConn, member: Int, body: String, ids: List[Int], now: Int) -> Result[Result[chat.Posted, Refusal], String] !io =
+  with_jdbc(c, () => chat.post_with(SECRET, SRC, "board", mkey(member), "nick", body, "", "", ids, now, () => Ok(())))
+
+fn said(r: Result[Result[chat.Posted, Refusal], String]) -> Int = match r { Ok(Ok(_)) -> 201
+  Ok(Err(e)) -> e.status
+  Err(m) -> panic(m) }
+
+# Ask for a slot and finish it, as `member`; the new attachment's id is `id`.
+fn ready(c: DbConn, member: Int, id: Int, kind: String, now: Int) -> Unit !io = {
+  let _a = ask(c, member, 100 + id, now)
+  let _p = publish(c, member, id, kind, now + 1)
+}
+
+fn bound_to(c: DbConn, id: Int) -> Int !io = n(c, "select coalesce(message_id,0) from chat_attachments where id=${id}")
+
+test "a message may carry attachments only, and the attachment ends up linked to it" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  assert said(say(c, 1, "", [], T0 + 10)) == 422
+  assert said(say(c, 1, "", [1], T0 + 10)) == 201
+  assert n(c, "select count(*) from chat_attachments where id=1 and state='linked' and message_id=1") == 1
+  assert n(c, "select count(*) from chat_messages where body=''") == 1
+}
+
+test "only the member who finished an attachment can attach it, and only once" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  # another member, in the same room, learns nothing: one refusal, nothing bound
+  assert said(say(c, 2, "x", [1], T0 + 10)) == 422
+  assert bound_to(c, 1) == 0
+  assert said(say(c, 1, "x", [1], T0 + 11)) == 201
+  let first = bound_to(c, 1)
+  assert first > 0
+  assert said(say(c, 1, "y", [1], T0 + 12)) == 422
+  assert bound_to(c, 1) == first
+  assert n(c, "select count(*) from chat_messages") == 1
+}
+
+test "an unfinished, unknown, repeated or too many attachments refuse the message and write nothing" {
+  let c = db()
+  let _a = ask(c, 1, 100, T0)
+  assert said(say(c, 1, "x", [1], T0 + 10)) == 422
+  assert said(say(c, 1, "x", [99], T0 + 10)) == 422
+  ready(c, 1, 2, "image", T0 + 20)
+  assert said(say(c, 1, "x", [2, 2], T0 + 30)) == 422
+  set(c, "att_per_message", 1)
+  ready(c, 1, 3, "image", T0 + 40)
+  assert said(say(c, 1, "x", [2, 3], T0 + 50)) == 422
+  assert n(c, "select count(*) from chat_messages") == 0
+  assert n(c, "select count(*) from chat_attachments where state='linked'") == 0
+}
+
+test "a room that takes images only refuses a file, and a room that takes none refuses all" {
+  let c = db()
+  ready(c, 1, 1, "file", T0)
+  assert said(say(c, 1, "x", [1], T0 + 10)) == 201
+  let _u = must(with_jdbc(c, () => exec("update chat_rooms set attachments=1", [])))
+  ready(c, 1, 2, "file", T0 + 20)
+  assert said(say(c, 1, "x", [2], T0 + 30)) == 422
+  let _o = must(with_jdbc(c, () => exec("update chat_rooms set attachments=0", [])))
+  assert said(say(c, 1, "x", [2], T0 + 40)) == 403
+}
+
+test "an attachment whose object left the file manager cannot be sent" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  let _d = must(with_jdbc(c, () => exec("delete from files", [])))
+  assert said(say(c, 1, "x", [1], T0 + 10)) == 422
+}
+
+test "the duplicate check compares the files too, by content hash" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  ready(c, 1, 2, "image", T0 + 1)
+  assert said(say(c, 1, "same", [1], T0 + 10)) == 201
+  # hash h2 differs from h1, so the same text with another picture is a new message
+  assert said(say(c, 1, "same", [2], T0 + 11)) == 201
+  # a text-only message is not a duplicate of one that carried a picture
+  assert said(say(c, 1, "same", [], T0 + 12)) == 201
+  assert said(say(c, 1, "same", [], T0 + 13)) == 429
+}
+
+fn qiniu() -> Qiniu = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "" }
+
+fn msg(c: DbConn, id: Int) -> repo_chat.Message !io = match must(with_jdbc(c, () => repo_chat.message_by_id(id))) { Some(m) -> m
+  None -> panic("no message") }
+
+test "a public read signs a live message's attachments and none of a deleted one's; the owner sees both" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  let _s = said(say(c, 1, "x", [1], T0 + 10))
+  let m = msg(c, 1)
+  let live = must(with_jdbc(c, () => for_messages(qiniu(), [m], false, T0 + 20, 2)))
+  assert len(of_message(live, 1)) == 1
+  assert str.contains("${of_message(live, 1)}", "token=ak:")
+  let _d = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 30)))
+  let dead = msg(c, 1)
+  let outside = must(with_jdbc(c, () => for_messages(qiniu(), [dead], false, T0 + 40, 2)))
+  assert len(of_message(outside, 1)) == 0
+  assert "${repo_chat.message_json_with(dead, false, of_message(live, 1))}" == "${repo_chat.message_json(dead, false)}"
+  let own = must(with_jdbc(c, () => for_messages(qiniu(), [dead], true, T0 + 40, 2)))
+  assert str.contains("${of_message(own, 1)}", "thumb_url")
+}
+
+test "an attachment whose object is gone reads as a removed marker" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  let _s = said(say(c, 1, "x", [1], T0 + 10))
+  let _d = must(with_jdbc(c, () => exec("delete from files", [])))
+  let r = must(with_jdbc(c, () => for_messages(qiniu(), [msg(c, 1)], false, T0 + 20, 2)))
+  assert of_message(r, 1) == [obj([("id", jint(1)), ("removed", jbool(true))])]
+}
+
+test "re-signing only covers live attachments of the asked room" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  ready(c, 1, 2, "image", T0 + 1)
+  let _s = said(say(c, 1, "x", [1], T0 + 10))
+  let room = match must(with_jdbc(c, () => repo_chat.room_by_slug("board"))) { Some(r) -> r
+    None -> panic("no room") }
+  let removed = (i: Int) => obj([("id", jint(i)), ("removed", jbool(true))])
+  let got = must(with_jdbc(c, () => resign(qiniu(), room, [1, 2, 77], T0 + 20, 2)))
+  # 1 is linked to a live message; 2 is finished but unsent; 77 does not exist
+  assert str.contains("${got}", "token=ak:")
+  assert get(got, 1) == Some(removed(2))
+  assert get(got, 2) == Some(removed(77))
+  let _d = must(with_jdbc(c, () => repo_chat.soft_delete(1, "admin", T0 + 30)))
+  let after = must(with_jdbc(c, () => resign(qiniu(), room, [1], T0 + 40, 2)))
+  assert after == [removed(1)]
+  let _r = must(with_jdbc(c, () => exec("update chat_messages set deleted_at=null", [])))
+  let other = Room { ..room, id = 999 }
+  let foreign = must(with_jdbc(c, () => resign(qiniu(), other, [1], T0 + 50, 2)))
+  assert foreign == [removed(1)]
 }

@@ -4012,6 +4012,243 @@
    "unfinished_slot_in_ledger": 1,
    "unfinished_slot_not_in_files": 0
   },
+  "chat.att.bind.someone_elses": {
+   "status": 422,
+   "body": {
+    "detail": "附件无效或已过期"
+   }
+  },
+  "chat.att.bind.unknown_id": {
+   "status": 422,
+   "body": {
+    "detail": "附件无效或已过期"
+   }
+  },
+  "chat.att.bind.bad_type": {
+   "status": 422,
+   "body": {
+    "detail": "attachments 必须是整数数组"
+   }
+  },
+  "chat.att.bind.too_many_ids": {
+   "status": 422,
+   "body": {
+    "detail": "attachments 太多"
+   }
+  },
+  "chat.att.bind.nothing_to_say": {
+   "status": 422,
+   "body": {
+    "detail": "消息不能为空"
+   }
+  },
+  "chat.att.bind.refusals_bound_nothing": {
+   "linked": 0
+  },
+  "chat.att.bind.same_id_twice": {
+   "status": 422,
+   "body": {
+    "detail": "附件无效或已过期"
+   }
+  },
+  "chat.att.bind.ok": {
+   "status": 201,
+   "message": {
+    "body": "",
+    "attachments": [
+     {
+      "kind": "image",
+      "name": "mine.png",
+      "size": 75,
+      "urls": [
+       "download_url",
+       "thumb_url",
+       "view_url"
+      ]
+     }
+    ]
+   }
+  },
+  "chat.att.bind.row": {
+   "state": "linked",
+   "linked_to_it": true
+  },
+  "chat.att.bind.twice": {
+   "status": 422,
+   "body": {
+    "detail": "附件无效或已过期"
+   }
+  },
+  "chat.att.bind.replay": {
+   "status": 200,
+   "message": {
+    "body": "",
+    "attachments": [
+     {
+      "kind": "image",
+      "name": "mine.png",
+      "size": 75,
+      "urls": [
+       "download_url",
+       "thumb_url",
+       "view_url"
+      ]
+     }
+    ]
+   }
+  },
+  "chat.att.read.public_message": {
+   "status": 200,
+   "message": {
+    "body": "",
+    "attachments": [
+     {
+      "kind": "image",
+      "name": "mine.png",
+      "size": 75,
+      "urls": [
+       "download_url",
+       "thumb_url",
+       "view_url"
+      ]
+     }
+    ]
+   }
+  },
+  "chat.att.read.public_thumb_works": {
+   "status": 200,
+   "content_type": "image/webp"
+  },
+  "chat.att.bind.race": {
+   "created": 1,
+   "refused": [
+    422,
+    422,
+    422,
+    422,
+    422
+   ],
+   "bound_once": 1
+  },
+  "chat.att.sign.live_unsent_unknown": {
+   "status": 200,
+   "items": [
+    {
+     "id_is_asked": true,
+     "removed": false,
+     "has_url": true
+    },
+    {
+     "id_is_asked": true,
+     "removed": true,
+     "has_url": false
+    },
+    {
+     "id_is_asked": true,
+     "removed": true,
+     "has_url": false
+    }
+   ]
+  },
+  "chat.att.sign.not_ints": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments/sign",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "ids 必须是整数数组"
+   }
+  },
+  "chat.att.sign.too_many": {
+   "method": "POST",
+   "path": "/api/chat/rooms/board/attachments/sign",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "ids 太多"
+   }
+  },
+  "chat.att.sign.no_such_room": {
+   "method": "POST",
+   "path": "/api/chat/rooms/nope/attachments/sign",
+   "status": 401,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "需要房间密码"
+   }
+  },
+  "chat.att.sign.password_room_without_token": {
+   "status": 401,
+   "body": {
+    "detail": "需要房间密码"
+   },
+   "no_signature_anywhere": true
+  },
+  "chat.att.bind.file_in_password_room": {
+   "status": 201,
+   "message": {
+    "body": "the handout",
+    "attachments": [
+     {
+      "kind": "file",
+      "name": "vault.pdf",
+      "size": 45,
+      "urls": [
+       "download_url"
+      ]
+     }
+    ]
+   }
+  },
+  "chat.att.read.vault_without_token": {
+   "status": 401,
+   "body": {
+    "detail": "需要房间密码"
+   },
+   "no_signature_anywhere": true
+  },
+  "chat.att.read.vault_with_token": {
+   "status": 200,
+   "has_download_url": true,
+   "has_view_url": false
+  },
+  "chat.att.sign.password_room_with_token": {
+   "status": 200,
+   "has_url": true
+  },
+  "chat.att.admin.list": {
+   "status": 200,
+   "has_state": true
+  },
+  "chat.att.admin.recall": {
+   "status": 200
+  },
+  "chat.att.read.recalled_has_none": {
+   "attachments": [],
+   "deleted": true
+  },
+  "chat.att.sign.recalled_message": {
+   "status": 200,
+   "items": [
+    {
+     "removed": true,
+     "has_url": false
+    }
+   ]
+  },
+  "chat.att.admin.recalled_still_signed": {
+   "status": 200,
+   "has_thumb": true
+  },
   "k2.dav-three-methods": {
    "assertions": "PASS"
   },
