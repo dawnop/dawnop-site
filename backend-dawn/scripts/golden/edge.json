@@ -6116,7 +6116,7 @@
     "online": "<arm>"
    }
   },
-  "chat.rooms.list_password_stub": {
+  "chat.rooms.list_password_listed": {
    "method": "GET",
    "path": "/api/chat/rooms",
    "status": 200,
@@ -6138,12 +6138,6 @@
       "last_msg_at": null,
       "online": "<arm>",
       "attachments": 0
-     },
-     {
-      "slug": "night-owls",
-      "name": "夜猫子",
-      "kind": "password",
-      "state": "open"
      }
     ]
    }

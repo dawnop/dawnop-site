@@ -233,7 +233,7 @@ dawnop-site/
   `GET /api/pages/admin/{id}`（需鉴权，单行，编辑页取数）、
   `POST/PUT/DELETE /api/pages`（需鉴权）、`POST /api/pages/reorder`（需鉴权，按 id 列表排序）。
 - 聊天室（匿名房间，`api/api_chat.dawn` + `svc/chat.dawn` + `repo/repo_chat.dawn` + `util/chat_token.dawn`，设计稿
-  `agent-handoff/design-im-rooms-20261217.md`，分刀落地中）：公开端 `GET /api/chat/rooms`、`GET /api/chat/rooms/{slug}`、
+  `agent-handoff/design-im-rooms-20261217.md`，分刀落地中）：公开端 `GET /api/chat/rooms`（只列公开房，密码房不出现，不泄露其 slug/名称）、`GET /api/chat/rooms/{slug}`、
   `GET /api/chat/rooms/{slug}/messages`（`limit`/`before`/`after`/`wait`；`after`+`wait` 是长轮询，JVM 最多挂 `max_wait_s` 秒，native 与名额满时立刻回 `waited:false, retry_ms`）、`POST .../messages`
   （头 `X-Chat-Key`=浏览器本地 43 字符成员密钥，服务端只存 HMAC；标记 tag 每房间不同；慢速模式、重复拦截、链接上限与
   来源/房间/全站分层额度同一个即时事务）。全部响应 `Cache-Control: no-store`；未知房间与密码房同答 401。密码房也可只凭密码进入：`POST /api/chat/join {password}` 经 `chat_rooms.pw_lookup`（HMAC(SECRET_KEY, 密码) 的唯一部分索引，由 `--migrate` 加列，旧密码房改一次密码后才有）找房，限流同 slug 入房但无「每房间失败」档，后台设同一密码回 409，密码最短 8 位；前端 `/chat` 只列公开房，顶栏「密码房」按钮开对话框。

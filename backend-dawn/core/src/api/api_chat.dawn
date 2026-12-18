@@ -117,13 +117,9 @@ fn listing() -> Result[(List[Room], Map[String, Int]), String] !Db !io = {
   Ok((rs, c))
 }
 
-# A public room lists in full; a password room only as a stub, whatever its settings.
-fn list_item(r: Room, conf: Map[String, Int]) -> Json =
-  if r.kind == "public" { repo_chat.room_json(r, conf, None) } else { repo_chat.room_stub_json(r) }
-
 fn list_rooms(a: Auth) -> Handler = _req => {
   let (rooms, conf) = db(a, () => listing())?
-  let items = map(rooms, r => list_item(r, conf))
+  let items = map(rooms, r => repo_chat.room_json(r, conf, None))
   Ok(reply(obj([("items", JArr(items))])))
 }
 

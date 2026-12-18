@@ -160,9 +160,9 @@ MUTANTS = {
         ),
     ],
     "listing-leaks-password-room": (
-        "src/api/api_chat.dawn",
-        'if r.kind == "public" { repo_chat.room_json(r, conf, None) } else { repo_chat.room_stub_json(r) }',
-        "repo_chat.room_json(r, conf, None)",
+        "src/repo/repo_chat.dawn",
+        "where listed=1 and kind='public' order by sort_order,id",
+        "where listed=1 order by sort_order,id",
     ),
     # ---- administration (P2): eviction, password changes and who may have one ----
     "evict-skips-notify": (

@@ -920,10 +920,10 @@ def chat_cases(g, base, token):
         seen(token1),
     )
 
-    # listing: a password room shows only as a stub, and only when listed
+    # listing: a password room never shows, listed or not
     record("chat.rooms.list_password_unlisted", "GET", "/api/chat/rooms")
     record("chat.admin.pw.list_it", "PUT", owls, auth, {"listed": True})
-    record("chat.rooms.list_password_stub", "GET", "/api/chat/rooms")
+    record("chat.rooms.list_password_listed", "GET", "/api/chat/rooms")
 
     # changing the password, evicting, and taking the password away
     record(

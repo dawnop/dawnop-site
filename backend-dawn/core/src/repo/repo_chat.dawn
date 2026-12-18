@@ -183,9 +183,10 @@ pub fn room_by_id(id: Int) -> Result[Option[Room], String] !Db !io = {
   Ok(first_map(rs, room_row))
 }
 
-## Rooms shown to the public: listed ones, in display order.
+## Rooms shown to the public: listed public rooms, in display order. A password
+## room never appears here, whatever its settings.
 pub fn listed_rooms() -> Result[List[Room], String] !Db !io = {
-  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where listed=1 order by sort_order,id", [], room_cols())?
+  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where listed=1 and kind='public' order by sort_order,id", [], room_cols())?
   Ok(map(rs, room_row))
 }
 
@@ -385,7 +386,6 @@ fn attach_limits(r: Room, conf: Map[String, Int]) -> List[(String, Json)] =
   else { [("attachment_limits", obj([("per_message", jint(setting(conf, "att_per_message"))), ("max_image_bytes", jint(setting(conf, "att_max_image_bytes"))), ("max_file_bytes", jint(setting(conf, "att_max_file_bytes")))]))] }
 
 ## What a listing shows of a password room: that it exists and nothing about its content.
-pub fn room_stub_json(r: Room) -> Json = obj([("slug", jstr(r.slug)), ("name", jstr(r.name)), ("kind", jstr(r.kind)), ("state", jstr(r.state))])
 
 fn message_pairs(m: Message, admin: Bool, atts: List[Json]) -> List[(String, Json)] = {
   let deleted = m.deleted_at != None
