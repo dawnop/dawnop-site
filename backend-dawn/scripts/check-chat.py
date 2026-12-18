@@ -560,6 +560,7 @@ class Checks:
         self.join_tier_one()
         self.join_tier_five()
         self.join_refusals_look_alike()
+        self.join_room_failure_tier_by_slug()
         for room in self.admin("GET", "/rooms")[1]["items"]:
             if room["slug"] != "board":
                 self.admin("POST", f"/rooms/{room['id']}/delete")
@@ -718,6 +719,25 @@ class Checks:
         gap = abs(median(took["unknown"]) - median(took["wrong"]))
         assert gap < 0.03, f"unknown and wrong answers differ by {gap * 1000:.0f} ms"
         print(f"join 403 timing gap: {gap * 1000:.1f} ms")
+
+    def join_room_failure_tier_by_slug(self):
+        """The per-room failure tier is keyed by the requested slug: a real
+        password room and an unknown slug both reach 429 at the same attempt."""
+        self.fresh_join(join_room_fail_hour=4)
+        self.pw_room("fail-room")
+        seen = {}
+        for slug in ("fail-room", "no-such-slug"):
+            seen[slug] = [
+                self.join(slug, "wrong guess", f"192.0.2.{200 + i}")[0]
+                for i in range(7)
+            ]
+        assert seen["fail-room"] == [403] * 4 + [429] * 3, seen
+        assert seen["no-such-slug"] == seen["fail-room"], seen
+        # the capped answers are byte-identical too (status, body, headers)
+        a = self.join("fail-room", "wrong guess", "192.0.2.220")
+        b = self.join("no-such-slug", "wrong guess", "192.0.2.220")
+        assert a[0] == b[0] == 429 and a[1] == b[1], (a, b)
+        assert a[2]["Retry-After"] == b[2]["Retry-After"], (a[2], b[2])
 
 
 if __name__ == "__main__":

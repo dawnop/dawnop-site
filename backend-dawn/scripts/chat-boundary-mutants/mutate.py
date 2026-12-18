@@ -216,6 +216,11 @@ MUTANTS = {
         "if not adm.fused { let _burn",
         "if not adm.fused && false { let _burn",
     ),
+    "join-failure-tier-real-rooms-only": (
+        "src/svc/chat.dawn",
+        "        charge(day, kf, 0, minute)?\n",
+        "        if room != None { charge(day, kf, 0, minute)? }\n",
+    ),
     "join-hash-before-admission": (
         "src/svc/chat.dawn",
         "  match join_admitted(secret, source, slug, now)? {\n",

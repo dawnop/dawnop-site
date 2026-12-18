@@ -584,8 +584,27 @@ test "a right guess refunds the failure counters and nothing else" {
   assert jstatus(try_join(c, log, SRC, "secret", PW, T0)) == 200
   assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-f:"), tally(c, "join-g"), tally(c, "join-c")) == (2, 2, 1, 1, 2)
   assert jstatus(try_join(c, log, SRC, "ghost", "no", T0)) == 403
-  # a guess at nothing has no room counter
-  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-f:"), tally(c, "join-g"), tally(c, "join-c")) == (3, 3, 1, 2, 3)
+  # a guess at nothing is on the books of its own slug, like a real room's
+  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-f:"), tally(c, "join-g"), tally(c, "join-c")) == (3, 3, 2, 2, 3)
+}
+
+test "per slug: an unknown slug reaches 429 at the same attempt as a real password room; refusals stay identical" {
+  let c = db()
+  let log = spy()
+  let _r = mk_room(c, "secret")
+  set(c, "join_room_fail_hour", 3)
+  let real = map(range(0, 5), i => try_join(c, log, src(i), "secret", "no", T0 + 30))
+  let ghost = map(range(0, 5), i => try_join(c, log, src(i), "ghost", "no", T0 + 30))
+  assert map(real, jstatus) == [403, 403, 403, 429, 429]
+  assert map(ghost, jstatus) == map(real, jstatus)
+  # the same words and the same delay, and the 403 causes stay one answer
+  assert real == ghost
+  assert try_join(c, log, src(9), "board", "no", T0 + 30) == try_join(c, log, src(9), "other-ghost", "no", T0 + 30)
+  # three charged guesses at each of the two slugs, plus one at each of two more
+  assert tally(c, "join-f:") == 8
+  # a right guess gives back only its own slug's charge
+  assert jstatus(try_join(c, log, src(10), "secret", PW, T0 + 3600)) == 200
+  assert tally(c, "join-f:") == 8
 }
 
 test "a banned source is refused with 403 and Retry-After before anything is counted or hashed" {
