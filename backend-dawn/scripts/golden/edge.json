@@ -5285,7 +5285,31 @@
     "content-type": "application/json; charset=utf-8"
    },
    "body": {
-    "detail": "密码需 6 至 128 个字符"
+    "detail": "密码需 8 至 128 个字符"
+   }
+  },
+  "chat.admin.pw.create_duplicate_password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "该密码已被其他房间使用"
+   }
+  },
+  "chat.admin.pw.change_duplicate_password": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/3/password",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "该密码已被其他房间使用"
    }
   },
   "chat.admin.pw.update_refuses_password": {
@@ -5526,6 +5550,176 @@
     "cache-control": "no-store"
    },
    "body": {
+    "room_token": "<room-token>",
+    "expires_at": "<ts>"
+   }
+  },
+  "chat.joinpw.not_json": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "expected a string key in object at offset 1"
+   }
+  },
+  "chat.joinpw.no_password": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "请提供密码"
+   }
+  },
+  "chat.joinpw.password_type": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "请提供密码"
+   }
+  },
+  "chat.joinpw.empty": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码长度无效"
+   }
+  },
+  "chat.joinpw.too_long": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 422,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码长度无效"
+   }
+  },
+  "chat.joinpw.bad_source": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "来源地址无效"
+   }
+  },
+  "chat.joinpw.source_twice": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 400,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "来源地址只能出现一次"
+   }
+  },
+  "chat.joinpw.method_not_allowed": {
+   "method": "GET",
+   "path": "/api/chat/join",
+   "status": 405,
+   "headers": {
+    "content-type": "application/json; charset=utf-8"
+   },
+   "body": {
+    "detail": "Method Not Allowed"
+   }
+  },
+  "chat.joinpw.unknown_password": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.joinpw.wrong_password": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.joinpw.ok": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "room_token": "<room-token>",
+    "expires_at": "<ts>"
+   }
+  },
+  "chat.joinpw.room_ok": {
+   "method": "GET",
+   "path": "/api/chat/rooms/night-owls",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "topic": "",
+    "kind": "password",
+    "state": "open",
+    "slowmode_s": 0,
+    "allow_links": true,
+    "max_chars": 1000,
+    "last_msg_at": null,
+    "online": "<arm>"
+   }
+  },
+  "chat.joinpw.ok_random_slug": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "<random-slug>",
+    "name": "无名",
     "room_token": "<room-token>",
     "expires_at": "<ts>"
    }
@@ -5863,7 +6057,7 @@
     "content-type": "application/json; charset=utf-8"
    },
    "body": {
-    "detail": "密码需 6 至 128 个字符"
+    "detail": "密码需 8 至 128 个字符"
    }
   },
   "chat.admin.pw.change_type": {
@@ -5945,6 +6139,45 @@
    "body": {
     "room_token": "<room-token>",
     "expires_at": "<ts>"
+   }
+  },
+  "chat.joinpw.old_password": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.joinpw.new_password": {
+   "method": "POST",
+   "path": "/api/chat/join",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "slug": "night-owls",
+    "name": "夜猫子",
+    "room_token": "<room-token>",
+    "expires_at": "<ts>"
+   }
+  },
+  "chat.admin.pw.change_taken_by_other": {
+   "method": "POST",
+   "path": "/api/chat/admin/rooms/3/password",
+   "status": 409,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "该密码已被其他房间使用"
    }
   },
   "chat.pw.room_new_token": {
@@ -6179,6 +6412,18 @@
   "chat.join.cleared_room": {
    "method": "POST",
    "path": "/api/chat/rooms/night-owls/join",
+   "status": 403,
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+   },
+   "body": {
+    "detail": "密码错误或房间不存在"
+   }
+  },
+  "chat.joinpw.cleared_room": {
+   "method": "POST",
+   "path": "/api/chat/join",
    "status": 403,
    "headers": {
     "content-type": "application/json; charset=utf-8",
