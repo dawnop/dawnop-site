@@ -41,7 +41,10 @@ SRC_ROOTS = (f"{BACKEND}/app/jvm/src", f"{BACKEND}/core/src")
 # the shared runners. Prefixes end in "/".
 GLOBAL = (
     ".dawn-version",
+    ".dawn-version.sha256",
     "scripts/fetch-dawn.sh",
+    "scripts/fetch-dawn-native.sh",
+    "scripts/ci-prefetch-java-deps.sh",
     f"{SCRIPTS}/test_project.py",
     f"{SCRIPTS}/mutant_workdir.py",
     f"{SCRIPTS}/mutant-shard.sh",
@@ -197,11 +200,7 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         for h in names:
-            d = t / SCRIPTS / h
-            d.mkdir(parents=True)
-            for n in ("anchors.txt", "matrix.txt", "mutate.py", "run.sh"):
-                if (ROOT / SCRIPTS / h / n).is_file():
-                    shutil.copy(ROOT / SCRIPTS / h / n, d / n)
+            shutil.copytree(ROOT / SCRIPTS / h, t / SCRIPTS / h)
         shutil.copytree(ROOT / BACKEND / "core/src", t / BACKEND / "core/src")
         shutil.copytree(ROOT / BACKEND / "app/jvm/src", t / BACKEND / "app/jvm/src")
         shutil.copytree(ROOT / BACKEND / "test", t / BACKEND / "test")
