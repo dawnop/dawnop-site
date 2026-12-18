@@ -221,7 +221,9 @@ pub fn post_gapped(secret: String, source: String, slug: String, key: String, ni
 #
 #   join-p:  per (room slug, source), every attempt   -- one client hammering one room
 #   join-s:  per source, every attempt                -- one client spraying many rooms
-#   join-f:  per room, across sources, per hour       -- a distributed attacker on one room
+#   join-f:  per requested slug, across sources, per hour -- a distributed attacker on one room
+#            (keyed by slug, not room id, and charged for unknown slugs too, so reaching
+#            429 does not tell a real password room from a guess at nothing)
 #   join-g:  global, per minute                       -- the fuse for guesses at nothing
 #   join-c:  global, per minute, one per bcrypt run   -- the hard ceiling on CPU
 #
@@ -247,11 +249,11 @@ fn join_denied() -> Refusal = no(403, "密码错误或房间不存在", 0)
 # or public room), whether the fuse is tripped, and the token lifetime in force.
 type JoinAdmission = { room: Option[Room], fused: Bool, days: Int }
 
-fn join_keys(secret: String, source: String, slug: String, room_id: Int, now: Int) -> (String, String, String) = {
+fn join_keys(secret: String, source: String, slug: String, now: Int) -> (String, String, String) = {
   let day = now / 86400
   let hour = now / 3600
   let key = hmac_sha256_hex(secret, "chat-join-budget-v1")
-  ("join-p:" ++ hmac_sha256_hex(key, "${day}:${slug}:${source}"), "join-s:" ++ hmac_sha256_hex(key, "${day}:${source}"), "join-f:" ++ hmac_sha256_hex(key, "${hour}:${room_id}"))
+  ("join-p:" ++ hmac_sha256_hex(key, "${day}:${slug}:${source}"), "join-s:" ++ hmac_sha256_hex(key, "${day}:${source}"), "join-f:" ++ hmac_sha256_hex(key, "${hour}:${slug}"))
 }
 
 # Is a counter row at its minute or day ceiling? Gives the retry delay when it is.
@@ -286,7 +288,7 @@ fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Resu
     }
     let room_id = match room { Some(r) -> r.id
       None -> 0 }
-    let (kp, ks, kf) = join_keys(secret, source, slug, room_id, now)
+    let (kp, ks, kf) = join_keys(secret, source, slug, now)
     # A room-scoped ban is only looked up for a real password room, so a banned
     # source cannot use the answer to tell a public room from an unknown one.
     match repo_chat.active_ban(room_id, chat_token.source_digest(secret, source), "", now)? {
@@ -300,7 +302,7 @@ fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Resu
     let rg = budget(day, "join-g")?
     let rc = budget(day, "join-c")?
     let (fc, _fb, _fm, _fmc) = rf
-    let cooling: Option[Int] = if room != None && fc >= setting(conf, "join_room_fail_hour") { Some(3600 - now % 3600) } else { None }
+    let cooling: Option[Int] = if fc >= setting(conf, "join_room_fail_hour") { Some(3600 - now % 3600) } else { None }
     let wait = match join_full(rp, minute, now, setting(conf, "join_room_source_minute"), setting(conf, "join_room_source_day")) {
       Some(w) -> Some(w)
       None -> match join_full(rs, minute, now, setting(conf, "join_source_minute"), setting(conf, "join_source_day")) {
@@ -316,7 +318,7 @@ fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Resu
         charge(day, kp, 0, minute)?
         charge(day, ks, 0, minute)?
         charge(day, "join-g", 0, minute)?
-        if room != None { charge(day, kf, 0, minute)? }
+        charge(day, kf, 0, minute)?
         # One unit of the CPU ceiling per bcrypt that is about to run.
         if room != None || not fused { charge(day, "join-c", 0, minute)? }
         Ok(Ok(JoinAdmission { room = room, fused = fused, days = setting(conf, "room_token_days") }))
@@ -324,9 +326,9 @@ fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Resu
     }
   })
 
-fn join_refunded(secret: String, source: String, slug: String, room_id: Int, now: Int) -> Result[Unit, String] !Db !io =
+fn join_refunded(secret: String, source: String, slug: String, now: Int) -> Result[Unit, String] !Db !io =
   with_immediate_tx(() => {
-    let (_kp, _ks, kf) = join_keys(secret, source, slug, room_id, now)
+    let (_kp, _ks, kf) = join_keys(secret, source, slug, now)
     refund(now / 86400, "join-g", now / 60)?
     refund(now / 86400, kf, now / 60)
   })
@@ -348,7 +350,7 @@ pub fn join_room(secret: String, source: String, slug: String, password: String,
       Some(r) ->
         if not check(password, unwrap_or(r.pw_hash, "")) { Ok(Err(join_denied())) }
         else {
-          join_refunded(secret, source, slug, r.id, now)?
+          join_refunded(secret, source, slug, now)?
           # Minted from the row admission read; if the room was changed while bcrypt
           # ran, this token is refused at its first use, which is the right outcome.
           let exp = now + adm.days * 86400
