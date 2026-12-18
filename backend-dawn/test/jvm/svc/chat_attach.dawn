@@ -698,12 +698,13 @@ test "deleting the objects of the queue removes the mirror row; the object; the 
   assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
   let log = test_support.log_read(seen)
   assert str.starts_with(log, "del:${key};refresh:")
-  # the plain object and the three re-encoded forms, without any signature
-  assert str.contains(log, "\"https://cdn.test/${key}\"")
-  assert str.contains(log, "${key}?imageView2/2/w/480/h/480/format/webp/q/80/strip\"")
-  assert str.contains(log, "${key}?imageView2/2/w/2048/h/2048/format/webp/q/85/strip\"")
-  assert str.contains(log, "format/jpg/q/90/strip&attname=pic.jpg\"")
-  assert not str.contains(log, "token=")
+  # the plain object and the three re-encoded forms, each signed where readers' links are: the
+  # CDN only matches a refresh URL to its cache key when `e` and `token` are on it
+  assert str.contains(log, "\"https://cdn.test/${key}?e=0&token=ak:")
+  assert str.contains(log, "${key}?imageView2/2/w/480/h/480/format/webp/q/80/strip&e=0&token=ak:")
+  assert str.contains(log, "${key}?imageView2/2/w/2048/h/2048/format/webp/q/85/strip&e=0&token=ak:")
+  assert str.contains(log, "format/jpg/q/90/strip&attname=pic.jpg&e=0&token=ak:")
+  assert len(str.split(log, "token=")) == 5
   # a second pass has nothing to do, so nothing more reaches the store
   let again = test_support.log_new()
   let out2 = purge(c, again, 200)

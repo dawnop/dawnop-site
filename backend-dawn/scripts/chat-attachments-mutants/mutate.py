@@ -138,6 +138,11 @@ MUTANTS = {
         'if images_only { ",\\"detectMime\\":1,\\"mimeLimit\\":\\"image/*\\"" }',
     ),
     # ---- asking the CDN to forget ----
+    "refresh-unsigned": (
+        SVC,
+        "map(forms, s => url_pair(q, a, s, REFRESH_DEADLINE))",
+        "map(forms, s => host(q, a.key) ++ s)",
+    ),
     "refresh-ignores-url-cap": (
         SVC,
         "match cdn_refresh(q, list.take(rest, REFRESH_MAX_URLS)) {",

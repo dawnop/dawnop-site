@@ -515,15 +515,21 @@ fn message_live(message_id: Option[Int]) -> Result[Bool, String] !Db !io =
 ## Can this process delete objects? Without credentials the queue only grows.
 pub fn can_delete(q: Qiniu) -> Bool = q.ak != "" && q.sk != "" && q.bucket != ""
 
-# The URLs a CDN may have cached for the object, without the per-read signature. Cache keys are
-# not known to ignore the signature (see the design's open question), so the plain object and
-# every form this module serves are all named.
+# The URLs a CDN may have cached for the object: the plain object and every form this module
+# serves, each signed the way readers get it. The domain drops `e` and `token` from its cache key,
+# and only a refresh URL that carries them is reduced to the same key: without them a lone
+# `?imageView2/...` form names a different key and its cached copy survives (measured on the
+# production domain, see deploy/README.md). Their values do not matter, so a fixed deadline keeps
+# this free of the clock.
 fn cdn_urls(q: Qiniu, a: Att) -> List[String] = {
-  let base = host(q, a.key)
-  if a.kind == "image" {
-    [base, base ++ THUMB_FOP, base ++ VIEW_FOP, base ++ DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg")]
-  } else { [base, base ++ "?attname=" ++ pct_encode(a.name)] }
+  let forms = if a.kind == "image" {
+    ["", THUMB_FOP, VIEW_FOP, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg")]
+  } else { ["", "?attname=" ++ pct_encode(a.name)] }
+  map(forms, s => url_pair(q, a, s, REFRESH_DEADLINE))
 }
+
+# The `e` put on refresh URLs. Any value reaches the same cache key; this one is never a live link.
+const REFRESH_DEADLINE: Int = 0
 
 # Best effort: the object is already gone, so a CDN that cannot be reached is a log line. URLs
 # the CDN turned away are logged too, since those copies stay cached until they expire.
