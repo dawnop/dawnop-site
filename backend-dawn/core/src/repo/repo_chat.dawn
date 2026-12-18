@@ -243,8 +243,8 @@ pub fn touch_message(id: Int, now: Int) -> Result[Option[Int], String] !Db !io =
     None -> Ok(None)
     Some(m) -> if m.hidden_at != None { Ok(None) }
     else {
-      let seq = bump_seq(m.room_id, now, false)?
-      let _u = exec("update chat_messages set seq=? where id=?", [PInt(seq), PInt(id)])?
+      let fresh = bump_seq(m.room_id, now, false)?
+      let _u = exec("update chat_messages set seq=? where id=?", [PInt(fresh), PInt(id)])?
       Ok(Some(m.room_id))
     }
   }

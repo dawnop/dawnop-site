@@ -102,7 +102,7 @@ fn with_expired() -> DbConfig !io = {
   db
 }
 
-test "cleanup_chat deletes the objects of expired attachments, keeps an adopted file and drops finished rows" {
+test "cleanup_chat deletes the objects of expired attachments; keeps an adopted file and drops finished rows" {
   let db = with_expired()
   let seen = test_support.log_new()
   let done = with_store(seen, () => cleanup_chat(db, store_creds()))

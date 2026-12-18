@@ -968,4 +968,286 @@ def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case
         {"status": status, "has_thumb": "thumb_url" in json.dumps(listing)},
     )
 
+    print("\n== chat attachments: the owner's tools ==")
+
+    def digest_of(content):
+        return hashlib.sha1(content).hexdigest()
+
+    def rows_of(listing):
+        return [
+            {
+                "kind": r["kind"],
+                "name": r["name"],
+                "state": r["state"],
+                "removed_by": r["removed_by"],
+                "in_file_manager": r["fm_path"] is not None,
+                "signed": "thumb_url" in r or "download_url" in r,
+            }
+            for r in listing["items"]
+        ]
+
+    adm = "/api/chat/admin"
+    # the cases below send several messages in a row from one member
+    admin("PUT", f"{adm}/rooms/1", {"slowmode_s": 0})
+    status, listing = admin("GET", f"{adm}/attachments?size=100")
+    g.case(
+        "chat.att.admin.attachments",
+        {
+            "status": status,
+            "total": listing["total"],
+            "row_fields": sorted(listing["items"][0]),
+            "rows": rows_of(listing),
+        },
+    )
+    for name, query in (
+        ("removed", "state=removed"),
+        ("files", "kind=file"),
+        ("vault", "room=vault"),
+        ("by_hash", f"hash={digest_of(png(12, 6))}"),
+        ("paged", "size=2&page=2"),
+        ("bad_state", "state=bogus"),
+        ("bad_kind", "kind=video"),
+        ("bad_hash", "hash=a%20b"),
+        ("bad_member", "member=zz"),
+        ("no_such_room", "room=nope"),
+    ):
+        status, out = admin("GET", f"{adm}/attachments?{query}")
+        g.case(
+            f"chat.att.admin.attachments.{name}",
+            {
+                "status": status,
+                "total": out.get("total"),
+                "rows": rows_of(out) if status == 200 else out,
+            },
+        )
+    status, _, out = call("GET", f"{adm}/attachments")
+    g.case("chat.att.admin.attachments.no_token", {"status": status, "body": out})
+
+    # destroying the recalled message's picture: no evidence period, object and mirror row go now
+    mine_key = sql("select key from chat_attachments where id=?", (mine["id"],))[0][0]
+    fake.clear_calls()
+    status, out = admin("POST", f"{adm}/attachments/destroy", {"ids": [mine["id"]]})
+    calls = fake.calls()
+    g.case(
+        "chat.att.admin.destroy",
+        {
+            "status": status,
+            "body": out,
+            "deleted_exactly_its_object": [
+                c["key"] for c in calls if c["op"] == "delete"
+            ]
+            == [mine_key],
+            "cdn_refreshed": norm([c["urls"] for c in calls if c["op"] == "refresh"]),
+            "object_left": mine_key in fake.keys(),
+            "mirror_rows_left": sql(
+                "select count(*) from files where key=?", (mine_key,)
+            )[0][0],
+            "row": list(
+                sql(
+                    "select state,removed_by from chat_attachments where id=?",
+                    (mine["id"],),
+                )[0]
+            ),
+            "stored_counter_matches_rows": sql(
+                "select bytes from chat_budgets where day=0 and source='att-stored'"
+            )[0][0]
+            == sql(
+                "select coalesce(sum(size),0) from chat_attachments "
+                "where state in ('ready','linked','removed','purging')"
+            )[0][0],
+        },
+    )
+    status, listing = admin("GET", f"{adm}/attachments?state=gone")
+    g.case(
+        "chat.att.admin.destroyed_row",
+        {"status": status, "rows": rows_of(listing)},
+    )
+    status, listing = admin("GET", f"{adm}/messages?deleted=1&size=5")
+    g.case(
+        "chat.att.admin.destroyed_not_signed_any_more",
+        {"status": status, "has_thumb": "thumb_url" in json.dumps(listing)},
+    )
+    fake.clear_calls()
+    status, out = admin("POST", f"{adm}/attachments/destroy", {"ids": [mine["id"]]})
+    g.case(
+        "chat.att.admin.destroy.twice",
+        {"status": status, "body": out, "store_calls": len(fake.calls())},
+    )
+    status, out = admin(
+        "POST", f"{adm}/attachments/destroy", {"ids": [unfinished["attachment_id"]]}
+    )
+    g.case(
+        "chat.att.admin.destroy.unfinished_slot",
+        {
+            "status": status,
+            "body": out,
+            "state": sql(
+                "select state from chat_attachments where id=?",
+                (unfinished["attachment_id"],),
+            )[0][0],
+        },
+    )
+    for name, body in (
+        ("no_ids", {"ids": []}),
+        ("too_many", {"ids": list(range(101))}),
+        ("not_ints", {"ids": ["a"]}),
+        ("no_list", {"ids": 5}),
+        ("long_reason", {"ids": [1], "reason": "x" * 201}),
+        ("bad_block", {"ids": [1], "block": "yes"}),
+    ):
+        status, out = admin("POST", f"{adm}/attachments/destroy", body)
+        g.case(f"chat.att.admin.destroy.{name}", {"status": status, "body": out})
+    status, _, out = call("POST", f"{adm}/attachments/destroy", None, {"ids": [1]})
+    g.case("chat.att.admin.destroy.no_token", {"status": status, "body": out})
+
+    # banning the bytes: the attachment, its twin waiting unsent, and the same bytes tomorrow
+    evil = png(11, 7)
+    first = fresh(board, "evil.png", evil, KEY_B, IP_B)
+    twin = fresh(board, "evil2.png", evil, KEY_C, "10.0.0.9")
+    status, _, posted = say(board, "see", [first["id"]], "b5-evil", KEY_B, IP_B)
+    cursor = posted["message"]["seq"]
+    fake.clear_calls()
+    status, out = admin(
+        "POST",
+        f"{adm}/attachments/destroy",
+        {"ids": [first["id"]], "block": True, "reason": "contract"},
+    )
+    calls = fake.calls()
+    g.case(
+        "chat.att.admin.destroy.block",
+        {
+            "status": status,
+            "body": out,
+            "objects_deleted": len([c for c in calls if c["op"] == "delete"]),
+            "twin_state": list(
+                sql(
+                    "select state,removed_by from chat_attachments where id=?",
+                    (twin["id"],),
+                )[0]
+            ),
+            "banned": [
+                list(r)
+                for r in sorted(sql("select hash,reason from chat_blocked_hashes"))
+            ],
+            "is_the_buckets_hash": digest_of(evil)
+            in [r[0] for r in sql("select hash from chat_blocked_hashes")],
+        },
+    )
+    status, _, page = call(
+        "GET", f"{board}/messages?after={cursor}", member(KEY_C, "10.0.0.9")
+    )
+    g.case(
+        "chat.att.admin.destroy.live_readers_see_it",
+        {
+            "status": status,
+            "attachments": [m["attachments"] for m in page["items"]],
+        },
+    )
+    status, out = admin("GET", f"{adm}/blocked-hashes")
+    g.case(
+        "chat.att.admin.blocked_hashes",
+        {
+            "status": status,
+            "items": [
+                {k: v for k, v in i.items() if k != "created_at"} for i in out["items"]
+            ],
+            "fields": sorted(out["items"][0]),
+        },
+    )
+    status, slot = ask(board, "again.png", len(evil), key=KEY_B, ip=IP_B)[::2]
+    st_up, _ = upload(slot, evil)
+    status_c, _, out_c = finish(board, slot["attachment_id"], KEY_B, IP_B)
+    g.case(
+        "chat.att.admin.blocked_bytes_are_refused",
+        {
+            "upload_status": st_up,
+            "complete_status": status_c,
+            "complete_body": out_c,
+            "object_left": slot["key"] in fake.keys(),
+            "row_left": sql(
+                "select count(*) from chat_attachments where id=?",
+                (slot["attachment_id"],),
+            )[0][0],
+        },
+    )
+    other = fresh(board, "fine.png", png(11, 8), KEY_B, IP_B)
+    g.case("chat.att.admin.blocked_other_bytes_pass", {"state": other["kind"]})
+    for name, body in (
+        ("no_hashes", {"hashes": []}),
+        ("not_list", {"hashes": "x"}),
+        ("not_strings", {"hashes": [1]}),
+        ("bad_chars", {"hashes": ["a b"]}),
+    ):
+        status, out = admin("POST", f"{adm}/blocked-hashes/delete", body)
+        g.case(f"chat.att.admin.unblock.{name}", {"status": status, "body": out})
+    status, out = admin(
+        "POST", f"{adm}/blocked-hashes/delete", {"hashes": [digest_of(evil), "nope"]}
+    )
+    g.case("chat.att.admin.unblock", {"status": status, "body": out})
+    again = fresh(board, "again.png", evil, KEY_B, IP_B)
+    g.case("chat.att.admin.unblocked_bytes_pass", {"kind": again["kind"]})
+
+    # a CDN that is down changes nothing for the owner: the object is gone either way
+    victim = fresh(board, "victim.png", png(9, 9), KEY_B, IP_B)
+    fake.refuse("refresh", 500)
+    status, out = admin("POST", f"{adm}/attachments/destroy", {"ids": [victim["id"]]})
+    fake.allow("refresh")
+    g.case(
+        "chat.att.admin.destroy.cdn_down",
+        {
+            "status": status,
+            "body": out,
+            "state": sql(
+                "select state from chat_attachments where id=?", (victim["id"],)
+            )[0][0],
+        },
+    )
+    # an object store that refuses the delete leaves the row queued for cleanup, and says so
+    stuck = fresh(board, "stuck.png", png(9, 10), KEY_B, IP_B)
+    fake.refuse("delete", 500)
+    status, out = admin("POST", f"{adm}/attachments/destroy", {"ids": [stuck["id"]]})
+    fake.allow("delete")
+    g.case(
+        "chat.att.admin.destroy.store_down",
+        {
+            "status": status,
+            "body": out,
+            "state": sql(
+                "select state from chat_attachments where id=?", (stuck["id"],)
+            )[0][0],
+            "mirror_rows_left": sql(
+                "select count(*) from files where key=(select key from chat_attachments where id=?)",
+                (stuck["id"],),
+            )[0][0],
+        },
+    )
+
+    status, stats = admin("GET", f"{adm}/stats")
+    g.case(
+        "chat.att.admin.stats",
+        {
+            "status": status,
+            "fields": sorted(stats),
+            "attachments": stats["attachments"],
+            "attachment_bytes": stats["attachment_bytes"],
+            "bytes_are_the_rows": stats["attachment_bytes"]
+            == sql(
+                "select coalesce(sum(size),0) from chat_attachments "
+                "where state in ('ready','linked','removed','purging')"
+            )[0][0],
+        },
+    )
+    for name, query in (("with", 1), ("without", 0), ("bad", 2)):
+        status, out = admin("GET", f"{adm}/messages?has_attachments={query}&size=100")
+        g.case(
+            f"chat.att.admin.messages.has_attachments.{name}",
+            {
+                "status": status,
+                "carrying": sorted(
+                    set(bool(m["attachments"]) for m in out.get("items", []))
+                ),
+                "detail": out.get("detail"),
+            },
+        )
+
     return made

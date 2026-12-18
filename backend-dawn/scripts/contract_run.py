@@ -102,6 +102,7 @@ def env_file(
             f"QINIU_DOMAIN={fake_qiniu.replace('http://127.0.0.1', 'https://localhost')}",
             f"QINIU_RS_HOST={fake_qiniu}",
             f"QINIU_UP_HOST={fake_qiniu}",
+            f"QINIU_FUSION_HOST={fake_qiniu.removeprefix('http://')}",
         ]
     else:
         lines += [
@@ -244,6 +245,7 @@ def run_arm(args, arm, work):
                 "QINIU_SECRET_KEY",
                 "QINIU_RS_HOST",
                 "QINIU_UP_HOST",
+                "QINIU_FUSION_HOST",
                 "QINIU_DOMAIN",
             ):
                 # config.lookup prefers the process environment over the .env
