@@ -14,6 +14,7 @@ on a dev box). Exit status is 0 only if every check passed.
 """
 
 import argparse
+import json
 import os
 import pathlib
 import shlex
@@ -23,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -33,6 +35,7 @@ import contract_run  # noqa: E402
 
 ROOT = HERE.parents[2]
 GOOD = "correct horse battery"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class Harness:
@@ -155,9 +158,83 @@ class Harness:
             f"rc={rc} out={out}",
         )
 
+    # -- --check-qiniu -----------------------------------------------------------
+
+    def fake_get(self, path: str):
+        with OPENER.open(self.base + path, timeout=10) as r:
+            return json.load(r)
+
+    def fake_post(self, path: str, payload: dict) -> None:
+        request = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode(), method="POST"
+        )
+        OPENER.open(request, timeout=10).read()
+
+    def qiniu_check(self) -> None:
+        db = self.database("check.db", fixture=True)
+        env = self.env_file(db)
+        self.fake_post("/__fake/reset", {})
+        secrets = (contract_qiniu_fake.FAKE_SK, contract_qiniu_fake.FAKE_AK)
+
+        rc, out = self.cli(env, "--check-qiniu")
+        calls = [
+            c
+            for c in self.fake_get("/__fake/calls")["calls"]
+            if "__smoketest__" in c.get("key", "")
+        ]
+        ops = [c["op"] for c in calls]
+        keys = self.fake_get("/__fake/objects")["keys"]
+        self.check(
+            "check-qiniu walks upload, stat, download, delete, stat and leaves no object",
+            rc == 0
+            and "PASS" in out
+            and ops == ["upload", "stat", "download", "delete", "stat"]
+            and not any("__smoketest__" in k for k in keys),
+            f"rc={rc} ops={ops} out={out}",
+        )
+        self.check(
+            "check-qiniu prints neither key",
+            not any(secret in out for secret in secrets) and "token=" not in out,
+            out,
+        )
+
+        # a signature the bucket rejects: the upload fails, nothing else is tried
+        bad = self.work / "check-bad.env"
+        bad.write_text(
+            env.read_text().replace(contract_qiniu_fake.FAKE_SK, "wrong-secret-xyz"),
+            encoding="utf-8",
+        )
+        self.fake_post("/__fake/reset", {})
+        rc, out = self.cli(bad, "--check-qiniu")
+        self.check(
+            "check-qiniu fails with exit 1 on a rejected signature and does not echo the key",
+            rc == 1 and "FAIL" in out and "wrong-secret-xyz" not in out,
+            f"rc={rc} out={out}",
+        )
+
+        # the bucket refuses the delete: the leftover object is reported, not hidden
+        self.fake_post("/__fake/reset", {})
+        self.fake_post("/__fake/refuse", {"op": "delete", "status": 500})
+        rc, out = self.cli(env, "--check-qiniu")
+        self.check(
+            "check-qiniu fails when the temporary object cannot be deleted and names it",
+            rc == 1 and "__smoketest__/" in out and "FAIL" in out,
+            f"rc={rc} out={out}",
+        )
+        self.fake_post("/__fake/reset", {})
+
+        rc, out = self.cli(self.env_file(db, qiniu=False), "--check-qiniu")
+        self.check(
+            "check-qiniu exits 2 naming the missing settings when qiniu is unconfigured",
+            rc == 2 and "QINIU_ACCESS_KEY" in out,
+            f"rc={rc} out={out}",
+        )
+
     def run(self, only: str) -> int:
         if only in ("all", "seed"):
             self.seed()
+        if only in ("all", "check"):
+            self.qiniu_check()
         self.fake.shutdown()
         print(f"{self.checks - len(self.failures)}/{self.checks} checks passed")
         return 1 if self.failures else 0

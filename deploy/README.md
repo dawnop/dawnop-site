@@ -145,6 +145,15 @@ sudo chmod 644 /opt/dawnop/data/dawnop.db
 > 运维手册里没被机器核对过的那部分，默认当它是错的；单元文件那一半现在由
 > `scripts/check_server_drift.py` 盯着。
 
+### 2b. 七牛连通性自检
+改了 `.env` 里的七牛密钥、换了空间或域名之后，在服务器上（环境同服务）跑：
+```bash
+java -jar /opt/dawnop-dawn/backend-dawn.jar --check-qiniu
+```
+它用配置里的真密钥上传一个临时对象（`__smoketest__/<随机>.txt`），stat、用签名私有 URL 下载并逐字节比对，
+再删除并确认已不存在；某步失败时仍会尝试删除。每步一行 `ok` / `FAIL`，**不打印 AK/SK 与签名 URL**。
+退出码：0 全部通过；1 某一步失败（失败行说明是哪一步）；2 七牛配置不全（列出缺的键）。
+
 ### 3. Dawn 后端（生产）
 ```bash
 # 装 systemd unit 并设为开机自启

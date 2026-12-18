@@ -302,8 +302,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._control_get(segs)
         if segs[:1] == ["stat"] and len(segs) == 2:
             return self._stat(segs[1])
-        if len(segs) == 1:
-            return self._download(segs[0], query)
+        if segs and segs[0] not in ("stat", "list"):
+            # a key may hold slashes (the --check-qiniu temp object does)
+            return self._download("/".join(segs), query)
         return self._qiniu_error(404, "no such route")
 
     do_HEAD = do_GET

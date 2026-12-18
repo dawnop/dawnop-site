@@ -1,0 +1,105 @@
+# Live qiniu self-check (the `--check-qiniu` subcommand).
+#
+# The contract suite's fake bucket answers every question except "does this
+# AK/SK work against the real bucket right now". This walks one temporary object
+# through the whole life the site gives a file (upload, stat, signed download,
+# delete), so a wrong key, bucket, domain or region fails here and not on the
+# first real upload. Nothing here prints a credential: messages are scrubbed of
+# the keys and of the signed URL before they leave this module.
+use std/bytes
+use std/str
+use qiniu/creds.{Qiniu}
+use qiniu/rs.{upload_text, stat, delete_obj}
+use svc/files.{signed_url}
+use util/http.{Upstream, fetch_bytes}
+use util/runtime_ttl.{now_s}
+use json/value.{JObj, JInt, JNum}
+use util/jsonread.{parse_text}
+use std/map
+
+## Names of the settings a check cannot run without; empty when it can.
+pub fn missing_config(q: Qiniu) -> List[String] = {
+  let wanted = [("QINIU_ACCESS_KEY", q.ak), ("QINIU_SECRET_KEY", q.sk), ("QINIU_BUCKET", q.bucket), ("QINIU_DOMAIN", q.domain)]
+  map(filter(wanted, p => { let (_, v) = p
+    v == "" }), p => { let (k, _) = p
+      k })
+}
+
+## One step of the walk and what happened to it.
+pub type Step = { name: String, ok: Bool, detail: String }
+
+## Remove everything secret from `text`: both keys, and a signed URL (whose
+## `token=` carries a signature) wherever a transport error echoed it.
+pub fn scrub(q: Qiniu, url: String, text: String) -> String = {
+  let t1 = if url == "" { text } else { str.replace(text, url, "<signed-url>") }
+  let t2 = if q.sk == "" { t1 } else { str.replace(t1, q.sk, "<secret-key>") }
+  if q.ak == "" { t2 } else { str.replace(t2, q.ak, "<access-key>") }
+}
+
+fn step(name: String, ok: Bool, detail: String) -> Step = Step { name = name, ok = ok, detail = detail }
+
+fn fsize_of(body: String) -> Int =
+  match parse_text(body) {
+    Ok(JObj(m)) -> match map.get(m, "fsize") { Some(JInt(n)) -> n
+      Some(JNum(x)) -> to_int(x)
+      _ -> -1 }
+    _ -> -1
+  }
+
+## Upload `payload` to `key`, stat it, fetch it through a signed private URL and
+## compare the bytes, then delete it and confirm it is gone. Stops at the first
+## failed step, but a failure after the upload still tries to delete the object
+## so a half-finished check does not leave one behind. Returns the steps run.
+pub fn check_qiniu(q: Qiniu, key: String, payload: String) -> List[Step] !Upstream !io = {
+  let want = len(bytes.utf8(payload))
+  match upload_text(q, key, payload, "text/plain", now_s() + q.expires) {
+    Err(m) -> [step("upload", false, scrub(q, "", m))]
+    Ok(_) -> {
+      let walked = after_upload(q, key, payload, want)
+      let gone = cleanup(q, key)
+      walked ++ gone
+    }
+  }
+}
+
+fn after_upload(q: Qiniu, key: String, payload: String, want: Int) -> List[Step] !Upstream !io = {
+  let up = step("upload", true, "ok")
+  match stat(q, key) {
+    Err(m) -> [up, step("stat", false, scrub(q, "", m))]
+    Ok(r) -> if r.status != 200 {
+      [up, step("stat", false, "qiniu answered ${r.status} ${scrub(q, "", r.body)}")]
+    } else if fsize_of(r.body) != want {
+      [up, step("stat", false, "size ${fsize_of(r.body)}, expected ${want}")]
+    } else {
+      let st = step("stat", true, "fsize=${want}")
+      let url = signed_url(q, key, "")
+      match fetch_bytes(url, []) {
+        Err(m) -> [up, st, step("download", false, scrub(q, url, m))]
+        Ok(b) -> if b.status != 200 {
+          [up, st, step("download", false, "signed URL answered ${b.status}")]
+        } else if b.bytes != bytes.utf8(payload) {
+          [up, st, step("download", false, "downloaded bytes differ from the uploaded ones")]
+        } else {
+          [up, st, step("download", true, "bytes match")]
+        }
+      }
+    }
+  }
+}
+
+# Delete the temporary object and confirm qiniu no longer has it (stat 612).
+fn cleanup(q: Qiniu, key: String) -> List[Step] !Upstream !io =
+  match delete_obj(q, key) {
+    Err(m) -> [step("delete", false, scrub(q, "", m) ++ " (temporary object ${key} may remain)")]
+    Ok(_) -> match stat(q, key) {
+      Err(m) -> [step("delete", false, scrub(q, "", m))]
+      Ok(r) -> if r.status == 612 {
+        [step("delete", true, "object gone")]
+      } else {
+        [step("delete", false, "object still present after delete (stat ${r.status})")]
+      }
+    }
+  }
+
+## Whether every step passed, and at least one ran.
+pub fn passed(steps: List[Step]) -> Bool = len(steps) > 0 && len(filter(steps, s => not s.ok)) == 0
