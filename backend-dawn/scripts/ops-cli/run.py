@@ -284,6 +284,10 @@ class Harness:
         self.fake_post(
             "/__fake/put", {"key": "stray-young", "content": "x", "put_time": now - 60}
         )
+        # an object whose listing carries no putTime has an unknown age
+        self.fake_post(
+            "/__fake/put", {"key": "no-time", "content": "x", "put_time": None}
+        )
         before = self.objects()
         ledger_rows = self.sql(db, "select key from pending_uploads order by key")
 
@@ -312,6 +316,7 @@ class Harness:
             and "stray-old" in out
             and "orphan-a" in out
             and "stray-young" not in out
+            and "no-time" not in out
             and keep not in out
             and self.objects() == before
             and self.deletes() == [],
@@ -378,6 +383,7 @@ class Harness:
             "sweep-orphans --full --apply deletes only old unregistered objects",
             rc == 0
             and "stray-old" not in left
+            and "no-time" in left
             and "stray-young" in left
             and "young-pending" in left
             and registered <= left,
