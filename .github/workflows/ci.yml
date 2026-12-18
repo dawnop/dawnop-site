@@ -636,6 +636,12 @@ jobs:
   # with the biggest fm-ancestor shard): 17 jobs in this matrix, 34 on a full run.
   # Its name cannot join another harness's shard.
   #
+  # chat-attachments-mutants (2026-12-18) is unsharded with 15 mutants, measured
+  # 9m41s locally for the whole run (about 30s a mutant, plus the base run and the
+  # anchor probes), under a chat-boundary shard, so it adds one job to the matrix
+  # (18 shards, 35 jobs on a full run) and nothing to the critical path. Past about
+  # 25 mutants it wants a second shard.
+  #
   # fail-fast is off on purpose: one red harness should not cancel the others,
   # or a run tells you about the first failure only and hides the rest.
   mutants:

@@ -164,10 +164,15 @@ A = "backend-dawn/core/src"
 T = "backend-dawn/test/jvm"
 S = "backend-dawn/scripts"
 CHAT = {"chat-boundary-mutants"}
+ATT = {"chat-attachments-mutants"}
 CONTRACT = {"fm-ancestor-contract", "webdav-destination-mutants"}
 # path -> (harnesses that must run, harnesses that must not run)
 MUTANT_CASES = [
-    (f"{A}/svc/chat.dawn", CHAT, set()),
+    (f"{A}/svc/chat.dawn", CHAT | ATT, set()),
+    (f"{A}/svc/chat_attach.dawn", ATT, {"fm-ancestor-contract"}),
+    (f"{A}/repo/repo_chat_att.dawn", ATT, {"fm-ancestor-contract"}),
+    (f"{T}/svc/chat_attach.dawn", ATT, {"fm-ancestor-contract"}),
+    (f"{S}/chat-attachments-mutants/matrix.txt", ATT, {"fm-ancestor-contract"}),
     (f"{A}/api/api_chat_admin.dawn", CHAT, set()),
     (f"{T}/svc/chat.dawn", CHAT, {"fm-ancestor-contract"}),
     # imported by the chat anchors: runs chat, not the harnesses that never reach it

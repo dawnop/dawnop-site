@@ -244,6 +244,22 @@ dawnop-site/
   管理端 `/api/chat/admin/*`（`api/api_chat_admin.dawn` + `svc/chat_admin.dawn`，需鉴权）：房间增改删（只公开房间）、锁/解锁、清空、
   站长发言（`kind=admin`，不受慢速与额度限制）、撤回/删除消息、按来源/成员封禁（可限时、可连带删近 24 小时消息）、设置 GET/PUT、统计。
   `scripts/check-chat.py` 测唤醒时延、丢唤醒竞态、等待名额与各档额度恰好放行 N 条，另含密码房的请出/换密码/加密码唤醒（1.5 秒内回 401）、请出后发帖竞争、入房第 1 档与第 5 档恰好放行 N 次、未知房间与错密码 403 逐字节相同；`chat-boundary-mutants`（2 个分片）钉住游标、公开 JSON、挂号顺序、慢速、封禁，以及入房令牌绑定、五档入房额度与退还、请出/换密码的唤醒，共 28 处。
+- 聊天附件（设计稿 `agent-handoff/design-chat-attachments-20261218.md`，后端 B1 至 B6；总开关 `att_enabled` 默认关，房间 `attachments` 为 0 关 / 1 仅图片 / 2 图片与文件）：
+  公开端 `POST /api/chat/rooms/{slug}/attachments`（申请槽位：七牛直传凭证，限定单 key、insertOnly、`fsizeLimit`）、`POST .../attachments/{id}/complete`
+  （服务端自己 `stat` + `?imageInfo` 判定，不信客户端：大小与声明不符、哈希在封禁表、不是白名单类型一律 422 并删对象；通过才写 files 镜像行
+  `chat/<slug>/<yyyy-mm>/<id>-<name>`、销账本、`pending → ready`）、`POST .../attachments/sign`（换签）。消息带 `attachments:[id]` 发送，
+  绑定与消息在同一个即时事务里（`ready → linked`，room/member/未绑定三项在预检与 SQL 里各判一次）。读 URL 是整点取整的私有签名 URL。
+  生命周期（表 `chat_attachments`，状态 `pending/ready/linked/removed/purging/gone`，`purging` 行就是删除队列，没有第二张表）：撤回或删除消息时 `linked → removed`，
+  立即不再签名，对象与镜像行留到 `att_evidence_days`（默认 7，0 = 下一次清理）；到期 `removed → purging`；`--cleanup-chat` 逐行删镜像行与七牛对象，
+  再让 CDN 刷新（`QINIU_FUSION_HOST`，尽力而为，失败只记日志），然后 `gone`。**收养**：镜像行的 path 被站长在文件管理器里挪走（不再等于聊天写入的路径），
+  清理就不删这个文件也不删对象（行标 `gone`，字节退出计数）。删对象失败的行留在 `purging`，下次重试。未完成的槽位、无人发送的草稿（`att_draft_hours`）、
+  消息已被物理删除的附件也由同一趟清理收口；`att-stored` 计数（`chat_budgets`）每趟由行重算。
+  **清理要七牛凭据**：`--cleanup-chat` 读和服务同一份 `DAWNOP_ENV`，没有 AK/SK/桶则只做数据库部分、`purging` 队列留给下一次有凭据的运行（队列非空时日志有一行说明）。
+  管理端：`GET /api/chat/admin/attachments`（按房间/状态/类型/成员前缀/来源前缀/哈希筛，分页，行总是写明状态与 `removed_by`，只签仍该被看的）、
+  `POST .../attachments/destroy`（`{ids,block?,reason?}`，立即销毁，不等保留期，镜像行无论被挪到哪都删；`block` 同时封该内容哈希并带走同哈希未发送的草稿；
+  没有七牛凭据回 503，且先于任何改动）、`GET .../blocked-hashes`、`POST .../blocked-hashes/delete`，消息列表加 `has_attachments` 过滤，统计加附件数与字节。
+  销毁给原消息换新 `seq` 并唤醒房间，在线读者立刻看到附件消失。门禁：`scripts/chat-attachments-mutants/`（14 个变异体，钉住保留期、镜像行、收养、封禁、队列重试与所有权）、
+  `scripts/check-chat.py` 的槽位分钟额度并发、存量上限并发与清理杀进程重跑，契约在 `contract_chat_attach.py`（qiniu 套）与 `contract_chat.py`（无凭据的 503 与参数校验）。
 - 可视化组件：`GET /api/viz/{slug}`（公开）、`GET /api/viz`（需鉴权，全部）、
   `GET /api/viz/admin/{id}`（需鉴权，单行，编辑页取数）、`POST/PUT/DELETE /api/viz`（需鉴权）。
 - 搜索：`GET /api/search?q=&page=&size=`（公开，只搜 `published=1`，size≤50）→ `{total,page,size,query,items[]}`，
@@ -377,7 +393,7 @@ backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进�
 # webdav 那套里搬字节的 4 条（get/put/copy/delete file——它跑在无凭据的后端上，
 # 同样的路径由 contract_qiniu.py 在假桶上钉住）。理由逐条写在 golden 的 skipped 里。
 
-# ---- 变异体 harness（十个共 188 个变异体，CI 里分 17 个并行 job 跑）----
+# ---- 变异体 harness（十一个共 212 个变异体，CI 里分 18 个并行 job 跑）----
 backend-dawn/scripts/fm-ancestor-contract/run.sh              # 全量，本地约 70 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --shard 0/6  # CI 跑的那一片，约 9 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --preflight-only  # 只验锚点，约 1 分钟
@@ -399,8 +415,8 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `backend`（Dawn 测试 + 打 jar 传 artifact + 四套 golden）、
   `native-entry`（native 单交换）、`download-transport`（nginx 下载协议，stock 与 1.31.3 两条腿）、
   `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer；三条腿并行）、
-  `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**17 个并行分片**，
-  跑十个变异体 harness 共 188 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
+  `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**18 个并行分片**，
+  跑十一个变异体 harness 共 212 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
   `python`（**钉 Python 3.10**，对齐生产 + ruff + 配置默认值比对 + 根 `tests/`，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python job 的末步）、`frontend`（lint/format/build）。
   `client`（Go 客户端 `dawnnet`：gofmt/vet/test → tailcat 端到端 → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
@@ -409,9 +425,9 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   > 2026-08-14：`dawn build` 5.9s 吃 236% CPU、`dawn test` 38.4s 只吃 41%），串行 154 个 =
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的
   > `mutants.strategy.matrix`，harness 侧的 `--shard I/N` 在 `backend-dawn/scripts/mutant-shard.sh`。
-  > 17 个分片加上另外**十七个** job（changes / secrets / backend / native-entry / download-transport×2 /
+  > 18 个分片加上另外**十七个** job（changes / secrets / backend / native-entry / download-transport×2 /
   > native-acceptance×3 / native-package / download-metadata / python / backup-mutants / frontend / client /
-  > remote-e2e / mutants-complete）是 34（按 ci.yml 实数，全量运行时），并发上限 20，多十四个。再加不会失败，但会排队，
+  > remote-e2e / mutants-complete）是 35（按 ci.yml 实数，全量运行时），并发上限 20，多十五个。再加不会失败，但会排队，
   > 也就不再省墙钟时间。上限的具体数字与这笔账记在 ci.yml 里，改分片数以那儿为准。
   > **这个数以前一直少算一个**（`mutants-complete` 没被数进去，两处都写「另外四个」），
   > 2026-08-15 按 GitHub API 逐次核实后改正：`30c7e79` 21、`52879b2` 22、`8c0046b` 23。

@@ -514,6 +514,17 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
   于是长轮询里的读者在约 0.2 秒内看到删除墓碑、锁房、清空（`reset`）、改名、站长发言。站长发言 `kind=admin`、昵称「站长」、无标记、
   不受锁房/慢速/额度限制；封禁从消息取摘要（管理员不接触原始地址），`delete_recent` 连带删除（`hide`）此人近 24 小时消息；`board` 不可删。
   密码房留给后续，建房时带 `password` 回 422。`scripts/check-chat.py` 与 `scripts/chat-boundary-mutants/` 是对应的时序与变异体门禁。
+- `repo/repo_chat_att.dawn`、`svc/chat_attach.dawn` — 附件的表与规则。状态 `pending/ready/linked/removed/purging/gone`；`purging` 行即删除队列。
+  `repo_chat.remove` 在撤回与删除消息时调 `remove_of_message`（`linked → removed`，写 `purge_after = now + att_evidence_days * 86400`）。
+  `cleanup_step` 是不需要对象存储的有界一步（过期槽位、无人发送的草稿、消息已被物理删除的附件、到期的 `removed → purging`）；
+  `svc/chat_attach.purge_queue` 是要对象存储的一步：每行先 `release_mirror`（只在镜像行仍在聊天写入的 path 上才删，否则视为被收养，文件与对象都留下），
+  再 `delete_obj`，成功才 `mark_gone` 并扣 `att-stored`；失败留在队列。`destroy` 是管理员的同一条路径（`force = true`，镜像行在哪都删），可同时封内容哈希。
+  CDN 刷新走 `qiniu/stats.dawn` 的 `cdn_refresh`（`QINIU_FUSION_HOST`，默认 `fusion.qiniuapi.com`，QiniuMac 签名），失败只记日志。
+- `maintenance.cleanup_chat(db, q)`（两臂，调用方给 `with_upstream`）：先做数据库部分，`can_delete(q)` 为真才跑 `purge_queue`，再 `recount_stored`。
+  没有凭据时 `purging` 行原样留着（队列非空时日志有一行说明）。每一步按批、可重入，进程中途被杀后重跑接着收完（`check-chat.py` 钉住）。
+- `scripts/chat-attachments-mutants/` — 14 个变异体：保留期提前、二次撤回挪窗口、销毁漏镜像行、清理删被收养的文件、删对象失败仍标 `gone`、
+  `gone` 不退字节、销毁重入 `gone` 行、销毁不通知在线读者、封禁不生效、封禁不带走草稿、封禁不落库、管理员列表签发队列中的行，
+  以及两个双层守卫（完成时的所有者、发送时的房间；预检与 SQL 两层同时改，否则等价）。
 
 **监控（刀 12，S9 显式批次）**
 - `api/api_monitor.dawn` — `/api/monitor`，120s 聚合缓存、300s billing 缓存及实时 quota 注入。

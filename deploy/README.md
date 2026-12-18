@@ -509,6 +509,13 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
   `ExecStart=... --cleanup-chat`，在清剪贴板之后按每房保留期与条数上限清聊天消息、过期封禁与已删原文。
   单元装在 `/etc/systemd/system`，drift 脚本不比对它们，所以更新后要手动拷贝并 `systemctl daemon-reload`，
   再 `systemctl start dawnop-paste-cleanup` 看一次日志。
+- **`--cleanup-chat` 现在会调七牛**：聊天附件的清理要删对象（`/delete`）并请 CDN 刷新（`/v2/tune/refresh`，主机 `QINIU_FUSION_HOST`，
+  默认 `fusion.qiniuapi.com`，缺省可不配）。两个 cleanup 单元已经带 `DAWNOP_ENV=/opt/dawnop/backend/.env`，里面的 `QINIU_ACCESS_KEY`、
+  `QINIU_SECRET_KEY`、`QINIU_BUCKET`、`QINIU_DOMAIN` 就是所需凭据，单元不用改，**但出站网络要通**（单元没有 `IPAddressDeny`；
+  native 单元有 `MemoryMax=96M`，附件清理一次只持有一批行，不会碰线）。没有凭据时清理只做数据库部分、`purging` 队列原样留着，
+  队列非空时日志里有一行说明，补上凭据后的下一次运行会收完。CDN 刷新失败只记日志，对象已经删了。
+  验证：造一条已销毁的附件后 `systemctl start dawnop-paste-cleanup`，看日志里没有 `object not deleted`，七牛里对象已消失。
+- 站长在后台「销毁」附件是同步删对象，凭据缺失时回 503 且不改任何东西。
 - native 臂**不承接**聊天：nginx 白名单只有精确路径（`/api/health` 等），`/api/chat/*` 落在默认的 JVM
   `location /api/`。不要把它加进 native 白名单（native 的 hub 不等待，会退化为短轮询）。
 - 运维开关：设置 `max_waiters=0` 关长轮询（全部退化为短轮询）；后台把房间全部锁定则只读。
