@@ -12,7 +12,7 @@ description = "已知非泄露"
 # 其余是 vendored/构建目录，只在本地跑 gitleaks 时才存在（CI 的 checkout-only job 里没有），
 # 列出来省得本地扫描误报。
 paths = [
-  '''backend/\.env\.example''',
+  '''config/\.env\.example''',
   '''(^|/)\.git/.*''',
   '''.*/node_modules/.*''',
   '''.*/\.venv/.*''',

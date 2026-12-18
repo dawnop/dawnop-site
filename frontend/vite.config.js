@@ -73,7 +73,7 @@ export default defineConfig(({ command, mode }) => {
       proxy: {
         // 开发期把 /api 反代到本地后端，避免 CORS 与端口问题。
         // 默认 8001 = Dawn 后端（backend-dawn，生产跑的就是它）。
-        // 要对拍 FastAPI（回滚目标）时：VITE_API_TARGET=http://127.0.0.1:8000 npm run dev
+        // 要指向别的后端时：VITE_API_TARGET=http://host:port npm run dev
         '/api': {
           target: env.VITE_API_TARGET || 'http://127.0.0.1:8001',
           changeOrigin: true,

@@ -575,7 +575,7 @@ jobs:
   #
   # The seventeen are changes, secrets, backend, native-entry, download-transport (2
   # legs), native-acceptance (3 legs), native-package, download-metadata,
-  # python-backend, backup-mutants, frontend, client, remote-e2e and mutants-complete.
+  # python, backup-mutants, frontend, client, remote-e2e and mutants-complete.
   # This comment said "the four above" from 2026-08-14 until 2026-08-15 and left
   # mutants-complete out, so every total it stated was one low (the 2026-08-14 run
   # it called 21 jobs was 21 because there were 16 shards then, not 17 — two errors
@@ -751,13 +751,9 @@ jobs:
           DOWNLOAD_METADATA_RESULT: ${{ needs.download-metadata.result }}
         run: test "$DOWNLOAD_METADATA_RESULT" = success
 
-  # The FastAPI backend is retired from serving (M6 moved every route to Dawn on
-  # :8001) but it is not dead code: it is the emergency rollback target —
-  # deploy/rollback-to-fastapi.sh points nginx back at uvicorn :8000, against the
-  # same DB. A rollback target nothing exercises is not a rollback target, it is
-  # a guess. It also remains the reference implementation the contract_*.py
-  # scripts diff the Dawn backend against.
-  python-backend:
+  # Python tooling: ruff over every .py in the repo, the config-defaults check
+  # against Dawn, and the deploy / backup / server-drift tests under tests/.
+  python:
     needs: changes
     if: needs.changes.outputs.py == 'true'
     runs-on: ubuntu-latest
@@ -787,39 +783,30 @@ jobs:
         with:
           python-version: '3.10'
           cache: pip
-          cache-dependency-path: backend/requirements*.txt
+          cache-dependency-path: requirements-dev.txt
 
-      # Both backends read the same .env, so they must also agree on what an
-      # absent key means. main.dawn has said `# defaults mirror app/config.py`
-      # since M6; on 2026-08-15 the line five below it read
-      # LIGHTHOUSE_INSTANCE_ID with a default of "" while config.py defaulted it
-      # to a real instance id. A mirror nothing compares is a sentence.
-      #
-      # It lives in this job because this job is why the FastAPI tree still
-      # exists: it is the rollback target, and a rollback target that resolves
-      # config differently from production is a rollback that changes behaviour.
+      # config/.env.example is the one file a human copies, so it must agree with
+      # Dawn on what an absent key means. A key Dawn reads but the template omits
+      # is a switch nobody knows about; a key the template has but nothing reads
+      # is a lie; a template value that differs from the code default makes "omit
+      # this line" and "copy this line" two different behaviours.
       # Stdlib only, so it runs before the install and fails in a second.
       #
       # Self-test first, for the usual reason: a drift checker's normal output
       # is "OK", which is also what a broken one prints. --self-test feeds the
       # comparison synthetic tables and requires each verdict to go red,
-      # including the one that matters most — an unparseable call site is an
+      # including the one that matters most: an unparseable call site is an
       # error, not a silently smaller table.
       - name: the config-defaults checker still catches drift
         run: python scripts/check_config_defaults.py --self-test
 
-      # Since #276 it compares a third table: config/.env.example, the one a
-      # human copies. A key the backends read but the template omits is a switch
-      # nobody knows about; a key the template has but nothing reads is a lie; a
-      # template value that differs from the code default makes "omit this line"
-      # and "copy this line" two different behaviours.
-      - name: Dawn and FastAPI agree on config defaults
+      - name: Dawn defaults and the env template agree
         run: python scripts/check_config_defaults.py
 
       # --self-test proves the verdict functions go red on synthetic tables; it
       # cannot prove the extractors ever opened the real files, and the run above
-      # prints OK either way. --mutants edits the three real inputs in memory
-      # (never on disk — #269's mutation script was pointed at a live checkout
+      # prints OK either way. --mutants edits the two real inputs in memory
+      # (never on disk: #269's mutation script was pointed at a live checkout
       # and rewrote production source), requires each verdict to fire on the
       # actual shapes, and requires the unmutated inputs to come back empty.
       # ~0.1s, stdlib only.
@@ -828,52 +815,28 @@ jobs:
 
       - name: install
         run: pip install -r requirements-dev.txt
-        working-directory: backend
 
-      # From the repo root: pyproject.toml covers backend/, backend-dawn/scripts/
-      # and deploy/, not just the one package.
+      # From the repo root: pyproject.toml covers backend-dawn/scripts/, deploy/,
+      # tests/ and scripts/.
       - name: ruff
         run: |
           ruff check .
           ruff format --check .
 
-      # The simple-tokenizer test (2-char CJK + pinyin — the reason the extension
-      # was chosen at all) skips everywhere else: the .so is deliberately not in
-      # git, and neither the dev laptop nor the server can reach GitHub releases.
-      # A runner can, so this is the one place that assertion ever runs.
-      #
-      # Deliberately NOT continue-on-error: the test skips itself when the .so is
-      # absent, so tolerating a failed fetch would silently restore the very state
-      # this job exists to end — green CI that never ran the assertion. Failing
-      # here is also real news: this same script is how the server gets the .so.
-      - name: fetch the simple fts extension
-        run: python scripts/fetch_simple_ext.py
-
       # -rs so a skip is visible in the log rather than a silent dot.
       #
-      # -n auto --dist loadfile: the tests use in-memory databases, tmp_path and
-      # ephemeral ports, so workers cannot collide. loadfile keeps each module on
-      # one worker, which matters for test_backup_db.py: its module fixture
-      # compiles the JVM and native engines, and without loadfile every worker
-      # that drew one of its tests would compile them again.
-      #
-      # Coverage reports, deliberately without a threshold. A number to defend
-      # invites tests written to move the number; what is wanted here is only
-      # visibility into which modules nothing touches. Not in pytest.ini either,
-      # so a local `pytest` stays fast.
+      # -n auto --dist loadfile: the tests use tmp_path and ephemeral ports, so
+      # workers cannot collide. loadfile keeps each module on one worker, which
+      # matters for test_backup_db.py: its module fixture compiles the JVM and
+      # native engines, and without loadfile every worker that drew one of its
+      # tests would compile them again.
       - name: tests
-        run: pytest -rs -n auto --dist loadfile --cov=app --cov-report=term-missing:skip-covered
-        working-directory: backend
-
-      # Deploy, backup and server-drift tests (root tests/): Dawn-era tooling,
-      # not FastAPI. Same xdist/loadfile reasoning as above.
-      - name: tooling tests
         run: pytest -rs -n auto --dist loadfile
 
-  # Was the last step of python-backend and took ~9 of its ~11 minutes: it
+  # Was the last step of the python job and took ~9 of its ~11 minutes: it
   # builds the JVM and native engines once per mutant, one mutant after another.
   # Nothing in it depends on the pytest run, so it gets its own job and the two
-  # overlap. Same toolchain and caches as python-backend, since it drives the
+  # overlap. Same toolchain and caches as the python job, since it drives the
   # same test_backup_db.py through pytest.
   backup-mutants:
     needs: changes
@@ -899,16 +862,10 @@ jobs:
         with:
           python-version: '3.10'
           cache: pip
-          cache-dependency-path: backend/requirements*.txt
+          cache-dependency-path: requirements-dev.txt
 
       - name: install
         run: pip install -r requirements-dev.txt
-        working-directory: backend
-
-      # The backup tests that the mutants run include the simple-tokenizer FTS
-      # case, which skips without the extension (see python-backend).
-      - name: fetch the simple fts extension
-        run: python scripts/fetch_simple_ext.py
 
       - name: backup mutants
         run: python scripts/backup_db_mutants.py --work "${RUNNER_TEMP}/backup-controls"

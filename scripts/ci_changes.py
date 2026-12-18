@@ -6,7 +6,7 @@ burned the same 148 minutes of runner time as a compiler bump. This maps the
 changed paths of a pull request to four booleans that the workflow reads:
 
     dawn    backend-dawn and everything its jobs build or compare against
-    py      python-backend, backup-mutants (frozen FastAPI, ruff over every .py, tooling tests)
+    py      python, backup-mutants (ruff over every .py, tooling tests)
     fe      frontend
     client  dawnnet (Go)
 
@@ -40,10 +40,10 @@ RULES = [
     (r"^docs/dual-arm-[^/]*\.json$", {"dawn"}),
     (r"^\.dawn-version", {"dawn", "py"}),
     (r"^scripts/fetch-dawn(-native)?\.sh$", {"dawn", "py"}),
-    # python-backend: the FastAPI tree, ruff over every .py in the repo, the
+    # python: ruff over every .py in the repo, the
     # config-defaults check that parses the Dawn sources, and the backup tests
     # that build and run real Dawn code and read the deploy scripts.
-    (r"^backend/", {"py"}),
+    (r"^requirements-dev\.txt$", {"py"}),
     (r"^deploy/", {"py"}),
     (r"^config/", {"py"}),
     (r"^pyproject\.toml$", {"py"}),
@@ -100,7 +100,8 @@ CASES = [
     ("docs/dual-arm-diagnostics.json", {"dawn"}),
     (".dawn-version", {"dawn", "py"}),
     ("scripts/fetch-dawn.sh", {"dawn", "py"}),
-    ("backend/app/main.py", {"py"}),
+    ("tests/test_server_drift.py", {"py"}),
+    ("requirements-dev.txt", {"py"}),
     ("deploy/README.md", {"py"}),
     ("config/.env.example", {"py"}),
     ("pyproject.toml", {"py"}),

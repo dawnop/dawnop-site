@@ -126,7 +126,7 @@ def successful_jobs(jobs):
         "mutants-complete",
         "secrets",
         "frontend",
-        "python-backend",
+        "python",
         "backup-mutants",
     }
     names = {job["name"] for job in jobs}

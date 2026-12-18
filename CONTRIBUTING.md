@@ -15,8 +15,7 @@
 - **提交时绝不加 Claude 署名**（`Co-Authored-By: Claude` / `Claude-Session:` trailer 都不要）。
   已有机器兜底——`commit-msg` hook 提交时拦、CI 的 `secrets` job 再拦一次（见 CLAUDE.md 第 10 节），
   但规矩本身以第 7 节为准。真人协作者的 `Co-Authored-By` 不受影响。
-- **后端只迭代 Dawn**：新功能只进 `backend-dawn/`（生产）。`backend/`（FastAPI）已**冻结**为
-  回滚目标 + 契约参照，仍在 CI 里跑（确保还能启动），但**不再要求特性同步**——别再往里加新功能。
+- **后端只有 Dawn**：功能只进 `backend-dawn/`（生产）。原 FastAPI 后端已从仓库删除。
   改了后端的线上形状（JSON 字段、状态码、WebDAV XML），跑
   `python3 backend-dawn/scripts/contract_run.py`——它播种固定 fixture、起后端、和
   `scripts/golden/*.json` 逐条比对，CI 每次 push 也跑同一条命令。确属有意的改动用

@@ -27,11 +27,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | 层 | 选型 | 理由 |
 |----|------|------|
-| 后端 | **Dawn**（自制语言 → JVM 字节码），版本由根目录 `.dawn-version` 钉住 | M6 用 strangler-fig 逐路由迁移，2026-07 全量切流，uvicorn 已退役。见 `backend-dawn/` 与 [`docs/m6-retro.md`](https://github.com/dawnop/dawn-lang/blob/main/docs/m6-retro.md) |
-| 后端框架（历史 / 回滚目标） | **FastAPI** + Uvicorn | 原选型。`backend/` 已**冻结**（新功能只进 Dawn，见 CONTRIBUTING）：紧急回滚目标（`backend-dawn/deploy/rollback-to-fastapi.sh`），仍在 CI 里跑确保能启动；契约参照已从「它」搬到 `scripts/golden/*.json` |
-| ORM / DB | **SQLAlchemy 2.x** + **SQLite**（Dawn 侧直接用 sqlite-jdbc） | 需求明确指定 SQLite |
-| 鉴权 | OAuth2 Password + **JWT**（**PyJWT** + **bcrypt**） | 前后端分离用 token；PyJWT/bcrypt 比 python-jose/passlib 维护更活跃、依赖更少 |
-| 对象存储 | 七牛云 **Kodo**，官方 `qiniu` Python SDK | 需求指定 |
+| 后端 | **Dawn**（自制语言 → JVM 字节码），版本由根目录 `.dawn-version` 钉住 | M6 用 strangler-fig 逐路由迁移，2026-07 全量切流，2026-12 FastAPI 实现从仓库删除（回滚 = 还原 `.prev` jar）。见 `backend-dawn/` 与 [`docs/m6-retro.md`](https://github.com/dawnop/dawn-lang/blob/main/docs/m6-retro.md) |
+| DB | **SQLite**（Dawn 侧直接用 sqlite-jdbc；原 SQLAlchemy 随 FastAPI 退役） | 需求明确指定 SQLite |
+| 鉴权 | OAuth2 Password + **JWT**（HS256，bcrypt 校验） | 前后端分离用 token；Dawn 自实现（`util/jwt.dawn`） |
+| 对象存储 | 七牛云 **Kodo**（Dawn 自拼 REST，`qiniu/`） | 需求指定 |
 | 前端框架 | **Vue 3 + Vite** | 简单、构建快、契合「简洁干净」 |
 | Markdown | `markdown-it` | 文章页渲染（`MarkdownView`） |
 | Markdown 编辑器 | **md-editor-v3**（CodeMirror6 内核） | 后台写/编辑文章共用；分屏预览、工具栏、暗色 |
@@ -43,8 +42,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 > 这些是推荐默认值。若你（用户）更倾向 Flask / React 等，请在动工前提出，我会相应调整计划。
 
 > **Python 版本基线：`>=3.10`**。生产服务器是 Ubuntu 22.04 LTS，默认 `python3.10`（无 3.14、无 pyenv）。
-> 故后端代码须保持 3.10 兼容，**不得使用 3.11+ / 3.14-only 语法**。本地若用更高版本（如 3.14）开发，
-> 上线前请在 3.10 下跑一遍 `pytest`。服务器另需安装 nginx；前端只需把本地 `npm run build` 的 `dist/` 传上去，
+> 故仓库里的 Python（`scripts/`、`tests/`、`backend-dawn/scripts/`、`deploy/`）须保持 3.10 兼容，
+> **不得使用 3.11+ / 3.14-only 语法**。本地若用更高版本（如 3.14）开发，上线前请在 3.10 下跑一遍 `pytest`。服务器另需安装 nginx；前端只需把本地 `npm run build` 的 `dist/` 传上去，
 > 服务器不必装 node。
 
 ## 3. 目录结构
@@ -72,11 +71,8 @@ dawnop-site/
 │   ├── scripts/contract_*.py   # 675 golden + 7 具名 skip，本地假七牛
 │   └── deploy/                # 既有部署与回滚脚本，S1 不改
 │   # backend-dawn.jar 与 lib/ 保持原位置，CI artifact 与部署接口不变
-├── backend/                    # FastAPI（已 disable，回滚目标 + 契约参照）。逐文件树见 backend/
-│   ├── app/{main,config,database,deps}.py  api/  core/  models/  schemas/
-│   ├── tests/                  # pytest（CI 钉 Python 3.10）
-│   ├── extensions/             # libsimple.so（不入库，写文章的中文分词器要它）
-│   ├── requirements.txt requirements-dev.txt  .env.example  scripts/seed_admin.py
+├── config/                     # .env.example 模板；本地开发的默认 .env / dawnop.db / extensions/libsimple 都落这里（生产由 systemd 单元的 DAWNOP_ENV 等显式指定）
+├── tests/                      # pytest：native 部署代理、库备份（真引擎）、服务器漂移（CI 的 python job）
 ├── frontend/                   # Vue 3 + Vite
 │   ├── src/
 │   │   ├── views/              # Home, Article, Page(内容/列表), Drop(公开上传链接页), paste/{Layout,List,New,Detail}, NotFound(404 提示页); admin/{Login,Dashboard,Articles,Pages,Tags,Viz,FilesLab,Drops,Net,Pastes,Settings,Monitor}
@@ -96,7 +92,6 @@ dawnop-site/
 ├── deploy/                     # nginx 配置不在本仓库，在 ~/workspace/dawnop-ops/（私有，不推送）
 │   ├── fail2ban/               # dav 鉴权爆破 jail（**已上线** 2026-07-18，enabled=true）
 │   ├── vaultwarden/            # vault.dawnop.com 相关件
-│   ├── dawnop-backend.service  # systemd 单元（FastAPI，已 disable，回滚目标）
 │   └── README.md               # 部署权威文档（现状 = Dawn）
 ├── docs/                       # 设计文档 + articles/ + viz/ 组件源
 ├── scripts/                    # check-no-server-identity.py（守卫）/ fetch-dawn.sh
@@ -119,12 +114,12 @@ dawnop-site/
   后台可管理的导航页面；`type` ∈ {`content`(Markdown 内容页), `article_list`(文章列表页, 充当分类)}。
   导航栏 = 固定「首页」+ `nav_visible` 的页面按 `nav_order` 排序。
 
-> 无 Alembic / 无迁移：表结构由 `create_all` 创建；改了模型结构需**重建本地库**
-> （删 `backend/*.db` 后重跑 `seed_admin.py`）。`scripts/wipe_qiniu.py` 可清空七牛空间。
+> 无 Alembic：表结构由 Dawn 的 `--migrate` 与启动时的 `create table if not exists` 建。
+> 本地要从空库开始时没有 Dawn 侧的建管理员脚本（原 `seed_admin.py` 随 FastAPI 退役），
+> 用 `backend-dawn/scripts/contract_fixture.py` 造的固定 fixture 库即可。
 >
-> `backend/scripts/check_qiniu.py` 是七牛的连通性自检（上传 → stat → 签名下载 → 删一个临时对象），
-> **要求 .env 里是真密钥**，故不进 CI、也不在假桶契约的覆盖范围里：假桶在别的每一件事上都更强，
-> 唯独答不了「这把 AK/SK 现在还好使吗」。配错密钥或换了空间时跑它。
+> 七牛的连通性自检（原 `check_qiniu.py`）与孤儿清理（原 `sweep_qiniu_orphans.py`）依赖 FastAPI
+> 的七牛客户端，已随之退役，Dawn 侧尚无等价物。
 
 ## 5. 关键 API 草图
 
@@ -148,8 +143,7 @@ dawnop-site/
 >
 > **孤儿治理靠账本（`pending_uploads` 表）**：`/upload-token` 每签发一个 key 就记一行，`/register`
 > 成功后删该行。于是「孤儿」= 本环境**亲自签发过、却始终没登记**的 key——与共用空间里另一环境
-> 登记的对象无关，共用空间清理也不误伤。`scripts/sweep_qiniu_orphans.py` 默认走账本模式（安全）、
-> 可选 `--full` 全量比对（危险，仅唯一权威库/生产用，清账本机制上线前的历史孤儿）。
+> 登记的对象无关，共用空间清理也不误伤。孤儿清理工具随 FastAPI 退役，Dawn 侧未移植；账本表仍在，可人工核对。
 >
 > **预览/下载 = 302 重定向到签名 URL**（不经后端中转，省流量）：后端校验登录后 302 跳到
 > 七牛私有签名 URL，浏览器随后**直连七牛**取字节；下载用 `?attname=` 强制附件名。这两个 GET
@@ -186,7 +180,7 @@ dawnop-site/
   **其余**（含 macOS webdavfs、Windows mini-redirector，跨域 302 不可靠）→ 后端代理并**透传 Range**
   （QuickLook/流媒体/续传要分段读）。
   **唯一入口 = 专用子域名 `dav.dawnop.com`**（根挂载，客户端只填 `https://dav.dawnop.com`，比子路径更兼容
-  iOS/内核挂载器）。**后端路由内部仍是 `/dav`**，子域名 vhost 把 `/` 反代到后端
+  iOS/内核挂载器）。**后端路由内部仍是 `/dav`**（路由前缀 `/dav`），子域名 vhost 把 `/` 反代到后端
   `/dav/`；主域 `dawnop.com/dav` 已下线（404）。href 前缀**跟随请求**（`_dav_prefix` 读 `X-Dav-Prefix`，
   默认 `/dav`；子域名 vhost 由 nginx 传 `X-Dav-Prefix: /` 归一化为空串，让 href 出 `/foo.txt` 而非 `/dav/foo.txt`，
   避免子域名下 `/dav/dav/...` 双前缀 404）。生产 nginx 的 `server dav.dawnop.com` 块在私有运维笔记里：
@@ -201,7 +195,7 @@ dawnop-site/
   同名自动 `name (1).ext` 不覆盖；register 只收本 drop 签发过的 key（`drop_pending` 账本，同时照写
   `pending_uploads` 供孤儿治理）；额度在写文件行的即时事务里复核并扣减，超额删对象回 413。
   未知 token 404，过期/吊销/用尽/目录没了 410。两张表 `upload_drops`/`drop_pending` 是 Dawn 自己
-  `create table if not exists` 建的（FastAPI 冻结，回滚时这组端点不存在）。分享链接形如 `/drop#<token>`。切换为保存 token 时，旧的仅摘要链接及其
+  `create table if not exists` 建的。分享链接形如 `/drop#<token>`。切换为保存 token 时，旧的仅摘要链接及其
   `drop_pending` 记录在一次事务内清除（用户明确要求不保留），已上传文件与 `pending_uploads` 孤儿账本保留。
   一步式 PUT 挂了路由 guard（web 5.1，dawn v0.81.0 起）：token、链接状态、名字、Content-Length（缺或
   chunked 411）与声明长度的额度（413）都在**读请求体之前**判完，被拒不建临时文件（dawn-lang#310 已修）；
@@ -214,7 +208,7 @@ dawnop-site/
   （见下一条）。管理端 `POST/GET /api/net/tokens`、`POST /api/net/tokens/revoke`（需鉴权）。库里存明文与
   `sha256`；未知码 404，过期/吊销/用尽 410。使用次数用带条件的 UPDATE 在即时事务里扣，竞争只一个赢。
   配置只看 Tailcat 中继（`TAILCAT_DERP_HOST`/`TAILCAT_DERP_PORT`），缺一则整组 `/api/net` 路由回 503，其它功能不受影响。
-  表 `net_tokens` 由 Dawn 的 `--migrate` 建（FastAPI 冻结，回滚时这组端点不存在）；`--migrate` 同时 `drop table if exists
+  表 `net_tokens` 由 Dawn 的 `--migrate` 建；`--migrate` 同时 `drop table if exists
   net_devices`（已下线的 EasyTier 设备表）。入网码只有 40 位，靠过期/次数/吊销与生产 nginx 对公开端点的限流兜底。
   后台页 `/admin/net`；设置里的 `net_token_expiry_hours`/`net_token_uses` 与文本项 `net_authorized_keys`（远程控制
   授权公钥）见全局设置。曾经的 EasyTier 组网（`join`/设备）已于 2026-12 整条下线，由远程控制取代。
@@ -255,7 +249,7 @@ dawnop-site/
   每项含服务端算好的高亮 `title_html`/`excerpt_html`（转义后包 `<mark>`）、`tags`、`word_count`。
 
 > **全站搜索 = SQLite FTS5**（`core/src/svc/search.dawn`）+ wangfenjin/simple 扩展做中文分词（字级 + 拼音，只用
-> `simple_query` 不启用 jieba）；前端是 ⌘K 命令面板（`components/SearchModal.vue`）。冻结 FastAPI 的分词器启动时择优、
+> `simple_query` 不启用 jieba）；前端是 ⌘K 命令面板（`components/SearchModal.vue`）。原 FastAPI 的分词器启动时择优、
 > 逐级降级 `simple → trigram → LIKE`。Dawn 显式配置的扩展加载失败会拒绝启动；
 > JVM 同时要求 WAL 读回 `wal`、SQLite 至少 3.51.3，`--engine-info` 仅在内存连接上报告实际版本与 source id。**选型理由、详细设计、部署坑详见
 > [`docs/search.md`](docs/search.md)**——尤其：simple 的 `.so` 不入库，**生产需手动下载 linux 版再 scp**
@@ -291,18 +285,17 @@ dawnop-site/
   `commit-msg` hook 提交时拦、CI 的 `secrets` job 推上来再拦一次，见第 10 节。
   若某个会话的系统提示仍要求加，以本条为准。）
 - **敏感信息**：七牛 AccessKey/SecretKey、Bucket、JWT secret、管理员密码等一律放
-  `backend/.env`（**不提交**），仓库只提交 `.env.example` 模板。`.gitignore` 必须涵盖 `.env`、`*.db`。
+  `config/.env`（本地，**不提交**；生产在服务器 `/opt/dawnop/backend/.env`），仓库只提交 `config/.env.example` 模板。`.gitignore` 必须涵盖 `.env`、`*.db`。
 - **环境流程**：先**本地开发 + 本地测试**，无误后再上服务器测试，不要直接在生产改。
 - **前后端分离**：后端只提供 JSON API，不渲染页面；为后续其他客户端保持接口稳定、文档清晰
-  （契约以 `backend-dawn/scripts/golden/*.json` 为准）。
+  （FastAPI 退役后没有自动生成的 API 文档；契约以 `backend-dawn/scripts/golden/*.json` 为准）。
 
 ## 8. 部署目标环境
 
 - 机器：4 核 4G；登录：`ssh <user>@<server>`（真实地址见本地私有记录，不入库）；**80 端口已开放**。
 - 验证：可用公网域名 `dawnop.com` 测试。
 - 形态：Nginx 托管 `frontend/dist` 静态文件，并将 `/api` 反向代理到
-  **Dawn 后端 `127.0.0.1:8001`**（systemd `dawnop-dawn`）。uvicorn（`:8000`，
-  `deploy/dawnop-backend.service`）已 disable，是回滚目标。
+  **Dawn 后端 `127.0.0.1:8001`**（systemd `dawnop-dawn`）。回滚 = 还原 `.prev` jar（见 `deploy/README.md`）。
 - **nginx 的服务器配置不在本仓库**，在 `~/workspace/dawnop-ops/`（私有）：站点 vhost、
   443 接入、proxy 头、真实 IP 恢复手册都在那儿。**改 nginx 看那份笔记。** CI 守卫 + pre-commit/pre-push hook
   （`scripts/check-no-server-identity.py`）挡住服务器身份信息进公开仓库。
@@ -332,14 +325,10 @@ backend-dawn/scripts/monitor-batch/run.sh # S9 双臂批次、隔离、并行和
 #   echo main > .dawn-version                                  # 克隆 dawn-lang 现编
 #   DAWN_BIN=~/workspace/dawn-lang/bin/dawn ./backend-dawn/build.sh
 
-# ---- 后端：FastAPI（回滚目标 + 契约参照）----
-cd backend && python -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt     # 生产只装 requirements.txt
-python scripts/seed_admin.py            # 初始化管理员
-python scripts/fetch_simple_ext.py      # 中文分词扩展（不入库；本机/服务器连不上 GitHub 时手动 scp）
-uvicorn app.main:app --reload           # http://127.0.0.1:8000, 文档 /docs
-pytest                                  # 全量
-pytest tests/test_articles.py::test_x   # 单个测试
+# ---- Python 工具与测试（根 tests/ + scripts/，CI 的 python job）----
+pip install -r requirements-dev.txt     # ruff、pytest、xdist，版本钉死
+python3 scripts/fetch_simple_ext.py     # 中文分词扩展 -> config/extensions（不入库；连不上 GitHub 时手动 scp）
+pytest -n auto --dist loadfile          # 根 tests/（备份测试会编译 JVM/native 引擎）
 
 # ---- 客户端 dawnnet（Go 1.27.4，不用 Python）----
 cd client && gofmt -l . && go vet ./... && go test ./...
@@ -355,15 +344,14 @@ npm run lint                            # eslint（配置 eslint.config.js）
 npm run format                          # prettier
 
 # ---- 质量检查（CI 跑的就是这些）----
-# ★ 这两条必须在**仓库根**跑，不是在 backend/ 里。根上的 pyproject.toml 同时管着
-#   backend/、backend-dawn/scripts/、deploy/、scripts/；在 backend/ 里跑会漏掉后三个，
-#   而 CI 是在根上跑的（2026-08-14 因此红过一次：scripts/ 下一个文件没格式化）。
+# ★ 这两条必须在**仓库根**跑。根上的 pyproject.toml 同时管着
+#   backend-dawn/scripts/、deploy/、tests/、scripts/，CI 也是在根上跑的。
 ruff check . && ruff format --check .   # 配置见 pyproject.toml，target 钉 3.10
 cd frontend && npm run lint && npm run format:check
 
-# 配置默认值三张表（Dawn 的 get_or / config.py 的 Settings / backend/.env.example），
-# 逐键比：值必须一致，只在一边有的键必须写进具名豁免并说明理由。模板还额外被逐行
-# 校验只用两个解析器读法相同的写法（值里不许有 # $ \ 引号 export，= 两侧不许有空白）。
+# 配置默认值两张表（Dawn 的 get_or / config/.env.example），
+# 逐键比：值必须一致，模板不提供的键必须写进具名豁免并说明理由。模板还额外被逐行
+# 校验只用各 .env 读法相同的写法（值里不许有 # $ \ 引号 export，= 两侧不许有空白）。
 python3 scripts/check_config_defaults.py              # 比对，有分歧就 exit 1
 python3 scripts/check_config_defaults.py --self-test   # 负控：合成表，每条判词都要能红
 python3 scripts/check_config_defaults.py --mutants     # 负控：改真实输入(纯内存)，含干净输入必绿的阳性对照
@@ -382,7 +370,6 @@ backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进�
 # 具名 skip 共 7 条、两类：桶用量统计 3 条（read/edge/qiniu 各一，走计费/空间 API），
 # webdav 那套里搬字节的 4 条（get/put/copy/delete file——它跑在无凭据的后端上，
 # 同样的路径由 contract_qiniu.py 在假桶上钉住）。理由逐条写在 golden 的 skipped 里。
-# 不再需要 FastAPI 陪跑（脚本仍可 --base 指向它，golden 就是契约）。
 
 # ---- 变异体 harness（十个共 188 个变异体，CI 里分 17 个并行 job 跑）----
 backend-dawn/scripts/fm-ancestor-contract/run.sh              # 全量，本地约 70 分钟
@@ -392,10 +379,6 @@ backend-dawn/scripts/fm-ancestor-contract/run.sh --preflight-only  # 只验锚�
 # MUTANT_COVERAGE_OUT=<路径> 让本次运行记下真跑了哪些变异体；
 # mutants_coverage.py --coverage-dir <目录> 把各分片拼回去，与 matrix.txt 对账。
 python3 backend-dawn/scripts/mutants_coverage.py --self-test
-
-# FastAPI 侧另有两个负控脚本，都**会临时改工作树里的生产文件**，故不进 CI，要手动跑：
-#   backend/scripts/updated_at_mutants.py   # 「updated_at 只由显式编辑推进」那一族判词
-#   backend/scripts/rollback_chain_mutants.py  # 回滚安全链（见 deploy/README.md「四」）
 ```
 
 SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` 监控段；
@@ -412,7 +395,7 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer；三条腿并行）、
   `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**17 个并行分片**，
   跑十个变异体 harness 共 188 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
-  `python-backend`（**钉 Python 3.10**，对齐生产 + ruff，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python-backend 的末步）、`frontend`（lint/format/build）。
+  `python`（**钉 Python 3.10**，对齐生产 + ruff + 配置默认值比对 + 根 `tests/`，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python job 的末步）、`frontend`（lint/format/build）。
   `client`（Go 客户端 `dawnnet`：gofmt/vet/test → tailcat 端到端 → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
   任一红都别合。
@@ -421,7 +404,7 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   > 130 分钟出头，曾把 `backend` job 顶到 62 分钟上限被取消。分片规格写在 ci.yml 的
   > `mutants.strategy.matrix`，harness 侧的 `--shard I/N` 在 `backend-dawn/scripts/mutant-shard.sh`。
   > 17 个分片加上另外**十七个** job（changes / secrets / backend / native-entry / download-transport×2 /
-  > native-acceptance×3 / native-package / download-metadata / python-backend / backup-mutants / frontend / client /
+  > native-acceptance×3 / native-package / download-metadata / python / backup-mutants / frontend / client /
   > remote-e2e / mutants-complete）是 34（按 ci.yml 实数，全量运行时），并发上限 20，多十四个。再加不会失败，但会排队，
   > 也就不再省墙钟时间。上限的具体数字与这笔账记在 ci.yml 里，改分片数以那儿为准。
   > **这个数以前一直少算一个**（`mutants-complete` 没被数进去，两处都写「另外四个」），
@@ -452,7 +435,7 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   实测理由（`pyproject.toml`、`frontend/eslint.config.js`）。收紧是自觉决定，不是随手加规则。
 - **Python 基线 3.10**：`pyproject.toml` 的 `target-version = "py310"` 会拦住 3.11+ 写法在
   3.14 的笔记本上过审。
-- **依赖钉版本**：`requirements.txt`（生产）与 `requirements-dev.txt`（含 ruff，钉死）分离；
+- **依赖钉版本**：根 `requirements-dev.txt`（ruff、pytest 钉死；生产不装任何 Python 包）；
   `.dawn-version` 钉编译器；`package-lock.json` 入库并用 `npm ci`。
 - **钉版本 ≠ 钉产物**：版本号只是个名字，从网上取回来的字节可以换。所以下载物另有 sha256——
   编译器 jar 见 `.dawn-version.sha256`（`fetch-dawn.sh` 下载后与每次缓存命中都验，

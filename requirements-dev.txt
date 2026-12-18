@@ -1,9 +1,6 @@
-# Dev/test only. The server installs requirements.txt and never this file.
--r requirements.txt
-
-httpx
+# CI and local tooling for the Python scripts and tests under tests/ and
+# scripts/. Production installs nothing from here: the backend is Dawn.
 pytest
-pytest-cov
 # Parallel test run in CI (-n auto --dist loadfile). Pinned like ruff: a plugin
 # that changes scheduling is not something to float.
 pytest-xdist==3.9.0

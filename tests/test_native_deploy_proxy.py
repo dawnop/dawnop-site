@@ -345,7 +345,7 @@ sys.exit(subprocess.run([{shutil.which("curl")!r}, *args]).returncode)
             "mutants-complete",
             "secrets",
             "frontend",
-            "python-backend",
+            "python",
             "backup-mutants",
         ] + [f"mutant {i}" for i in range(19)]
         jobs = [dict(name=n, status="completed", conclusion="success") for n in names]

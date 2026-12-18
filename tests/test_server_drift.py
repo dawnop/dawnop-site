@@ -91,42 +91,6 @@ def test_every_manifest_group_is_emitted_by_the_remote_script(group):
     )
 
 
-def test_remote_script_excludes_pycache():
-    """生产上 55 个源文件旁边有 55 个 .pyc。不排除的话每次都会报 55 处假漂移，
-
-    而一个天天喊狼来了的检查器，和没有这个检查器是一样的。
-    """
-    assert "__pycache__" in drift.REMOTE_SCRIPT
-    assert "*.pyc" in drift.REMOTE_SCRIPT
-
-
-def test_repo_side_maps_backend_app_onto_the_server_layout():
-    """仓库 `backend/app/x.py` 对应服务器 `/opt/dawnop/backend/app/x.py`，
-
-    所以键必须是 `app/x.py`——带上 `backend/` 前缀的话两边一个都对不上，
-    结果是「全部缺失 + 全部多余」，噪声大到没人会去读。
-    """
-    expected = drift.repo_side()
-    keys = expected["fastapi-app"]
-    assert keys, "fastapi-app 组是空的，git ls-files 没找到东西？"
-    assert all(k.startswith("app/") for k in keys), sorted(keys)[:5]
-    assert "app/main.py" in keys
-
-
-def test_the_three_files_that_were_missing_in_production_are_in_the_manifest():
-    """#236 加的三个文件必须落在被比对的集合里。
-
-    它们没上生产整整五周，而回滚链的全部核验都建立在它们身上。
-    """
-    keys = drift.repo_side()["fastapi-app"]
-    for f in (
-        "app/api/rollback.py",
-        "app/core/db_identity.py",
-        "app/core/process_guard.py",
-    ):
-        assert f in keys, f
-
-
 # --------------------------------------------------------------------------
 # #263 的库备份：脚本 + service + timer
 # --------------------------------------------------------------------------
@@ -201,10 +165,9 @@ def test_backup_script_edited_on_the_server_is_reported():
     assert problems[0].startswith("opt-scripts: backup-db.sh 内容不同")
 
 
-def test_unit_files_compared_are_the_ones_the_rollback_chain_reads():
-    """比对的必须是回滚脚本常量所对齐的那两个单元文件。"""
+def test_the_dawn_unit_compared_is_the_tracked_one():
+    """比对的必须是仓库里跟踪的那份生产单元文件。"""
     src = SCRIPT.read_text(encoding="utf-8")
-    assert re.search(r'"deploy"\s*/\s*"dawnop-backend\.service"', src)
     assert re.search(r'"backend-dawn"\s*/\s*"deploy"\s*/\s*"dawnop-dawn\.service"', src)
 
 
