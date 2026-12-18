@@ -296,10 +296,25 @@ fn join_room(a: Auth) -> Handler = req => {
   }
 }
 
+# Enter a password room by its password alone: no slug in the path. Refusals, their bytes and
+# the counters are join_room's; success also says which room the token is for.
+fn join_by_password(a: Auth) -> Handler = req => {
+  let source = source_of(req)?
+  let m = json_body(req)?
+  let password = match map.get(m, "password") { Some(JStr(s)) -> s
+    _ -> return Err(no_store(http_error(422, "请提供密码"))) }
+  let now = system_s()
+  match db(a, () => chat.join_by_password(a.secret, source, password, now, chat_token.check_password))? {
+    Ok(j) -> Ok(reply(obj([("slug", JStr(j.slug)), ("name", JStr(j.name)), ("room_token", JStr(j.joined.token)), ("expires_at", jint(j.joined.expires_at))])))
+    Err(e) -> Err(refusal(e))
+  }
+}
+
 pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
   route_get("/api/chat/rooms", list_rooms(a)),
   route_get("/api/chat/rooms/{slug}", get_room(a)),
   route_get("/api/chat/rooms/{slug}/messages", messages(a, hub)),
   body_limit(route_post("/api/chat/rooms/{slug}/messages", post_message(a, hub)), 8192),
   body_limit(route_post("/api/chat/rooms/{slug}/join", join_room(a)), 2048),
+  body_limit(route_post("/api/chat/join", join_by_password(a)), 2048),
 ]

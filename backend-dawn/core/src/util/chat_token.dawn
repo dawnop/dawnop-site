@@ -83,7 +83,9 @@ pub fn tag(secret: String, room_id: Int, digest: String) -> String = {
 ## bcrypt work factor of a room password.
 pub const PW_COST: Int = 10
 ## Length bounds of a password in characters.
-pub const PW_MIN_LEN: Int = 6
+## Eight, not six: a password alone opens a room (POST /api/chat/join), so it must resist
+## a guess that is not aimed at any one room.
+pub const PW_MIN_LEN: Int = 8
 pub const PW_MAX_LEN: Int = 128
 ## A room token is `<exp>.<mac>`; nothing longer than this can be one.
 pub const TOKEN_MAX_BYTES: Int = 100
@@ -95,6 +97,11 @@ pub fn hash_password(plain: String, salt: Bytes) -> String !io = bcrypt.hash_wit
 
 ## Does `plain` match the stored `hashed`? False for anything that is not a well-formed hash.
 pub fn check_password(plain: String, hashed: String) -> Bool !io = bcrypt.checkpw(password_key(plain), hashed)
+
+## The keyed lookup of a password, hex: how a password alone finds its room. An HMAC under the
+## server secret with its own domain prefix, so the column cannot be searched offline and is no
+## use without the secret; bcrypt over pw_hash is still checked before a token is minted.
+pub fn pw_lookup(secret: String, plain: String) -> String = hmac_sha256_hex(secret, "chat-pw-lookup-v1:" ++ plain)
 
 ## bcrypt cost 10 of a throwaway password: what a guess at no room is checked against.
 pub const DUMMY_HASH: String = "\$2a\$10\$W0ffbEPzZUz3a0DqbAyvLehFcAPK49FV/T.OEKNtzBHTKrlkZSLDy"

@@ -93,6 +93,11 @@ pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   # Additive upgrade: databases created before "delete" was split from "recall" lack hidden_at.
   let has_hidden = scalar_int("select count(*) from pragma_table_info('chat_messages') where name='hidden_at'", [])?
   if has_hidden == 0 { execute("alter table chat_messages add column hidden_at integer", [])? }
+  # Additive upgrade: the keyed lookup of a room password (password-only entry). Rooms whose
+  # password was set before it existed have none until the password is next changed.
+  let has_lookup = scalar_int("select count(*) from pragma_table_info('chat_rooms') where name='pw_lookup'", [])?
+  if has_lookup == 0 { execute("alter table chat_rooms add column pw_lookup text", [])? }
+  execute("create unique index if not exists chat_rooms_pw_lookup on chat_rooms(pw_lookup) where pw_lookup is not null", [])?
   execute(BOARD, [])?
   Ok(())
 }
@@ -403,22 +408,36 @@ pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
 fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
   None -> PNull }
 
-pub fn insert_room(slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, now: Int) -> Result[Int, String] !Db !io = {
-  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,created_at,updated_at) values(?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), opt_s(pw_hash), opt_p(pw_changed_at), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(now), PInt(now)])?
+pub fn insert_room(slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_lookup: Option[String], pw_changed_at: Option[Int], listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, now: Int) -> Result[Int, String] !Db !io = {
+  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_lookup,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,created_at,updated_at) values(?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), opt_s(pw_hash), opt_s(pw_lookup), opt_p(pw_changed_at), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(now), PInt(now)])?
   last_id()
 }
 
 fn opt_s(v: Option[String]) -> SqlV = match v { Some(s) -> PStr(s)
   None -> PNull }
 
-## Set (Some) or clear (None) the password. Setting makes the room a password room; clearing makes
-## it public again. The cursor is deliberately left alone: pollers learn of it from the token recheck.
-pub fn set_password(id: Int, pw_hash: Option[String], now: Int) -> Result[Unit, String] !Db !io = {
+## Set (Some) or clear (None) the password and its lookup together. Setting makes the room a
+## password room; clearing makes it public again. The cursor is deliberately left alone: pollers
+## learn of it from the token recheck.
+pub fn set_password(id: Int, pw_hash: Option[String], pw_lookup: Option[String], now: Int) -> Result[Unit, String] !Db !io = {
   let _n = match pw_hash {
-    Some(h) -> exec("update chat_rooms set kind='password',pw_hash=?,pw_changed_at=?,updated_at=? where id=?", [PStr(h), PInt(now), PInt(now), PInt(id)])?
-    None -> exec("update chat_rooms set kind='public',pw_hash=null,updated_at=? where id=?", [PInt(now), PInt(id)])?
+    Some(h) -> exec("update chat_rooms set kind='password',pw_hash=?,pw_lookup=?,pw_changed_at=?,updated_at=? where id=?", [PStr(h), opt_s(pw_lookup), PInt(now), PInt(now), PInt(id)])?
+    None -> exec("update chat_rooms set kind='public',pw_hash=null,pw_lookup=null,updated_at=? where id=?", [PInt(now), PInt(id)])?
   }
   Ok(())
+}
+
+## The room whose password has this lookup, if any (at most one: the index is unique).
+pub fn room_by_lookup(lookup: String) -> Result[Option[Room], String] !Db !io = {
+  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where pw_lookup=?", [PStr(lookup)], room_cols())?
+  Ok(first_map(rs, room_row))
+}
+
+## The stored lookup of a room; None for a room without one. Tests and the migration note use it.
+pub fn lookup_of(id: Int) -> Result[Option[String], String] !Db !io = {
+  let rs = query("select pw_lookup from chat_rooms where id=?", [PInt(id)], [ColStr])?
+  Ok(match first_row(rs) { Some(r) -> opt_str_at(r, 0)
+    None -> None })
 }
 
 ## Invalidate every room token of the room at once; the cursor stays put as above.

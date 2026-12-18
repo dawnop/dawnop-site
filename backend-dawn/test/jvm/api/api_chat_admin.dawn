@@ -67,7 +67,7 @@ test "setting a password notifies once; after the commit" {
   let id = mk(c, "open-room")
   let a = auth_of(c)
   let hub = recording_hub(c, log)
-  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 0
+  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), Some(chat_token.pw_lookup(SECRET, "hunter22")), NOW)) == 0
   assert events(log) == ["${id}:password:0:true"]
 }
 
@@ -77,8 +77,8 @@ test "removing a password notifies once and shows a public room" {
   let id = mk(c, "open-room")
   let a = auth_of(c)
   let hub = recording_hub(c, log)
-  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 0
-  assert status_of(change_password(a, hub, id, None, NOW + 1)) == 0
+  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), Some(chat_token.pw_lookup(SECRET, "hunter22")), NOW)) == 0
+  assert status_of(change_password(a, hub, id, None, None, NOW + 1)) == 0
   assert events(log) == ["${id}:password:0:true", "${id}:public:0:false"]
 }
 
@@ -88,7 +88,7 @@ test "evicting notifies once; after the epoch moved; and a second evict moves it
   let id = mk(c, "open-room")
   let a = auth_of(c)
   let hub = recording_hub(c, log)
-  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 0
+  assert status_of(change_password(a, hub, id, Some(chat_token.hash_password("hunter22", salt())), Some(chat_token.pw_lookup(SECRET, "hunter22")), NOW)) == 0
   match evict_room(a, hub, id, NOW + 1) {
     Ok(e) -> { assert e == 1 }
     Err(_) -> { assert false }
@@ -107,8 +107,8 @@ test "refused changes do not notify" {
   let a = auth_of(c)
   let hub = recording_hub(c, log)
   # the default room, an unknown room, evicting a public room
-  assert status_of(change_password(a, hub, 1, Some(chat_token.hash_password("hunter22", salt())), NOW)) == 409
-  assert status_of(change_password(a, hub, 999, None, NOW)) == 404
+  assert status_of(change_password(a, hub, 1, Some(chat_token.hash_password("hunter22", salt())), Some(chat_token.pw_lookup(SECRET, "hunter22")), NOW)) == 409
+  assert status_of(change_password(a, hub, 999, None, None, NOW)) == 404
   assert status_of(evict_room(a, hub, id, NOW)) == 409
   assert status_of(evict_room(a, hub, 999, NOW)) == 404
   assert events(log) == []

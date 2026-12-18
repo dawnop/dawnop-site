@@ -750,3 +750,213 @@ test "the token is judged against the row read inside the write transaction; not
   let calm = must(with_jdbc(c, () => post_gapped(SECRET, SRC, "secret", key(2), "小明", "hi", "", token_for(reload(c, "secret"), T0 + 100), T0, () => Ok(()))))
   assert status_of(calm) == 201
 }
+
+# ---- entering by password alone ----
+
+fn lookup_sql(c: DbConn, slug: String, plain: String) -> Unit !io = {
+  let _l = must(with_jdbc(c, () => exec("update chat_rooms set pw_lookup=? where slug=?", [PStr(chat_token.pw_lookup(SECRET, plain)), PStr(slug)])))
+}
+
+# A password room that password-only entry can find: PW's lookup is stored on it.
+fn mk_findable(c: DbConn, slug: String) -> Room !io = {
+  let r = mk_room(c, slug)
+  lookup_sql(c, slug, PW)
+  r
+}
+
+fn pjoin(c: DbConn, log: DbConn, source: String, pw: String, now: Int) -> Result[JoinedRoom, Refusal] !io =
+  must(with_jdbc(c, () => join_by_password(SECRET, source, pw, now, counting(log))))
+
+fn pstatus(r: Result[JoinedRoom, Refusal]) -> Int = match r { Ok(_) -> 200
+  Err(e) -> e.status }
+
+fn pretry(r: Result[JoinedRoom, Refusal]) -> Int = match r { Err(e) -> e.retry
+  Ok(_) -> -1 }
+
+test "the right password alone opens its room: slug, name and a token for exactly that row" {
+  let c = db()
+  let log = spy()
+  let r = mk_findable(c, "secret")
+  let _o = mk_room(c, "other")
+  lookup_sql(c, "other", "another password")
+  match pjoin(c, log, SRC, PW, T0) {
+    Ok(j) -> {
+      assert j.slug == "secret"
+      assert j.name == "secret"
+      assert j.joined.expires_at == T0 + 7 * 86400
+      assert j.joined.token == token_for(r, T0 + 7 * 86400)
+      # the token reads and posts like one from the slug join
+      assert admitted_to(SECRET, r, j.joined.token, T0 + 1)
+      assert status_of(say_tok(c, SRC, "secret", 1, "hi", j.joined.token, T0 + 1)) == 201
+      # and is no good in the other password room
+      assert status_of(say_tok(c, SRC, "other", 1, "hi", j.joined.token, T0 + 1)) == 401
+    }
+    Err(_) -> { assert false }
+  }
+  assert calls(log) == 1
+}
+
+test "password entry runs the real bcrypt against the stored hash too" {
+  let c = db()
+  let r = mk_room_at(c, "real", chat_token.hash_password(PW, pw_salt()), 1000)
+  lookup_sql(c, "real", PW)
+  match must(with_jdbc(c, () => join_by_password(SECRET, SRC, PW, T0, chat_token.check_password))) {
+    Ok(j) -> { assert j.joined.token == token_for(r, T0 + 7 * 86400) }
+    Err(_) -> { assert false }
+  }
+  # a lookup that matches a hash that does not (a row edited by hand) gets nothing
+  let _h = must(with_jdbc(c, () => exec("update chat_rooms set pw_hash=? where id=?", [PStr(chat_token.hash_password("something else", pw_salt())), PInt(r.id)])))
+  assert must(with_jdbc(c, () => join_by_password(SECRET, SRC, PW, T0, chat_token.check_password))) == Err(join_denied())
+}
+
+test "a wrong password, an unknown one and a room without a lookup get the very same 403 as a slug join" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  let wrong = pjoin(c, log, src(1), "wrong password", T0)
+  let none = pjoin(c, log, src(2), "never set", T0)
+  assert wrong == Err(join_denied())
+  assert none == wrong
+  assert pstatus(wrong) == 403
+  # byte for byte what the slug join answers
+  match (wrong, try_join(c, log, src(3), "no-such-room", "no", T0)) {
+    (Err(a), Err(b)) -> { assert a == b }
+    _ -> { assert false }
+  }
+  # a password room from before lookups existed cannot be found by its password
+  let _old = mk_room(c, "legacy")
+  let _g = must(with_jdbc(c, () => exec("update chat_rooms set pw_lookup=null where slug='secret'", [])))
+  assert pjoin(c, log, src(4), PW, T0) == Err(join_denied())
+}
+
+test "an unknown password burns exactly one bcrypt on the dummy hash; the fuse spares it" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  assert pstatus(pjoin(c, log, src(1), "no such password", T0)) == 403
+  assert calls(log) == 1
+  let hashes = must(with_jdbc(log, () => query("select hashed from calls order by n", [], [ColStr])))
+  assert map(hashes, r => str_at(r, 0)) == [chat_token.DUMMY_HASH]
+  # a hit is checked against the room's stored hash, once
+  assert pstatus(pjoin(c, log, src(2), PW, T0)) == 200
+  let all = must(with_jdbc(log, () => query("select hashed from calls order by n", [], [ColStr])))
+  assert map(all, r => str_at(r, 0)) == [chat_token.DUMMY_HASH, STUB]
+  # under the fuse a guess at nothing is answered without a hash
+  set(c, "join_fail_global_minute", 2)
+  assert pstatus(pjoin(c, log, src(3), "nothing", T0 + 60)) == 403
+  assert pstatus(pjoin(c, log, src(4), "nothing", T0 + 60)) == 403
+  assert calls(log) == 4
+  assert pstatus(pjoin(c, log, src(5), "nothing", T0 + 60)) == 403
+  assert calls(log) == 4
+  # but a real room's password still gets in
+  assert pstatus(pjoin(c, log, src(6), PW, T0 + 60)) == 200
+}
+
+test "password entry: exactly five attempts a minute per source and twenty a day; a refusal counts nothing" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  for i in range(0, 5) { assert pstatus(pjoin(c, log, SRC, "no", T0 + 10)) == 403 }
+  let before = tallies(c)
+  let sixth = pjoin(c, log, SRC, PW, T0 + 10)
+  assert pstatus(sixth) == 429
+  assert pretry(sixth) == 50
+  assert calls(log) == 5
+  assert tallies(c) == before
+  # another source is separate; so is the same source after the minute
+  assert pstatus(pjoin(c, log, src(1), "no", T0 + 10)) == 403
+  assert pstatus(pjoin(c, log, SRC, "no", T0 + 60)) == 403
+  set(c, "join_room_source_minute", 60)
+  set(c, "join_room_source_day", 4)
+  let now = (T0 / 86400 + 1) * 86400 + 7
+  for i in range(0, 4) { assert pstatus(pjoin(c, log, src(2), "no", now)) == 403 }
+  let day5 = pjoin(c, log, src(2), "no", now)
+  assert pstatus(day5) == 429
+  assert pretry(day5) == 86400 - 7
+  assert pstatus(pjoin(c, log, src(2), "no", now + 86400)) == 403
+}
+
+test "password entry spends the per-source tier of slug joins but never a slug's own budget" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  set(c, "join_source_minute", 3)
+  assert pstatus(pjoin(c, log, SRC, "no", T0)) == 403
+  assert jstatus(try_join(c, log, SRC, "secret", "no", T0)) == 403
+  assert pstatus(pjoin(c, log, SRC, "no", T0)) == 403
+  # three attempts on the source: the next of either kind is refused
+  assert pstatus(pjoin(c, log, SRC, "no", T0)) == 429
+  assert jstatus(try_join(c, log, SRC, "secret", "no", T0)) == 429
+  set(c, "join_source_minute", 600)
+  # five guesses by password leave the room's slug budget untouched
+  for i in range(0, 5) { assert pstatus(pjoin(c, log, src(1), "no", T0 + 60)) == 403 }
+  assert pstatus(pjoin(c, log, src(1), "no", T0 + 60)) == 429
+  assert jstatus(try_join(c, log, src(1), "secret", "no", T0 + 60)) == 403
+}
+
+test "password entry has no per-room failure tier: failures never cool a room down for everyone" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  set(c, "join_room_fail_hour", 1)
+  for i in range(0, 4) { assert pstatus(pjoin(c, log, src(i), "no", T0)) == 403 }
+  assert tally(c, "join-f:") == 0
+  assert pstatus(pjoin(c, log, src(9), PW, T0)) == 200
+  assert tally(c, "join-f:") == 0
+}
+
+test "password entry: a right guess refunds the fuse and nothing else" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  assert pstatus(pjoin(c, log, SRC, "no", T0)) == 403
+  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-g"), tally(c, "join-c")) == (1, 1, 1, 1)
+  assert pstatus(pjoin(c, log, SRC, PW, T0)) == 200
+  assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-g"), tally(c, "join-c")) == (2, 2, 1, 2)
+}
+
+test "password entry: the global bcrypt ceiling answers 503 before any hash, hit or miss alike" {
+  let c = db()
+  let log = spy()
+  let _r = mk_findable(c, "secret")
+  set(c, "join_hash_global_minute", 2)
+  assert pstatus(pjoin(c, log, src(1), "no", T0 + 20)) == 403
+  assert pstatus(pjoin(c, log, src(2), PW, T0 + 20)) == 200
+  let before = tallies(c)
+  let miss = pjoin(c, log, src(3), "no", T0 + 20)
+  let hit = pjoin(c, log, src(4), PW, T0 + 20)
+  assert pstatus(miss) == 503
+  assert miss == hit
+  assert pretry(miss) == 40
+  assert calls(log) == 2
+  assert tallies(c) == before
+  assert pstatus(pjoin(c, log, src(3), PW, T0 + 60)) == 200
+}
+
+test "password entry: impossible lengths are a 422 before anything is counted" {
+  let c = db()
+  let log = spy()
+  assert pstatus(pjoin(c, log, SRC, "", T0)) == 422
+  assert pstatus(pjoin(c, log, SRC, str.repeat("a", 129), T0)) == 422
+  assert tallies(c) == 0
+  assert calls(log) == 0
+}
+
+test "password entry: bans are honoured and nothing is counted or hashed" {
+  let c = db()
+  let log = spy()
+  let r = mk_findable(c, "secret")
+  let banned = chat_token.source_digest(SECRET, src(1))
+  let _g = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('source',?,null,1,?)", [PStr(banned), PInt(T0 + 600)])))
+  let refused = pjoin(c, log, src(1), PW, T0)
+  assert refused == Err(Refusal { status = 403, message = "你已被禁止进入此房间", retry = 600 })
+  assert pjoin(c, log, src(1), "no", T0) == refused
+  assert tallies(c) == 0
+  assert calls(log) == 0
+  # a ban from this room only stops the one who knows its password; elsewhere the answer is uniform
+  let room_banned = chat_token.source_digest(SECRET, src(2))
+  let _b = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('source',?,?,1,null)", [PStr(room_banned), PInt(r.id)])))
+  assert pstatus(pjoin(c, log, src(2), PW, T0)) == 403
+  assert pjoin(c, log, src(2), PW, T0) != Err(join_denied())
+  assert pjoin(c, log, src(2), "no", T0) == Err(join_denied())
+}

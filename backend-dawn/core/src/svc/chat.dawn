@@ -278,12 +278,20 @@ fn refund(day: Int, source: String, minute: Int) -> Result[Unit, String] !Db !io
   Ok(())
 }
 
-fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Result[Result[JoinAdmission, Refusal], String] !Db !io =
+# `lookup` is None for a join aimed at a slug and Some(pw_lookup) for password-only entry,
+# which names no room: the room is found by the lookup, `slug` is ANY_ROOM (so the
+# (room, source) tier becomes one per-source tier for such guesses) and the per-room failure
+# tier is neither charged nor consulted, since a constant key would let anyone lock everybody out.
+fn join_admitted(secret: String, source: String, slug: String, lookup: Option[String], now: Int) -> Result[Result[JoinAdmission, Refusal], String] !Db !io =
   with_immediate_tx(() => {
     let conf = repo_chat.settings()?
     let day = now / 86400
     let minute = now / 60
-    let room: Option[Room] = match repo_chat.room_by_slug(slug)? {
+    let found: Option[Room] = match lookup {
+      Some(l) -> repo_chat.room_by_lookup(l)?
+      None -> repo_chat.room_by_slug(slug)?
+    }
+    let room: Option[Room] = match found {
       Some(r) -> if r.kind == "password" && r.pw_hash != None { Some(r) } else { None }
       None -> None
     }
@@ -303,7 +311,7 @@ fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Resu
     let rg = budget(day, "join-g")?
     let rc = budget(day, "join-c")?
     let (fc, _fb, _fm, _fmc) = rf
-    let cooling: Option[Int] = if fc >= setting(conf, "join_room_fail_hour") { Some(3600 - now % 3600) } else { None }
+    let cooling: Option[Int] = if lookup == None && fc >= setting(conf, "join_room_fail_hour") { Some(3600 - now % 3600) } else { None }
     let wait = match join_full(rp, minute, now, setting(conf, "join_room_source_minute"), setting(conf, "join_room_source_day")) {
       Some(w) -> Some(w)
       None -> match join_full(rs, minute, now, setting(conf, "join_source_minute"), setting(conf, "join_source_day")) {
@@ -319,7 +327,7 @@ fn join_admitted(secret: String, source: String, slug: String, now: Int) -> Resu
         charge(day, kp, 0, minute)?
         charge(day, ks, 0, minute)?
         charge(day, "join-g", 0, minute)?
-        charge(day, kf, 0, minute)?
+        if lookup == None { charge(day, kf, 0, minute)? }
         # One unit of the CPU ceiling per bcrypt that is about to run.
         if room != None || not fused { charge(day, "join-c", 0, minute)? }
         Ok(Ok(JoinAdmission { room = room, fused = fused, days = setting(conf, "room_token_days") }))
@@ -340,7 +348,7 @@ fn join_refunded(secret: String, source: String, slug: String, now: Int) -> Resu
 ## passes chat_token.check_password); it is a parameter so tests can count calls.
 pub fn join_room(secret: String, source: String, slug: String, password: String, now: Int, check: fn(String, String) -> Bool !io) -> Result[Result[Joined, Refusal], String] !Db !io = {
   if password == "" || len(code_points(password)) > chat_token.PW_MAX_LEN { return Ok(Err(no(422, "密码长度无效", 0))) }
-  match join_admitted(secret, source, slug, now)? {
+  match join_admitted(secret, source, slug, None, now)? {
     Err(e) -> Ok(Err(e))
     Ok(adm) -> match adm.room {
       None -> {
@@ -356,6 +364,43 @@ pub fn join_room(secret: String, source: String, slug: String, password: String,
           # ran, this token is refused at its first use, which is the right outcome.
           let exp = now + adm.days * 86400
           Ok(Ok(Joined { token = chat_token.mint_room(secret, r.id, r.created_at, r.pw_hash, r.epoch, exp), expires_at = exp }))
+        }
+    }
+  }
+}
+
+# ---- entering by password alone ----
+
+## The slug under which password-only guesses share the (room, source) tier. Real slugs never
+## contain "*", so these guesses cannot spend the budget of a slug join.
+pub const ANY_ROOM: String = "*"
+
+## What entering by password returns: the room and a token for it.
+pub type JoinedRoom = { slug: String, name: String, joined: Joined }
+
+fn join_refunded_fuse(now: Int) -> Result[Unit, String] !Db !io =
+  with_immediate_tx(() => refund(now / 86400, "join-g", now / 60))
+
+## Find the password room whose password this is and mint its token. Admission is join_room's
+## (same tiers and counters, with `*` for the slug and no per-room failure tier, see
+## join_admitted), and so is every refusal and its bytes. A password nobody owns burns one
+## bcrypt on the dummy hash like a wrong guess at a real room, so the two take the same time.
+pub fn join_by_password(secret: String, source: String, password: String, now: Int, check: fn(String, String) -> Bool !io) -> Result[Result[JoinedRoom, Refusal], String] !Db !io = {
+  if password == "" || len(code_points(password)) > chat_token.PW_MAX_LEN { return Ok(Err(no(422, "密码长度无效", 0))) }
+  match join_admitted(secret, source, ANY_ROOM, Some(chat_token.pw_lookup(secret, password)), now)? {
+    Err(e) -> Ok(Err(e))
+    Ok(adm) -> match adm.room {
+      None -> {
+        if not adm.fused { let _burn = check(password, chat_token.DUMMY_HASH) }
+        Ok(Err(join_denied()))
+      }
+      Some(r) ->
+        # The lookup matched, so this is the password; bcrypt confirms it against the stored hash.
+        if not check(password, unwrap_or(r.pw_hash, "")) { Ok(Err(join_denied())) }
+        else {
+          join_refunded_fuse(now)?
+          let exp = now + adm.days * 86400
+          Ok(Ok(JoinedRoom { slug = r.slug, name = r.name, joined = Joined { token = chat_token.mint_room(secret, r.id, r.created_at, r.pw_hash, r.epoch, exp), expires_at = exp } }))
         }
     }
   }

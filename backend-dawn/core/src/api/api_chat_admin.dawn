@@ -126,7 +126,9 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
   let now = system_s()
   let hashed: Option[String] = match pw { Some(p) -> Some(new_hash(p))
     None -> None }
-  let made = db(a, () => chat_admin.create_room(slug, name, topic, hashed, listed, slow, keep, cap, links, order, now))?
+  let looked: Option[String] = match pw { Some(p) -> Some(chat_token.pw_lookup(a.secret, p))
+    None -> None }
+  let made = db(a, () => chat_admin.create_room(slug, name, topic, hashed, looked, listed, slow, keep, cap, links, order, now))?
   match made {
     Ok(r) -> {
       note("create room=${r.slug}")
@@ -161,8 +163,8 @@ fn lock_room(a: Auth, hub: ChatHub, locked: Bool) -> Handler = req => guarded(a,
 
 ## Set, change (Some) or remove (None) a room password and, after the commit, wake the
 ## room's long polls so parked requests re-read and are refused at once.
-pub fn change_password(a: Auth, hub: ChatHub, id: Int, pw_hash: Option[String], now: Int) -> Result[repo_chat.Room, HttpError] !io = {
-  match db(a, () => chat_admin.set_password(id, pw_hash, now))? {
+pub fn change_password(a: Auth, hub: ChatHub, id: Int, pw_hash: Option[String], pw_lookup: Option[String], now: Int) -> Result[repo_chat.Room, HttpError] !io = {
+  match db(a, () => chat_admin.set_password(id, pw_hash, pw_lookup, now))? {
     Ok(r) -> {
       (hub.notify)(r.id)
       note("password room=${r.slug} ${if pw_hash == None { "clear" } else { "set" }}")
@@ -187,12 +189,12 @@ pub fn evict_room(a: Auth, hub: ChatHub, id: Int, now: Int) -> Result[Int, HttpE
 fn room_password(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
   let id = id_of(req)?
   let m = json_body(req)?
-  let hashed: Option[String] = match map.get(m, "password") {
-    Some(JStr(p)) -> Some(new_hash(checked_password(p)?))
-    Some(JNull) -> None
+  let (hashed, looked) = match map.get(m, "password") {
+    Some(JStr(p)) -> (Some(new_hash(checked_password(p)?)), Some(chat_token.pw_lookup(a.secret, p)))
+    Some(JNull) -> (None, None)
     _ -> return Err(bad("password 必须是字符串或 null"))
   }
-  let r = change_password(a, hub, id, hashed, system_s())?
+  let r = change_password(a, hub, id, hashed, looked, system_s())?
   Ok(json_ok(repo_chat.room_admin_json(r, (0, 0, 0), online(hub, r.id))))
 })
 
