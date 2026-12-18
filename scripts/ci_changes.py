@@ -164,6 +164,7 @@ A = "backend-dawn/core/src"
 T = "backend-dawn/test/jvm"
 S = "backend-dawn/scripts"
 CHAT = {"chat-boundary-mutants"}
+CONTRACT = {"fm-ancestor-contract", "webdav-destination-mutants"}
 # path -> (harnesses that must run, harnesses that must not run)
 MUTANT_CASES = [
     (f"{A}/svc/chat.dawn", CHAT, set()),
@@ -183,6 +184,10 @@ MUTANT_CASES = [
     (".dawn-version.sha256", "ALL", set()),
     ("scripts/fetch-dawn-native.sh", "ALL", set()),
     ("scripts/ci-prefetch-java-deps.sh", "ALL", set()),
+    # the contract suite the two contract harnesses run, imports and goldens included
+    (f"{S}/contract_qiniu_fake.py", CONTRACT, set()),
+    (f"{S}/contract_fixture.py", CONTRACT, {"chat-boundary-mutants"}),
+    (f"{S}/golden/qiniu.json", CONTRACT, {"chat-boundary-mutants"}),
     (f"{S}/test_project.py", "ALL", set()),
     (f"{S}/mutant-shard.sh", "ALL", set()),
     (".github/workflows/ci.yml", "ALL", set()),
