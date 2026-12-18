@@ -401,9 +401,10 @@ fn attach_complete(a: Auth, cl: HttpCell) -> Handler =
     let id = match opt_param_int(req, "id") { Some(n) -> n
       None -> return Err(no_store(http_error(404, "附件不存在或已完成"))) }
     let key = member_key(req)?
+    let source = source_of(req)?
     let token = room_token(req)?
     let now = system_s()
-    match lifted(chat_attach.complete(a, slug, key, token, id, now))? {
+    match lifted(chat_attach.complete(a, source, slug, key, token, id, now))? {
       Ok(att) -> {
         let conf = lifted(with_db(a.db, () => repo_chat.settings()))?
         Ok(reply(chat_attach.attachment_json(a.qiniu, att, true, false, now, repo_chat.setting(conf, "att_url_ttl_hours"))))

@@ -166,6 +166,9 @@ fn bound_atts(room: Room, conf: Map[String, Int], digest: String, ids: List[Int]
       Some(a) -> {
         let mine = a.room_id == room.id && a.member_digest == digest && a.state == "ready" && a.message_id == None
         if not mine || (mode == 1 && a.kind != "image") || not repo_chat_att.mirrored(a.key)? { return Ok(Err(bad)) }
+        # A hash banned after the upload finished must not travel in a message.
+        match a.hash { Some(h) -> if repo_chat_att.blocked(h)? { return Ok(Err(bad)) }
+          None -> { } }
         out = out ++ [a]
       }
     }

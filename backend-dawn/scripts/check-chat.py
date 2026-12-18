@@ -221,8 +221,9 @@ class Checks:
         self.attachment_slot_budget()
         self.attachment_stored_ceiling()
         self.attachment_cleanup_survives_a_kill()
+        self.attachment_complete_twins()
         print(
-            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, exactly-N admission per budget tier, password rooms (join tiers, eviction wake-ups and the eviction race), and attachments (slot budget, stored ceiling, idempotent and kill-safe cleanup)"
+            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, exactly-N admission per budget tier, password rooms (join tiers, eviction wake-ups and the eviction race), and attachments (slot budget, stored ceiling, concurrent complete twins, idempotent and kill-safe cleanup)"
         )
 
     def wake_latency(self):
@@ -1037,6 +1038,53 @@ class Checks:
         )
         with OPENER.open(req, timeout=10) as r:
             return r.read()
+
+    def attachment_complete_twins(self):
+        """Eight concurrent finishes of one upload (a retry storm): every one answers 200 with
+        the same attachment, and the row, its mirror, the ledger and the counter are those of
+        exactly one finish, so no twin discards the winner's attachment."""
+        n = 8
+        text = "twin bytes"
+        self.fresh_attachments()
+        source = "192.0.2.210"
+        code, slot, _ = self.slot(source, 990, size=len(text), name="twin.txt")
+        assert code < 300, slot
+        status, out = contract_qiniu.spend_upload_token(
+            self.fake_base, slot["token"], slot["key"], text.encode()
+        )
+        assert status == 200, out
+        aid = slot["attachment_id"]
+
+        def finish(_i):
+            return self.call(
+                "POST",
+                f"/rooms/board/attachments/{aid}/complete",
+                source=source,
+                key=member(990),
+            )
+
+        counts, results = self.race(n, finish)
+        assert counts == {200: n}, ("concurrent complete", counts)
+        assert {body["id"] for _c, body, _h in results} == {aid}, results
+        assert len({json.dumps(body, sort_keys=True) for _c, body, _h in results}) == 1
+        row = self.sql(
+            "select state,size,hash from chat_attachments where id=?", (aid,)
+        )
+        assert len(row) == 1 and row[0][0] == "ready" and row[0][1] == len(text), row
+        mirrors = self.sql("select count(*) from files where key=?", (slot["key"],))[0][
+            0
+        ]
+        assert mirrors == 1, ("one mirror row", mirrors)
+        assert self.sql("select count(*) from pending_uploads")[0][0] == 0
+        stored = self.sql(
+            "select bytes from chat_budgets where day=0 and source='att-stored'"
+        )[0][0]
+        assert stored == len(text), ("counted once", stored)
+        # and the object is still there for the finished attachment
+        assert slot["key"] in self.fake_get("objects")["keys"], "the object stays"
+        # a later retry is the same answer
+        code, again, _ = finish(0)
+        assert code == 200 and again["id"] == aid, (code, again)
 
     def attachment_cleanup_survives_a_kill(self):
         """The delete queue is the table itself: a run killed in the middle loses nothing, a

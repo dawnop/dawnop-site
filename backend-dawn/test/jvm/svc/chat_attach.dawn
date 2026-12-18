@@ -312,9 +312,30 @@ test "an attachment is finished once; and only by the member who asked for it" {
   assert n(c, "select count(*) from files") == 0
   assert n(c, "select count(*) from pending_uploads") == 1
   assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
-  assert state_of(publish(c, 1, 1, "image", T0 + 6)) == "refused 404"
+  assert state_of(publish(c, 1, 1, "image", T0 + 6)) == "ready"
   assert n(c, "select count(*) from files") == 1
   assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 100
+}
+
+test "a twin of the call that won gets the winner's row back; nothing is written or discarded or counted twice" {
+  let c = db()
+  let _a = ask(c, 1, 100, T0)
+  assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
+  let again = match publish(c, 1, 1, "image", T0 + 9) { Ok(Ok(a)) -> a
+    _ -> panic("the twin was refused") }
+  assert again.id == 1
+  assert again.state == "ready"
+  assert again.ready_at == Some(T0 + 5)
+  assert n(c, "select count(*) from chat_attachments where id=1 and state='ready' and hash='h1'") == 1
+  assert n(c, "select count(*) from files where key=(select key from chat_attachments where id=1)") == 1
+  assert n(c, "select count(*) from pending_uploads") == 0
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 100
+  # it is the member's row only; a sent one is answered the same way
+  assert state_of(publish(c, 2, 1, "image", T0 + 9)) == "refused 404"
+  let _l = must(with_jdbc(c, () => exec("update chat_attachments set state='linked', message_id=7 where id=1", [])))
+  assert state_of(publish(c, 1, 1, "image", T0 + 10)) == "linked"
+  let _g = must(with_jdbc(c, () => exec("update chat_attachments set state='gone' where id=1", [])))
+  assert state_of(publish(c, 1, 1, "image", T0 + 11)) == "refused 404"
 }
 
 test "a room that stopped taking attachments, or files, refuses to publish what it was promised" {
@@ -329,7 +350,7 @@ test "a room that stopped taking attachments, or files, refuses to publish what 
   assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
 }
 
-test "a rejected slot is dropped with its ledger entry, a ready one is not" {
+test "a rejected slot is dropped with its ledger entry; a ready one is not" {
   let c = db()
   let _a = ask(c, 1, 100, T0)
   let _b = ask(c, 1, 101, T0 + 61)
@@ -337,23 +358,25 @@ test "a rejected slot is dropped with its ledger entry, a ready one is not" {
   let _d1 = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.discard(1, "chat/k-1-100-${T0}"))))
   assert n(c, "select count(*) from chat_attachments where id=1") == 0
   assert n(c, "select count(*) from pending_uploads where key='chat/k-1-100-${T0}'") == 0
-  # discard only ever takes an unbound pending or ready row; a linked one stays
+  # discard only ever takes an unbound pending row; a finished one belongs to whoever finished it
+  let _d3 = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.discard(2, "chat/k-1-101-${T0 + 61}"))))
+  assert n(c, "select count(*) from chat_attachments where id=2 and state='ready'") == 1
   let _l = must(with_jdbc(c, () => exec("update chat_attachments set state='linked', message_id=7 where id=2", [])))
   let _d2 = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.discard(2, "chat/k-1-101-${T0 + 61}"))))
   assert n(c, "select count(*) from chat_attachments where id=2") == 1
 }
 
-test "the credential policy names one key, insert-only, the exact size and a short life" {
+test "the credential policy names one key; insert-only; the exact size and a short life" {
   let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
   let t = upload_token_chat(q, "chat/abc.png", T0 + 600, 4096, false)
   let parts = str.split(t, ":")
   assert len(parts) == 3
   let policy = match b64url_decode(parts[2]) { Ok(p) -> p
     Err(_) -> "" }
-  assert policy == "{\"scope\":\"bk:chat/abc.png\",\"deadline\":${T0 + 600},\"insertOnly\":1,\"fsizeLimit\":4096}"
+  assert policy == "{\"scope\":\"bk:chat/abc.png\",\"deadline\":${T0 + 600},\"insertOnly\":1,\"fsizeLimit\":4096,\"detectMime\":1}"
   let images = match b64url_decode(str.split(upload_token_chat(q, "chat/abc.png", T0 + 600, 4096, true), ":")[2]) { Ok(p) -> p
     Err(_) -> "" }
-  assert str.ends_with(images, ",\"fsizeLimit\":4096,\"mimeLimit\":\"image/*\"}")
+  assert str.ends_with(images, ",\"fsizeLimit\":4096,\"detectMime\":1,\"mimeLimit\":\"image/*\"}")
 }
 
 test "a picture's read URLs are re-encoded and stripped, a file's is an attachment, and nothing hands out the original" {
@@ -886,7 +909,7 @@ test "bytes whose content hash is banned are refused when the upload is finished
   let key = att(c, 1).key
   let _b = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.block_hash("banned-hash", "r", T0))))
   let seen = test_support.log_new()
-  let r = with_arrival(seen, 150, "banned-hash", () => complete(auth_of(c), "board", mkey(1), "", 1, T0 + 5))
+  let r = with_arrival(seen, 150, "banned-hash", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 5))
   match r { Ok(Err(e)) -> {
     assert e.status == 422
     assert e.message == "该文件不允许发送"
@@ -983,13 +1006,13 @@ test "only the member who asked can finish an upload; and a size other than the 
   let _a = ask(c, 1, 150, T0)
   let key = att(c, 1).key
   let seen = test_support.log_new()
-  let other = with_arrival(seen, 150, "x", () => complete(auth_of(c), "board", mkey(2), "", 1, T0 + 5))
+  let other = with_arrival(seen, 150, "x", () => complete(auth_of(c), SRC, "board", mkey(2), "", 1, T0 + 5))
   match other { Ok(Err(e)) -> { assert e.status == 404 }
     _ -> { assert false } }
   # refused before the bucket was asked anything, and the owner's slot is untouched
   assert test_support.log_read(seen) == ""
   assert state(c, 1) == "pending"
-  let short = with_arrival(seen, 149, "x", () => complete(auth_of(c), "board", mkey(1), "", 1, T0 + 6))
+  let short = with_arrival(seen, 149, "x", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 6))
   match short { Ok(Err(e)) -> { assert e.status == 422 }
     _ -> { assert false } }
   assert n(c, "select count(*) from chat_attachments") == 0
@@ -1006,4 +1029,62 @@ test "destroy removes the mirror row even where the owner moved it; because the 
   assert d.destroyed == 1
   assert n(c, "select count(*) from files") == 0
   assert str.starts_with(test_support.log_read(seen), "del:")
+}
+
+test "finishing an upload that is already finished answers with the finished row and judges nothing" {
+  let c = db()
+  let _a = ask(c, 1, 150, T0)
+  assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
+  let seen = test_support.log_new()
+  let r = with_arrival(seen, 999, "other-bytes", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 9))
+  match r { Ok(Ok(a)) -> {
+    assert a.id == 1
+    assert a.state == "ready"
+    assert a.hash == Some("h1")
+  }
+    _ -> { assert false } }
+  assert test_support.log_read(seen) == ""
+  assert n(c, "select count(*) from chat_attachments where id=1 and state='ready' and size=150") == 1
+  assert n(c, "select count(*) from files") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 150
+}
+
+test "a source or member banned after it got a slot cannot finish the upload; the slot stays" {
+  let c = db()
+  let _a = ask(c, 1, 150, T0)
+  let _b = must(with_jdbc(c, () => repo_chat.insert_ban("source", chat_token.source_digest(SECRET, SRC), None, "x", T0 + 1, None)))
+  let seen = test_support.log_new()
+  match with_arrival(seen, 150, "fresh-hash", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 5)) {
+    Ok(Err(e)) -> { assert e.status == 403 }
+    _ -> { assert false }
+  }
+  assert n(c, "select count(*) from chat_attachments where id=1 and state='pending'") == 1
+  assert test_support.log_read(seen) == ""
+  let c2 = db()
+  let _a2 = ask(c2, 1, 150, T0)
+  let _m = must(with_jdbc(c2, () => repo_chat.insert_ban("member", chat_token.member_digest(SECRET, mkey(1)), None, "x", T0 + 1, None)))
+  match with_arrival(seen, 150, "fresh-hash", () => complete(auth_of(c2), "v4:0a000002", "board", mkey(1), "", 1, T0 + 5)) {
+    Ok(Err(e)) -> { assert e.status == 403 }
+    _ -> { assert false }
+  }
+  assert n(c2, "select count(*) from chat_attachments where id=1 and state='pending'") == 1
+}
+
+test "a hash banned while the object was being inspected is refused inside the publishing transaction" {
+  let c = db()
+  let _a = ask(c, 1, 150, T0)
+  let _b = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.block_hash("h1", "r", T0 + 1))))
+  assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "refused 422"
+  assert n(c, "select count(*) from files") == 0
+  assert n(c, "select count(*) from chat_attachments where id=1 and state='pending'") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+}
+
+test "a hash banned after the upload finished cannot be sent in a message" {
+  let c = db()
+  ready(c, 1, 1, "image", T0)
+  let _b = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.block_hash("h1", "r", T0 + 5))))
+  assert said(say(c, 1, "x", [1], T0 + 10)) == 422
+  assert bound_to(c, 1) == 0
+  assert n(c, "select count(*) from chat_messages") == 0
 }
