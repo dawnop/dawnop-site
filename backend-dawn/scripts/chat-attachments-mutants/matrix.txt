@@ -25,3 +25,4 @@ twin-gets-not-found-in-tx|svc/chat_attach :: an attachment is finished once; and
 twin-gets-not-found-before-tx|svc/chat_attach :: finishing an upload that is already finished answers with the finished row and judges nothing
 complete-ignores-ban|svc/chat_attach :: a source or member banned after it got a slot cannot finish the upload; the slot stays
 policy-drops-detect-mime|svc/chat_attach :: the credential policy names one key; insert-only; the exact size and a short life
+policy-images-sniff-mime|svc/chat_attach :: the credential policy names one key; insert-only; the exact size and a short life

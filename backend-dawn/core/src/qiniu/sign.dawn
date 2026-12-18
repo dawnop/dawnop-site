@@ -61,16 +61,18 @@ pub fn upload_token_limited(q: Qiniu, key: String, deadline: Int, fsize_limit: I
   "${q.ak}:${sign}:${encoded_policy}"
 }
 
-## Upload token for a chat attachment: `upload_token_limited`, plus `mimeLimit`
-## when only pictures are wanted. `detectMime` makes qiniu sniff the bytes rather
-## than trust the form's Content-Type, so a file that is not an image is
-## refused at upload time; that is an early filter only, because the verdict
-## that counts is the server's own imageInfo check when the upload completes.
-## Its own function, like the drop token's, so the bytes of every older token
-## (and the goldens that spend one) stay what they were.
+## Upload token for a chat attachment: `upload_token_limited`, plus `mimeLimit` when only
+## pictures are wanted, else `detectMime`. A picture-only credential judges the type the
+## uploader declared and does not ask qiniu to sniff: qiniu's sniffer files HEIC (an iPhone's
+## default) under application/octet-stream, which `image/*` would refuse, while imageInfo reads
+## HEIC fine. So `mimeLimit` is an early filter on the declared type only; the verdict that
+## counts is the server's own imageInfo check when the upload completes. Any other credential
+## keeps `detectMime`, so the stored type is the sniffed one rather than the form's.
+## Its own function, like the drop token's, so the bytes of every older token (and the goldens
+## that spend one) stay what they were.
 pub fn upload_token_chat(q: Qiniu, key: String, deadline: Int, fsize_limit: Int, images_only: Bool) -> String = {
-  let mime = if images_only { ",\"mimeLimit\":\"image/*\"" } else { "" }
-  let policy = "{\"scope\":\"${q.bucket}:${key}\",\"deadline\":${deadline},\"insertOnly\":1,\"fsizeLimit\":${fsize_limit},\"detectMime\":1${mime}}"
+  let mime = if images_only { ",\"mimeLimit\":\"image/*\"" } else { ",\"detectMime\":1" }
+  let policy = "{\"scope\":\"${q.bucket}:${key}\",\"deadline\":${deadline},\"insertOnly\":1,\"fsizeLimit\":${fsize_limit}${mime}}"
   let encoded_policy = b64url_encode(policy)
   let sign = hmac_sha1_b64url(q.sk, encoded_policy)
   "${q.ak}:${sign}:${encoded_policy}"

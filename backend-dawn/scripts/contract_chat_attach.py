@@ -59,6 +59,15 @@ def png(width=16, height=8):
     )
 
 
+def heic(width=16, height=8):
+    """Header-only HEIC: the ftyp brand and an ispe box, which is all imageInfo reads."""
+    return (
+        b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heicmif1"
+        + b"\x00\x00\x00\x14ispe\x00\x00\x00\x00"
+        + struct.pack(">II", width, height)
+    )
+
+
 def jpeg(width=20, height=10):
     """Header-only JPEG: enough for a decoder that reads the frame header."""
     return (
@@ -543,6 +552,24 @@ def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case
     st, _, _ = get_url(forged)
     g.case("chat.att.read.edited_fop_is_refused", {"status": st})
     fake.clear_calls()
+
+    # an iPhone picture: qiniu's sniffer calls HEIC octet-stream, so a sniffing credential would
+    # refuse it in a picture-only room; the declared type and imageInfo accept it
+    mimetypes.add_type("image/heic", ".heic")
+    shot = heic(40, 30)
+    status, _, slot = ask(board, "IMG_0001.heic", len(shot))
+    st_up, _ = upload(slot, shot)
+    status_c, _, out_c = finish(board, slot["attachment_id"])
+    g.case(
+        "chat.att.complete.heic_picture_room",
+        {
+            "policy_detects_mime": put_policy(slot["token"]).get("detectMime"),
+            "upload_status": st_up,
+            "complete_status": status_c,
+            "kind": out_c.get("kind") if isinstance(out_c, dict) else None,
+            "width": out_c.get("width") if isinstance(out_c, dict) else None,
+        },
+    )
 
     print("\n== chat attachments: what is not a picture ==")
     # mimeLimit: a picture-only room's credential refuses non-pictures at upload time

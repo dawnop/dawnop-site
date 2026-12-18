@@ -376,7 +376,8 @@ test "the credential policy names one key; insert-only; the exact size and a sho
   assert policy == "{\"scope\":\"bk:chat/abc.png\",\"deadline\":${T0 + 600},\"insertOnly\":1,\"fsizeLimit\":4096,\"detectMime\":1}"
   let images = match b64url_decode(str.split(upload_token_chat(q, "chat/abc.png", T0 + 600, 4096, true), ":")[2]) { Ok(p) -> p
     Err(_) -> "" }
-  assert str.ends_with(images, ",\"fsizeLimit\":4096,\"detectMime\":1,\"mimeLimit\":\"image/*\"}")
+  # a picture-only credential does not sniff: qiniu would call a HEIC octet-stream
+  assert images == "{\"scope\":\"bk:chat/abc.png\",\"deadline\":${T0 + 600},\"insertOnly\":1,\"fsizeLimit\":4096,\"mimeLimit\":\"image/*\"}"
 }
 
 test "a picture's read URLs are re-encoded and stripped, a file's is an attachment, and nothing hands out the original" {
