@@ -4,8 +4,11 @@ import { ElMessage } from 'element-plus'
 import { chatAdmin as api } from '../../api/chatApi'
 import { confirmDanger } from '../../utils/confirm'
 import { fmtDateTime } from '../../utils/format'
+import { useIsMobile } from '../../composables/useIsMobile'
+import AdminCardList from '../AdminCardList.vue'
 
 const emit = defineEmits(['changed'])
+const isMobile = useIsMobile()
 const items = ref([])
 const loading = ref(false)
 
@@ -39,7 +42,7 @@ async function lift(row) {
 </script>
 
 <template>
-  <el-table v-loading="loading" :data="items" border empty-text="没有封禁记录">
+  <el-table v-if="!isMobile" v-loading="loading" :data="items" border empty-text="没有封禁记录">
     <el-table-column label="对象" width="80">
       <template #default="{ row }">{{ row.scope === 'source' ? '来源' : '成员' }}</template>
     </el-table-column>
@@ -75,4 +78,23 @@ async function lift(row) {
       </template>
     </el-table-column>
   </el-table>
+  <AdminCardList v-else :items="items" :loading="loading" empty-text="没有封禁记录">
+    <template #title="{ row }"
+      >{{ row.scope === 'source' ? '来源' : '成员' }} <code>{{ row.digest_short }}</code></template
+    >
+    <template #badge="{ row }">
+      <el-tag :type="row.expired ? 'info' : 'danger'" size="small" disable-transitions>{{
+        row.expired ? '已过期' : '生效中'
+      }}</el-tag>
+    </template>
+    <template #actions="{ row }">
+      <el-button size="small" @click="lift(row)">解除</el-button>
+    </template>
+    <template #body="{ row }">{{ row.reason || '无原因' }}</template>
+    <template #meta="{ row }">
+      <span>{{ row.room_slug || '全部房间' }}</span>
+      <span>{{ fmtDateTime(row.created_at) }} 封禁</span>
+      <span>{{ row.expires_at ? fmtDateTime(row.expires_at) + ' 到期' : '永久' }}</span>
+    </template>
+  </AdminCardList>
 </template>

@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { fmtDate } from '../../utils/format'
 import { useRouter } from 'vue-router'
-import { Search, Upload, EditPen, MoreFilled } from '@element-plus/icons-vue'
+import { Search, Upload, EditPen } from '@element-plus/icons-vue'
 import { articlesApi, pagesApi, tagsApi } from '../../api'
 import { parseFrontmatter } from '../../utils/frontmatter'
 import { confirmDanger } from '../../utils/confirm'
@@ -10,6 +10,7 @@ import { saveBlob } from '../../utils/saveBlob'
 import { useColWidths } from '../../composables/useColWidths'
 import { useIsMobile } from '../../composables/useIsMobile'
 import ListPager from '../../components/ListPager.vue'
+import RowActions from '../../components/RowActions.vue'
 
 import { adminSettings, loadAdminSettings } from '../../store/adminSettings'
 
@@ -19,11 +20,11 @@ const router = useRouter()
 const isMobile = useIsMobile()
 
 // 移动卡片的「更多」操作
-function rowCmd(cmd, row) {
-  if (cmd === 'publish') togglePublish(row)
-  else if (cmd === 'export') exportMd(row)
-  else if (cmd === 'delete') remove(row)
-}
+const rowActions = (row) => [
+  { label: row.published ? '转草稿' : '发布', onClick: () => togglePublish(row) },
+  { label: '导出 .md', onClick: () => exportMd(row) },
+  { label: '删除', type: 'danger', divided: true, onClick: () => remove(row) },
+]
 
 const items = ref([])
 const total = ref(0)
@@ -325,18 +326,7 @@ onMounted(load)
           <el-button size="small" @click="router.push(`/admin/articles/${row.id}/edit`)"
             >编辑</el-button
           >
-          <el-dropdown trigger="click" @command="(c) => rowCmd(c, row)">
-            <el-button size="small" :icon="MoreFilled" />
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="publish">{{
-                  row.published ? '转草稿' : '发布'
-                }}</el-dropdown-item>
-                <el-dropdown-item command="export">导出 .md</el-dropdown-item>
-                <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+          <RowActions :actions="rowActions(row)" />
         </div>
       </el-card>
       <ListPager

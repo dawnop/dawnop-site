@@ -9,6 +9,8 @@ import { fmtBytes, fmtDateTime } from '../../utils/format'
 import { useIsMobile } from '../../composables/useIsMobile'
 import ChatAdminMessages from '../../components/chat/ChatAdminMessages.vue'
 import ChatAdminBans from '../../components/chat/ChatAdminBans.vue'
+import AdminCardList from '../../components/AdminCardList.vue'
+import RowActions from '../../components/RowActions.vue'
 
 // 聊天室后台：房间 / 消息 / 封禁三个标签页，站长发言框，额度设置卡片。
 const isMobile = useIsMobile()
@@ -272,6 +274,31 @@ async function remove(r) {
   }
 }
 
+// 移动端卡片的「⋯」菜单：与桌面操作列同一批动作、同样的前置条件
+function roomActions(r) {
+  const pw = r.kind === 'password'
+  return [
+    { label: '编辑', onClick: () => openEdit(r) },
+    { label: r.state === 'locked' ? '解锁' : '锁定', onClick: () => toggleLock(r) },
+    { label: '清空', onClick: () => purge(r) },
+    {
+      label: pw ? '修改密码' : '设置密码',
+      hidden: r.slug === 'board' && !pw,
+      onClick: () => pwdAction('password', r),
+    },
+    { label: '全员请出', hidden: !pw, onClick: () => pwdAction('evict', r) },
+    { label: '去掉密码', hidden: !pw, onClick: () => pwdAction('clear', r) },
+    {
+      label: '删除',
+      type: 'danger',
+      divided: true,
+      disabled: r.slug === 'board',
+      title: r.slug === 'board' ? '默认房间不能删除，可以锁定或清空' : '',
+      onClick: () => remove(r),
+    },
+  ]
+}
+
 // ---- 站长发言 ----
 const sayRoom = ref('')
 const sayText = ref('')
@@ -309,7 +336,13 @@ async function say() {
           <div class="ca-tools">
             <el-button type="primary" @click="openCreate">新建房间</el-button>
           </div>
-          <el-table v-loading="loading" :data="rooms" border empty-text="还没有房间">
+          <el-table
+            v-if="!isMobile"
+            v-loading="loading"
+            :data="rooms"
+            border
+            empty-text="还没有房间"
+          >
             <el-table-column label="名称" min-width="150" show-overflow-tooltip>
               <template #default="{ row }">{{ row.name }}</template>
             </el-table-column>
@@ -387,6 +420,31 @@ async function say() {
               </template>
             </el-table-column>
           </el-table>
+          <AdminCardList v-else :items="rooms" :loading="loading" empty-text="还没有房间">
+            <template #title="{ row }">{{ row.name }}</template>
+            <template #badge="{ row }">
+              <el-tag
+                :type="row.state === 'locked' ? 'warning' : 'success'"
+                size="small"
+                disable-transitions
+                >{{ row.state === 'locked' ? '已锁定' : '开放' }}</el-tag
+              >
+            </template>
+            <template #actions="{ row }">
+              <RowActions :actions="roomActions(row)" />
+            </template>
+            <template #meta="{ row }">
+              <span>{{ row.slug }}</span>
+              <span v-if="row.kind === 'password'" class="ca-lock"
+                ><el-icon><Lock /></el-icon>密码</span
+              >
+              <span v-else>公开</span>
+              <span>{{ row.listed ? '列表可见' : '列表隐藏' }}</span>
+              <span>慢速 {{ row.slowmode_s }}s</span>
+              <span>{{ row.messages }} 条，今日 {{ row.today_messages }}</span>
+              <span v-if="row.last_msg_at">最近 {{ fmtDateTime(row.last_msg_at) }}</span>
+            </template>
+          </AdminCardList>
         </el-tab-pane>
 
         <el-tab-pane label="消息" name="messages" lazy>
@@ -637,6 +695,12 @@ async function say() {
   min-width: 0;
 }
 @media (max-width: 768px) {
+  .ca-stat {
+    flex: 1 1 100%;
+  }
+  .ca-open {
+    margin-right: auto;
+  }
   .say-row {
     flex-wrap: wrap;
   }

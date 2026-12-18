@@ -6,6 +6,8 @@ import { confirmDanger } from '../../utils/confirm'
 import { fmtDateTime } from '../../utils/format'
 import { useIsMobile } from '../../composables/useIsMobile'
 import ListPager from '../ListPager.vue'
+import AdminCardList from '../AdminCardList.vue'
+import RowActions from '../RowActions.vue'
 
 // 消息标签页：筛选、撤回、删除（均可批量）、封禁。管理端列表不做实时，手动刷新加一个 10 秒自动刷新开关。
 defineProps({ rooms: { type: Array, default: () => [] } })
@@ -125,6 +127,17 @@ const HOURS = [
   { label: '30 天', value: 720 },
   { label: '永久', value: 0 },
 ]
+// 移动端卡片的「⋯」菜单，与桌面操作列一致
+function msgActions(row) {
+  const human = row.kind !== 'admin'
+  return [
+    { label: '撤回', type: 'warning', disabled: row.deleted, onClick: () => recall([row.id]) },
+    { label: '删除', type: 'danger', disabled: row.hidden, onClick: () => del([row.id]) },
+    { label: '封来源', hidden: !human, divided: true, onClick: () => openBan(row, 'source') },
+    { label: '封成员', hidden: !human, onClick: () => openBan(row, 'member') },
+    { label: '只看此来源', hidden: !human, onClick: () => onSource(row) },
+  ]
+}
 const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
 </script>
 
@@ -168,6 +181,7 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
     </div>
 
     <el-table
+      v-if="!isMobile"
       v-loading="loading"
       :data="items"
       border
@@ -217,6 +231,34 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
         </template>
       </el-table-column>
     </el-table>
+    <AdminCardList
+      v-else
+      v-model:selection="selection"
+      selectable
+      :items="items"
+      :loading="loading"
+      empty-text="没有符合条件的消息"
+    >
+      <template #title="{ row }">
+        <el-tag v-if="row.kind === 'admin'" size="small" disable-transitions>站长</el-tag>
+        <template v-else
+          >{{ row.nick }}<span class="muted"> #{{ row.tag }}</span></template
+        >
+      </template>
+      <template #actions="{ row }">
+        <RowActions :actions="msgActions(row)" />
+      </template>
+      <template #body="{ row }">
+        <el-tag v-if="row.hidden" type="danger" size="small" disable-transitions>已删除</el-tag>
+        <el-tag v-else-if="row.deleted" type="info" size="small" disable-transitions>已撤回</el-tag>
+        <span :class="{ 'cm-gone': row.deleted }">{{ shown(row) }}</span>
+      </template>
+      <template #meta="{ row }">
+        <span>{{ fmtDateTime(row.created_at) }}</span>
+        <span>{{ row.room_slug }}</span>
+        <code>{{ row.source_short }}</code>
+      </template>
+    </AdminCardList>
 
     <div class="cm-foot">
       <el-button
