@@ -1868,6 +1868,9 @@ def main():  # noqa: C901 - a case list; splitting it would only hide the order
     import contract_net
 
     contract_net.run(g, B, token, db_path)
+    import contract_chat_attach
+
+    contract_chat_attach.run(g, B, token, fake, db_path, fake_base, spend_upload_token)
     import contract_representation
 
     contract_representation.run(g, B, token, auth, fake, db_path, fake_base)

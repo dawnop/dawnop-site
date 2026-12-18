@@ -1,0 +1,414 @@
+# Chat attachments: asking for an upload slot, finishing the upload, and showing
+# the result. The bytes never pass through this backend; it signs a credential
+# for one key, later asks the bucket what actually arrived, and signs short-lived
+# read URLs.
+#
+# Threat model, which every function below is written against: the member is
+# anonymous and untrusted. In a room they may speak in, they can ask for a few
+# upload slots of their own, put bytes under those keys, finish those uploads and
+# bind their own finished ones to their own messages. They cannot overwrite an
+# object, write another key, get a key registered that this backend did not sign,
+# bind someone else's attachment, cross rooms, outrun a budget, or make the server
+# present anything but a re-encoded picture inline.
+#
+# How that is held:
+#   * A slot is a row in chat_attachments plus a pending_uploads ledger row, written
+#     together with every budget charge in one immediate transaction (checked, then
+#     charged, as svc/chat.post_gapped does), so concurrent requests cannot all slip
+#     under a ceiling and the sweeper can always find a key that was signed.
+#   * The credential is limited by the bucket itself: one key, insertOnly, an exact
+#     fsizeLimit and a short deadline.
+#   * `complete` believes nothing the client said. It asks the bucket for the size,
+#     hash and type (stat), and asks the image service whether the bytes are a picture
+#     (imageInfo). The server decides whether something is an image; SVG, HTML and
+#     anything else the image service cannot decode is never one.
+#   * Every row answers to (room, member): complete and bind refuse any other
+#     pairing with the same "not found", so ids cannot be probed.
+#   * Read URLs are signed only by the caller that has already passed the room's
+#     token check, and carry a deadline rounded to the hour so the same URL repeats
+#     inside an hour (cacheable) and dies within hours.
+use std/str
+use std/map
+use std/bytes
+use db/sql.{Db, with_immediate_tx, exec, PStr}
+use db/runtime.{with_db}
+use svc/auth.{Auth}
+use svc/chat.{Refusal, admitted_to, gated, budget, charge, minute_full, plain_line}
+use svc/drop
+use svc/export.{pct_encode}
+use svc/files.{signed_url, gc_unreferenced}
+use repo/repo_chat.{Room, setting, attach_mode}
+use repo/repo_chat
+use repo/repo_chat_att.{Att}
+use repo/repo_chat_att
+use repo/repo_fm.{ensure_dirs}
+use qiniu/creds.{Qiniu}
+use qiniu/sign.{upload_token_chat, private_url}
+use qiniu/rs.{stat}
+use util/chat_token
+use util/crypto.{hmac_sha256_hex, uuid_hex}
+use util/errkind.{upstream}
+use util/http.{Upstream, as_outbound, fetch}
+use util/paths.{ext, key_ext_ok, strip_trailing_slash, safe_persisted_mime, parent_rel}
+use util/representation.{collect, stat_size, Published}
+use util/time.{utc_date}
+use util/jsonx.{obj, jint, jstr, jbool, jopt_int}
+use json/value.{Json, JObj, JInt, JNum, JStr}
+use json/parser.{parse}
+use std/io.{Random}
+
+fn no(status: Int, message: String, retry: Int) -> Refusal = Refusal { status = status, message = message, retry = retry }
+
+# ---- rules that are not settings ----
+
+## What the image service must report for bytes to be an image. SVG is not here:
+## imageInfo does not decode vector formats, so it can never be one.
+pub const IMAGE_FORMATS: List[String] = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "heif", "avif"]
+
+## Extensions a non-image attachment may carry. Changing this list is changing the
+## policy, so it lives in code and goes through review.
+pub const FILE_EXTS: List[String] = ["pdf", "txt", "md", "csv", "json", "log", "zip", "7z", "tar", "gz", "rar", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "odt", "ods", "odp", "epub", "mp3", "m4a", "ogg", "flac", "wav", "mp4", "mov", "webm", "mkv"]
+
+## Never accepted, whatever the room allows. The allow-list above already excludes
+## these; the list is the reason, for whoever reads this next: types a browser
+## renders as a page or script, and types an operating system runs.
+pub const DENIED_EXTS: List[String] = ["html", "htm", "xhtml", "svg", "svgz", "xml", "js", "mjs", "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "sh", "apk", "dmg", "pkg", "jar", "app", "deb", "rpm", "lnk", "iso"]
+
+## The limits of what the image service decodes synchronously (imageView2).
+pub const MAX_DIMENSION: Int = 30000
+pub const MAX_PIXELS: Int = 150000000
+pub const MAX_IMAGE_BYTES: Int = 20971520
+
+## Shorter than the 255 a drop allows: the stored path is "<id>-<name>".
+pub const MAX_NAME_BYTES: Int = 200
+
+# A signed URL is never handed out with less than this much life left; see url_deadline.
+const MIN_URL_LIFE_S: Int = 900
+
+# ---- pure rules ----
+
+pub fn denied_ext(name: String) -> Bool = fold(DENIED_EXTS, false, (hit, e) => hit || e == str.to_lower(ext(name)))
+
+pub fn file_ext_ok(name: String) -> Bool = fold(FILE_EXTS, false, (hit, e) => hit || e == str.to_lower(ext(name)))
+
+## Why `name` cannot be an attachment name, or None. The drop rules (one plain segment) plus
+## no invisible or bidi characters, so a name cannot render as a different one, and no type
+## a browser would run.
+pub fn name_refusal(name: String) -> Option[String] =
+  match drop.name_refusal(name) {
+    Some(m) -> Some(m)
+    None -> if len(bytes.utf8(name)) > MAX_NAME_BYTES { Some("文件名不能超过 ${MAX_NAME_BYTES} 字节") }
+    else if not plain_line(name) { Some("文件名不能含控制字符或不可见字符") }
+    else if denied_ext(name) { Some("不支持的文件类型") }
+    else { None }
+  }
+
+pub type ImageInfo = { format: String, width: Int, height: Int }
+
+fn no_info() -> Option[ImageInfo] = None
+
+## What the server decided an upload is.
+pub type Verdict = { kind: String, width: Option[Int], height: Option[Int] }
+
+## An image is bytes the image service decoded, in a format it listed, inside its
+## dimension and pixel limits and the room's size cap. Anything else is a file, and a
+## file needs a room that takes files and an allowed extension. Err is the 422 text.
+pub fn classify(info: Option[ImageInfo], fsize: Int, name: String, mode: Int, max_image: Int, max_file: Int) -> Result[Verdict, String] = {
+  let image = match info {
+    Some(i) -> if fold(IMAGE_FORMATS, false, (hit, f) => hit || f == str.to_lower(i.format)) && i.width >= 1 && i.height >= 1 && i.width <= MAX_DIMENSION && i.height <= MAX_DIMENSION && i.width * i.height <= MAX_PIXELS && fsize <= max_image && fsize <= MAX_IMAGE_BYTES { Some(i) } else { no_info() }
+    None -> no_info()
+  }
+  match image {
+    Some(i) -> Ok(Verdict { kind = "image", width = Some(i.width), height = Some(i.height) })
+    None -> if mode < 2 { Err("这个房间只能发送图片") }
+    else if not file_ext_ok(name) { Err("不支持的文件类型") }
+    else if fsize > max_file { Err("文件超过上限") }
+    else { Ok(Verdict { kind = "file", width = None, height = None }) }
+  }
+}
+
+## Deadline of a read URL: the hour boundary `ttl_hours` ahead, so every read inside one hour
+## signs the same URL (browser and CDN caches hit) and none lives past `ttl_hours`. When that
+## leaves under 15 minutes (a one-hour setting late in the hour) it moves one hour on.
+pub fn url_deadline(now: Int, ttl_hours: Int) -> Int = {
+  let d = (now / 3600 + ttl_hours) * 3600
+  if d - now < MIN_URL_LIFE_S { d + 3600 } else { d }
+}
+
+## Where the attachment appears in the file manager: by room and month, id first so it is unique.
+pub fn mirror_dir(slug: String, now: Int) -> String = "chat/${slug}/${str.slice(utc_date(now), 0, 7)}"
+
+pub fn mirror_rel(slug: String, now: Int, id: Int, name: String) -> String = "${mirror_dir(slug, now)}/${id}-${name}"
+
+# The object key: a fresh uuid under chat/, carrying only a short alphanumeric extension of the name.
+fn mint_key(name: String) -> String !Random !io = {
+  let e = str.to_lower(ext(name))
+  if key_ext_ok(e) { "chat/${uuid_hex()}.${e}" } else { "chat/${uuid_hex()}" }
+}
+
+# ---- asking for a slot ----
+
+## What `grant_tx` decided: the row, and what the credential is to carry.
+pub type Slot = { id: Int, key: String, size: Int, images_only: Bool }
+
+## The credential the browser uploads with, and when it stops working.
+pub type Granted = { id: Int, key: String, token: String, expires_at: Int, up_host: String }
+
+# A budget key per source and day that cannot be matched back to the source, kept apart
+# from the message budgets by its prefix (cleanup drops spent days of all of them).
+fn att_source_key(secret: String, source: String, day: Int) -> String =
+  "att-s:" ++ hmac_sha256_hex(hmac_sha256_hex(secret, "chat-att-budget-key-v1"), "${day}:${source}")
+
+## The write half of POST .../attachments: admission, validation, budgets and the rows, in one
+## immediate transaction. Ok(Err(refusal)) is an expected refusal and wrote nothing. The room row
+## is read inside the transaction and the token is judged against it, as for a post; every
+## answer about a password room the caller holds no token for is the one 401.
+pub fn grant_tx(secret: String, source: String, slug: String, member_key: String, room_token: String, name: String, size: Int, hint: String, key: String, configured: Bool, now: Int) -> Result[Result[Slot, Refusal], String] !Db !io = {
+  if not chat_token.valid_key(member_key) { return Ok(Err(no(400, "成员密钥格式无效", 0))) }
+  let conf = repo_chat.settings()?
+  let digest = chat_token.member_digest(secret, member_key)
+  let sdigest = chat_token.source_digest(secret, source)
+  let day = now / 86400
+  let minute = now / 60
+  with_immediate_tx(() => {
+    let room = match repo_chat.room_by_slug(slug)? {
+      Some(r) -> r
+      None -> return Ok(Err(gated()))
+    }
+    if not admitted_to(secret, room, room_token, now) { return Ok(Err(gated())) }
+    let mode = attach_mode(room, conf)
+    if mode == 0 || (hint == "file" && mode < 2) { return Ok(Err(no(403, "这个房间不能发送附件", 0))) }
+    if not configured { return Ok(Err(no(503, "附件功能未配置", 0))) }
+    match name_refusal(name) { Some(m) -> return Ok(Err(no(422, m, 0)))
+      None -> { } }
+    if size < 1 { return Ok(Err(no(422, "size 必须是正整数", 0))) }
+    if hint != "" && hint != "image" && hint != "file" { return Ok(Err(no(422, "kind_hint 只能是 image 或 file", 0))) }
+    if hint == "file" && not file_ext_ok(name) { return Ok(Err(no(422, "不支持的文件类型", 0))) }
+    match repo_chat.active_ban(room.id, sdigest, digest, now)? {
+      Some(until) -> return Ok(Err(no(403, "你已被禁止在此发言", match until { Some(t) -> t - now
+        None -> 0 })))
+      None -> { }
+    }
+    if room.state == "locked" { return Ok(Err(no(423, "房间已锁定，只能阅读", 0))) }
+    if repo_chat_att.unbound_count(room.id, digest)? >= setting(conf, "att_pending_per_member") { return Ok(Err(no(429, "待发送的附件太多", 0))) }
+    let images = hint == "image" || mode == 1
+    let cap = if images { setting(conf, "att_max_image_bytes") } else { setting(conf, "att_max_file_bytes") }
+    if size > cap { return Ok(Err(no(413, "文件太大（上限 ${cap} 字节）", 0))) }
+    let source_key = att_source_key(secret, source, day)
+    let room_key = "att-room:${room.id}"
+    let srow = budget(day, source_key)?
+    let rrow = budget(day, room_key)?
+    let grow = budget(day, "att-global")?
+    let (sc, sb, _sm, _smc) = srow
+    let (_rc, rb, _rm, _rmc) = rrow
+    let (gc, gb, _gm, _gmc) = grow
+    let stored = repo_chat_att.stored_bytes()? + repo_chat_att.pending_declared()?
+    if minute_full(srow, minute, setting(conf, "att_source_minute")) { Ok(Err(no(429, "上传过于频繁，请稍后重试", 60 - now % 60))) }
+    else if sc >= setting(conf, "att_source_day") || sb + size > setting(conf, "att_source_day_bytes") { Ok(Err(no(429, "今日上传额度已用完", 86400 - now % 86400))) }
+    else if rb + size > setting(conf, "att_room_day_bytes") { Ok(Err(no(429, "房间今日上传额度已用完", 86400 - now % 86400))) }
+    else if gc >= setting(conf, "att_global_day") || gb + size > setting(conf, "att_global_day_bytes") { Ok(Err(no(503, "今日附件已暂停，请明日重试", 86400 - now % 86400))) }
+    else if stored + size > setting(conf, "att_stored_bytes") { Ok(Err(no(503, "附件存储已满，暂时无法上传", 300))) }
+    else {
+      let id = repo_chat_att.insert_pending(room.id, digest, sdigest, key, name, size, now)?
+      repo_chat_att.set_mirror(id, key, mirror_rel(room.slug, now, id, name))?
+      charge(day, source_key, size, minute)?
+      charge(day, room_key, size, minute)?
+      charge(day, "att-global", size, minute)?
+      Ok(Ok(Slot { id = id, key = key, size = size, images_only = mode == 1 }))
+    }
+  })
+}
+
+## POST .../attachments: reserve a slot and sign the credential for it. The key is minted here,
+## outside the transaction, because only a Random effect can; the credential is signed after it.
+pub fn grant(a: Auth, source: String, slug: String, member_key: String, room_token: String, name: String, size: Int, hint: String, now: Int) -> Result[Result[Granted, Refusal], String] !Random !io = {
+  let key = mint_key(name)
+  let conf = with_db(a.db, () => repo_chat.settings())?
+  let outcome = with_db(a.db, () => grant_tx(a.secret, source, slug, member_key, room_token, name, size, hint, key, a.qiniu.ak != "", now))?
+  match outcome {
+    Err(e) -> Ok(Err(e))
+    Ok(s) -> {
+      let ttl = min_int(setting(conf, "att_upload_ttl_s"), a.qiniu.expires)
+      let deadline = now + ttl
+      Ok(Ok(Granted { id = s.id, key = s.key, token = upload_token_chat(a.qiniu, s.key, deadline, s.size, s.images_only), expires_at = deadline, up_host = a.qiniu.up_host }))
+    }
+  }
+}
+
+fn min_int(a: Int, b: Int) -> Int = if a < b { a } else { b }
+
+# ---- finishing the upload ----
+
+# What the bucket reported for the object.
+type Stat = { size: Int, hash: String, mime: String }
+
+fn json_field(body: String, field: String) -> Option[Json] =
+  match parse(body) {
+    Ok(JObj(m)) -> map.get(m, field)
+    _ -> None
+  }
+
+fn json_str(body: String, field: String) -> String =
+  match json_field(body, field) { Some(JStr(s)) -> s
+    _ -> "" }
+
+fn json_int(body: String, field: String) -> Int =
+  match json_field(body, field) {
+    Some(JInt(n)) -> n
+    Some(JNum(x)) -> to_int(x)
+    _ -> 0
+  }
+
+# The ready check that comes before any upstream call: the room, the caller's own pending row.
+fn complete_pre(secret: String, slug: String, member_key: String, room_token: String, id: Int, now: Int) -> Result[Result[(Room, Att), Refusal], String] !Db !io = {
+  if not chat_token.valid_key(member_key) { return Ok(Err(no(400, "成员密钥格式无效", 0))) }
+  let conf = repo_chat.settings()?
+  let digest = chat_token.member_digest(secret, member_key)
+  let room = match repo_chat.room_by_slug(slug)? {
+    Some(r) -> r
+    None -> return Ok(Err(gated()))
+  }
+  if not admitted_to(secret, room, room_token, now) { return Ok(Err(gated())) }
+  if attach_mode(room, conf) == 0 { return Ok(Err(no(403, "这个房间不能发送附件", 0))) }
+  match repo_chat_att.by_id(id)? {
+    Some(att) -> if att.room_id == room.id && att.member_digest == digest && att.state == "pending" { Ok(Ok((room, att))) }
+    else { Ok(Err(not_found())) }
+    None -> Ok(Err(not_found()))
+  }
+}
+
+## One answer for a missing id, somebody else's id, another room's id and one already finished.
+fn not_found() -> Refusal = no(404, "附件不存在或已完成", 0)
+
+fn reject(a: Auth, att: Att, why: Refusal) -> Result[Result[Att, Refusal], String] !Upstream !io = {
+  with_db(a.db, () => with_immediate_tx(() => repo_chat_att.discard(att.id, att.key)))?
+  gc_unreferenced(a, Some(att.key))
+  Ok(Err(why))
+}
+
+# The image service's verdict on the object: Some(info) for a decoded picture, None when it
+# declined to decode (400), an upstream failure otherwise.
+fn image_info(a: Auth, key: String) -> Result[Option[ImageInfo], String] !Upstream !io = {
+  let r = as_outbound(fetch(signed_url(a.qiniu, key, "?imageInfo"), []))?
+  if r.status == 200 {
+    let w = json_int(r.body, "width")
+    let h = json_int(r.body, "height")
+    Ok(Some(ImageInfo { format = json_str(r.body, "format"), width = w, height = h }))
+  } else if r.status == 400 { Ok(None) }
+  else { Err(upstream("七牛 imageInfo 返回 ${r.status}")) }
+}
+
+fn bucket_stat(a: Auth, key: String) -> Result[Result[Stat, Refusal], String] !Upstream !io = {
+  let r = as_outbound(stat(a.qiniu, key))?
+  if r.status == 612 { Ok(Err(no(409, "文件还没有上传完成", 0))) }
+  else if r.status != 200 { Err(upstream("七牛 stat 返回 ${r.status}")) }
+  else {
+    let size = stat_size(r.body, None)?
+    Ok(Ok(Stat { size = size, hash = json_str(r.body, "hash"), mime = json_str(r.body, "mimeType") }))
+  }
+}
+
+## POST .../attachments/{id}/complete: judge what actually arrived and publish it. Nothing the
+## client said is used. A refusal removes the row, its ledger entry and the object; a failure
+## (database, bucket) keeps the pending row so the call can be repeated.
+pub fn complete(a: Auth, slug: String, member_key: String, room_token: String, id: Int, now: Int) -> Result[Result[Att, Refusal], String] !Upstream !io = {
+  let pre = with_db(a.db, () => complete_pre(a.secret, slug, member_key, room_token, id, now))?
+  let (room, att) = match pre { Err(e) -> return Ok(Err(e))
+    Ok(p) -> p }
+  let conf = with_db(a.db, () => repo_chat.settings())?
+  let mode = attach_mode(room, conf)
+  let st = match bucket_stat(a, att.key)? { Err(e) -> return Ok(Err(e))
+    Ok(s) -> s }
+  if st.size != att.declared_size { return reject(a, att, no(422, "上传的文件大小与声明不符", 0)) }
+  if with_db(a.db, () => repo_chat_att.blocked(st.hash))? { return reject(a, att, no(422, "该文件不允许发送", 0)) }
+  let max_image = setting(conf, "att_max_image_bytes")
+  # Only an object small enough to be an image is worth asking the image service about.
+  let info = if st.size <= max_image && st.size <= MAX_IMAGE_BYTES { image_info(a, att.key)? } else { no_info() }
+  let verdict = match classify(info, st.size, att.name, mode, max_image, setting(conf, "att_max_file_bytes")) {
+    Ok(v) -> v
+    Err(m) -> return reject(a, att, no(422, m, 0))
+  }
+  let representation = collect(a.qiniu, att.key, st.size)?
+  let dir = parent_rel(att.mirror_path)
+  let _d = with_db(a.db, () => ensure_dirs(dir))?
+  let mime = safe_persisted_mime(st.mime)
+  let done = with_db(a.db, () => with_immediate_tx(() => complete_tx(a.secret, member_key, att, verdict, st, mime, representation, now)))?
+  match done {
+    Err(e) -> reject(a, att, e)
+    Ok(row) -> Ok(Ok(row))
+  }
+}
+
+# The publishing transaction: re-judge the row and the room, write the mirror row, settle the
+# ledger, flip the state, count the bytes. Every check comes before the first write.
+fn complete_tx(secret: String, member_key: String, att: Att, verdict: Verdict, st: Stat, mime: String, representation: Published, now: Int) -> Result[Result[Att, Refusal], String] !Db !io = {
+  let conf = repo_chat.settings()?
+  let digest = chat_token.member_digest(secret, member_key)
+  let room = match repo_chat.room_by_id(att.room_id)? {
+    Some(r) -> r
+    None -> return Ok(Err(no(404, "房间不存在", 0)))
+  }
+  let mode = attach_mode(room, conf)
+  if mode == 0 || (verdict.kind == "file" && mode < 2) { return Ok(Err(no(403, "这个房间不能发送附件", 0))) }
+  let fresh = match repo_chat_att.by_id(att.id)? {
+    Some(r) -> r
+    None -> return Ok(Err(not_found()))
+  }
+  if fresh.state != "pending" || fresh.member_digest != digest { return Ok(Err(not_found())) }
+  repo_chat_att.insert_mirror(att.mirror_path, att.key, mime, st.size, representation)?
+  let _l = exec("delete from pending_uploads where key=?", [PStr(att.key)])?
+  let n = repo_chat_att.mark_ready(att.id, verdict.kind, st.size, mime, verdict.width, verdict.height, st.hash, now)?
+  if n != 1 { return Err("attachment ${att.id} changed while it was being published") }
+  repo_chat_att.add_stored(st.size)?
+  match repo_chat_att.by_id(att.id)? {
+    Some(row) -> Ok(Ok(row))
+    None -> Err("published attachment vanished")
+  }
+}
+
+# ---- showing attachments ----
+
+fn host(q: Qiniu, key: String) -> String = "${strip_trailing_slash(q.domain)}/${key}"
+
+fn stem(name: String) -> String = {
+  let e = ext(name)
+  if e == "" { name } else { str.slice(name, 0, len(name) - len(e) - 1) }
+}
+
+const THUMB_FOP: String = "?imageView2/2/w/480/h/480/format/webp/q/80/strip"
+const VIEW_FOP: String = "?imageView2/2/w/2048/h/2048/format/webp/q/85/strip"
+const DOWNLOAD_FOP: String = "?imageView2/2/w/2048/h/2048/format/jpg/q/90/strip"
+
+fn url_pair(q: Qiniu, a: Att, suffix: String, deadline: Int) -> String = private_url(q, host(q, a.key) ++ suffix, deadline)
+
+## One attachment as a reader sees it, with URLs signed for `ttl_hours`. A picture is only ever
+## offered as the three re-encoded forms (`strip` removes EXIF and every other metadata block);
+## the original is not reachable through any URL made here. A file is only ever offered as a
+## download (`attname` makes the bucket answer Content-Disposition: attachment). Not usable
+## (removed, finished with no object left in the file manager) is a bare marker.
+## `admin` adds the bookkeeping fields and signs whatever the row's state, so the owner can
+## still look at a recalled one.
+pub fn attachment_json(q: Qiniu, a: Att, present: Bool, admin: Bool, now: Int, ttl_hours: Int) -> Json = {
+  let usable = (a.state == "ready" || a.state == "linked") && present
+  let shown = usable || (admin && a.kind != "" && present)
+  if not shown { return obj([("id", jint(a.id)), ("removed", jbool(true))]) }
+  let deadline = url_deadline(now, ttl_hours)
+  let size = unwrap_or(a.size, a.declared_size)
+  let head: List[(String, Json)] = [("id", jint(a.id)), ("kind", jstr(a.kind)), ("name", jstr(a.name)), ("size", jint(size))]
+  let urls: List[(String, Json)] = if a.kind == "image" {
+    [("width", jopt_int(a.width)), ("height", jopt_int(a.height)),
+     ("thumb_url", jstr(url_pair(q, a, THUMB_FOP, deadline))), ("view_url", jstr(url_pair(q, a, VIEW_FOP, deadline))),
+     ("download_url", jstr(url_pair(q, a, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg"), deadline)))]
+  } else {
+    [("mime", jstr(a.mime)), ("download_url", jstr(url_pair(q, a, "?attname=" ++ pct_encode(a.name), deadline)))]
+  }
+  let tail: List[(String, Json)] = [("urls_expire_at", jint(deadline))]
+  let extra: List[(String, Json)] = if admin {
+    [("room_id", jint(a.room_id)), ("message_id", jopt_int(a.message_id)), ("state", jstr(a.state)), ("hash", jstr(unwrap_or(a.hash, ""))),
+     ("mirror_path", jstr(a.mirror_path)), ("removed_by", match a.removed_by { Some(s) -> jstr(s)
+       None -> json_null() }), ("purge_after", jopt_int(a.purge_after)), ("key_short", jstr(str.slice(a.key, 5, 13)))]
+  } else { [] }
+  obj(head ++ urls ++ tail ++ extra)
+}
+
+fn json_null() -> Json = jopt_int(None)

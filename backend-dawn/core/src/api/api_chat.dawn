@@ -4,11 +4,12 @@
 # taken before the database is read, no connection is held while waiting, and
 # every write that changes what a room shows calls `notify` after it committed.
 use std/io
-use std/io.{eprintln}
+use std/io.{eprintln, Random, with_random_real}
+use util/http.{Upstream}
 use std/map
-use web/types.{Request, Response, HttpError, Handler, http_error, body_text, headers_all, json_ok, json_response, with_header, param, query, query_int_bounded}
+use web/types.{Request, Response, HttpError, Handler, http_error, body_text, headers_all, json_ok, json_response, with_header, param, opt_param_int, query, query_int_bounded}
 use web/router.{Route, route_get, route_post, body_limit}
-use json/value.{Json, JStr, JArr}
+use json/value.{Json, JStr, JArr, JInt}
 use util/jsonread.{body_obj}
 use util/jsonx.{obj, jint, jbool, fastapi_errors}
 use util/clock.{system_s, sleep_ms}
@@ -18,6 +19,9 @@ use db/sql.{Db}
 use svc/auth.{Auth}
 use svc/chat
 use svc/chat.{Refusal}
+use svc/chat_attach
+use util/http_runtime.{HttpCell, with_upstream}
+use util/errkind.{KUpstream, KTimeout, split_kind}
 use svc/paste
 use util/chat_token
 use repo/repo_chat.{Room}
@@ -309,11 +313,84 @@ fn join_by_password(a: Auth) -> Handler = req => {
   }
 }
 
-pub fn routes(a: Auth, hub: ChatHub) -> List[Route] = [
+
+# ---- attachments ----
+#
+# Two doors, both for a member of the room (X-Chat-Key, and X-Room-Token for a password room):
+# ask for an upload slot, and finish the upload. The bytes go from the browser straight to the
+# bucket; nothing here carries them.
+
+# A failure of the database or the bucket, as the member may see it. The text says what broke
+# and is for the log; the member gets one fixed sentence per status.
+fn failed(msg: String) -> HttpError = {
+  let (k, _t) = split_kind(msg)
+  let status = match k { KUpstream -> 502
+    KTimeout -> 504
+    _ -> 500 }
+  no_store(http_error(status, if status == 502 { "对象存储暂时不可用，请稍后重试" } else if status == 504 { "对象存储没有响应，请稍后重试" } else { "服务器内部错误" }))
+}
+
+fn lifted[T](r: Result[T, String]) -> Result[T, HttpError] !io =
+  match r {
+    Ok(v) -> Ok(v)
+    Err(m) -> {
+      eprintln("chat attachment failed: ${m}")
+      Err(failed(m))
+    }
+  }
+
+fn uploading(cl: HttpCell, body: fn(Request) -> Result[Response, HttpError] !Random !Upstream !io) -> Handler =
+  req => with_upstream(cl, () => with_random_real(() => body(req)))
+
+fn int_field(m: Map[String, Json], k: String) -> Result[Int, HttpError] =
+  match map.get(m, k) {
+    Some(JInt(n)) -> Ok(n)
+    _ -> Err(no_store(http_error(422, "${k} 必须是整数")))
+  }
+
+# POST /api/chat/rooms/{slug}/attachments {name, size, kind_hint?}: reserve a slot.
+fn attach_slot(a: Auth, cl: HttpCell) -> Handler =
+  uploading(cl, req => {
+    let slug = fenced(param(req, "slug"))?
+    let key = member_key(req)?
+    let source = source_of(req)?
+    let token = room_token(req)?
+    let m = json_body(req)?
+    let name = string(m, "name", "")?
+    let size = int_field(m, "size")?
+    let hint = string(m, "kind_hint", "")?
+    match lifted(chat_attach.grant(a, source, slug, key, token, name, size, hint, system_s()))? {
+      Ok(g) -> Ok(plain(json_response(201, obj([("attachment_id", jint(g.id)), ("key", JStr(g.key)), ("token", JStr(g.token)), ("expires_at", jint(g.expires_at)), ("up_host", JStr(g.up_host))]))))
+      Err(e) -> Err(refusal(e))
+    }
+  })
+
+# POST /api/chat/rooms/{slug}/attachments/{id}/complete: judge what arrived; 200 with the
+# attachment as the uploader's own composer shows it (signed URLs included).
+fn attach_complete(a: Auth, cl: HttpCell) -> Handler =
+  uploading(cl, req => {
+    let slug = fenced(param(req, "slug"))?
+    let id = match opt_param_int(req, "id") { Some(n) -> n
+      None -> return Err(no_store(http_error(404, "附件不存在或已完成"))) }
+    let key = member_key(req)?
+    let token = room_token(req)?
+    let now = system_s()
+    match lifted(chat_attach.complete(a, slug, key, token, id, now))? {
+      Ok(att) -> {
+        let conf = lifted(with_db(a.db, () => repo_chat.settings()))?
+        Ok(reply(chat_attach.attachment_json(a.qiniu, att, true, false, now, repo_chat.setting(conf, "att_url_ttl_hours"))))
+      }
+      Err(e) -> Err(refusal(e))
+    }
+  })
+
+pub fn routes(a: Auth, hub: ChatHub, cl: HttpCell) -> List[Route] = [
   route_get("/api/chat/rooms", list_rooms(a)),
   route_get("/api/chat/rooms/{slug}", get_room(a)),
   route_get("/api/chat/rooms/{slug}/messages", messages(a, hub)),
   body_limit(route_post("/api/chat/rooms/{slug}/messages", post_message(a, hub)), 8192),
   body_limit(route_post("/api/chat/rooms/{slug}/join", join_room(a)), 2048),
   body_limit(route_post("/api/chat/join", join_by_password(a)), 2048),
+  body_limit(route_post("/api/chat/rooms/{slug}/attachments", attach_slot(a, cl)), 2048),
+  body_limit(route_post("/api/chat/rooms/{slug}/attachments/{id}/complete", attach_complete(a, cl)), 256),
 ]

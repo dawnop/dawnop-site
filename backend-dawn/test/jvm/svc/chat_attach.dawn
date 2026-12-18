@@ -1,0 +1,387 @@
+use db/jdbc.{DbConn, open, with_jdbc}
+use db/sql.{exec, scalar_int}
+use util/crypto.{b64url_decode}
+use rep_support
+
+const SECRET: String = "unit-test-secret"
+const T0: Int = 1800000000
+const SRC: String = "v4:0a000001"
+
+fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
+  Err(e) -> panic(e) }
+
+fn mkey(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
+
+# A chat database with the file manager's two tables, attachments switched on and the
+# seeded board taking images and files.
+fn db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  let _t = with_jdbc(c, () => exec("create table files (id integer primary key, path text not null unique, is_dir integer not null, key text, content_type text not null, size integer not null, created_at text not null, updated_at text not null, representation_kind text, representation_key text, representation_profile text, representation_etag text, representation_last_modified_s integer)", []))
+  let _p = with_jdbc(c, () => exec("create table pending_uploads (key text primary key, path text not null, created_at text not null)", []))
+  let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  let _z = with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0, attachments=2", []))
+  let _e = with_jdbc(c, () => repo_chat.save_setting("att_enabled", 1))
+  c
+}
+
+fn n(c: DbConn, sql: String) -> Int !io = must(with_jdbc(c, () => scalar_int(sql, [])))
+
+fn set(c: DbConn, k: String, v: Int) -> Unit !io = must(with_jdbc(c, () => repo_chat.save_setting(k, v)))
+
+fn ask_in(c: DbConn, source: String, slug: String, member: Int, name: String, size: Int, hint: String, k: String, configured: Bool, now: Int) -> Result[Slot, Refusal] !io =
+  must(with_jdbc(c, () => grant_tx(SECRET, source, slug, mkey(member), "", name, size, hint, k, configured, now)))
+
+fn ask(c: DbConn, member: Int, size: Int, now: Int) -> Result[Slot, Refusal] !io = ask_in(c, SRC, "board", member, "pic.png", size, "", "chat/k-${member}-${size}-${now}", true, now)
+
+fn code[T](r: Result[T, Refusal]) -> Int = match r { Ok(_) -> 201
+  Err(e) -> e.status }
+
+fn retry[T](r: Result[T, Refusal]) -> Int = match r { Ok(_) -> -1
+  Err(e) -> e.retry }
+
+fn png(w: Int, h: Int) -> Option[ImageInfo] = Some(ImageInfo { format = "png", width = w, height = h })
+
+fn kind_of(r: Result[Verdict, String]) -> String = match r { Ok(v) -> v.kind
+  Err(m) -> "!" ++ m }
+
+test "an upload is an image only when the image service decoded it inside every limit" {
+  let ten = 10485760
+  for f in ["jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "heif", "avif", "PNG", "Jpeg"] {
+    assert kind_of(classify(Some(ImageInfo { format = f, width = 100, height = 50 }), 1000, "x.bin", 1, ten, ten)) == "image"
+  }
+  # the service's dimension limit is inclusive: 30000 passes, 30001 does not
+  assert kind_of(classify(png(30000, 100), 1000, "a.png", 1, ten, ten)) == "image"
+  assert kind_of(classify(png(30001, 100), 1000, "a.png", 1, ten, ten)) == "!这个房间只能发送图片"
+  assert kind_of(classify(png(100, 30001), 1000, "a.png", 1, ten, ten)) == "!这个房间只能发送图片"
+  # and so is the pixel limit: 15000 x 10000 = 150,000,000 passes, one pixel row more does not
+  assert kind_of(classify(png(15000, 10000), 1000, "a.png", 1, ten, ten)) == "image"
+  assert kind_of(classify(png(15001, 10000), 1000, "a.png", 1, ten, ten)) == "!这个房间只能发送图片"
+  assert kind_of(classify(png(0, 10), 1000, "a.png", 1, ten, ten)) == "!这个房间只能发送图片"
+  # byte limits: the room's cap and the service's 20 MiB, both inclusive
+  assert kind_of(classify(png(10, 10), 5000, "a.png", 1, 5000, ten)) == "image"
+  assert kind_of(classify(png(10, 10), 5001, "a.png", 1, 5000, ten)) == "!这个房间只能发送图片"
+  assert kind_of(classify(png(10, 10), 20971520, "a.png", 1, 20971520, 536870912)) == "image"
+  assert kind_of(classify(png(10, 10), 20971521, "a.png", 1, 99999999, 536870912)) == "!这个房间只能发送图片"
+}
+
+test "SVG, HTML and anything the image service declined are never images, whatever they are called" {
+  let ten = 10485760
+  # the service declines vector and markup (None): a picture-named file is not a picture
+  assert kind_of(classify(None, 100, "evil.png", 1, ten, ten)) == "!这个房间只能发送图片"
+  assert kind_of(classify(None, 100, "evil.png", 2, ten, ten)) == "!不支持的文件类型"
+  assert kind_of(classify(None, 100, "evil.svg", 2, ten, ten)) == "!不支持的文件类型"
+  assert kind_of(classify(None, 100, "page.html", 2, ten, ten)) == "!不支持的文件类型"
+  # a format the service reports but this list does not know is not an image either
+  assert kind_of(classify(Some(ImageInfo { format = "svg", width = 10, height = 10 }), 100, "a.svg", 2, ten, ten)) == "!不支持的文件类型"
+  assert kind_of(classify(Some(ImageInfo { format = "ico", width = 10, height = 10 }), 100, "a.ico", 2, ten, ten)) == "!不支持的文件类型"
+  # an allowed extension still makes a file, as a file and only in a room that takes files
+  assert kind_of(classify(None, 100, "notes.pdf", 2, ten, ten)) == "file"
+  assert kind_of(classify(None, 100, "NOTES.PDF", 2, ten, ten)) == "file"
+  assert kind_of(classify(None, 100, "notes.pdf", 1, ten, ten)) == "!这个房间只能发送图片"
+  assert kind_of(classify(None, 5000, "notes.pdf", 2, ten, 5000)) == "file"
+  assert kind_of(classify(None, 5001, "notes.pdf", 2, ten, 5000)) == "!文件超过上限"
+}
+
+test "attachment names are one plain segment of an allowed kind" {
+  assert name_refusal("截图-20261218-101500.png") == None
+  assert name_refusal("讲义 v2.pdf") == None
+  assert name_refusal(".hidden") == None
+  for bad in ["", ".", "..", "a/b", "a\\b", " lead.png", "trail.png ", "a\nb.png", "a\u{0}b", "a\u{202E}gpj.exe", "a\u{200B}b.png", str.repeat("x", 201)] {
+    assert name_refusal(bad) != None
+  }
+  assert name_refusal(str.repeat("x", 200)) == None
+  for e in ["html", "htm", "svg", "svgz", "xml", "js", "mjs", "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "sh", "apk", "dmg", "pkg", "jar", "app", "deb", "rpm", "lnk", "iso", "SVG", "Exe"] {
+    assert name_refusal("a.${e}") == Some("不支持的文件类型")
+  }
+  assert file_ext_ok("a.pdf")
+  assert file_ext_ok("a.MP4")
+  assert not file_ext_ok("a.png")
+  assert not file_ext_ok("a")
+  assert not file_ext_ok("a.svg")
+  # nothing is both allowed and denied
+  for e in FILE_EXTS { assert not denied_ext("a.${e}") }
+}
+
+test "a read URL deadline is the hour boundary ahead, so one hour of reads signs one URL" {
+  # 10:00:00 and 10:59:59 sign the same deadline; 11:00:00 moves to the next boundary
+  let h10 = 10 * 3600
+  assert url_deadline(h10, 2) == 12 * 3600
+  assert url_deadline(h10 + 3599, 2) == 12 * 3600
+  assert url_deadline(h10 + 3600, 2) == 13 * 3600
+  # never less than an hour left on a two-hour setting, never more than two
+  for off in [0, 1, 1799, 3599, 3600, 7199] {
+    let left = url_deadline(h10 + off, 2) - (h10 + off)
+    assert left >= 3600
+    assert left <= 7200
+  }
+  assert url_deadline(h10, 12) == 22 * 3600
+  # a one-hour setting late in the hour would leave minutes; it moves on rather than hand out a dying URL
+  assert url_deadline(h10, 1) == 11 * 3600
+  assert url_deadline(h10 + 2700, 1) == 11 * 3600
+  assert url_deadline(h10 + 2701, 1) == 12 * 3600
+}
+
+test "the mirror path is room, month and id first, in UTC" {
+  assert mirror_rel("board", 1800000000, 812, "a.png") == "chat/board/2027-01/812-a.png"
+  assert mirror_dir("board", 1798761599) == "chat/board/2026-12"
+  assert mirror_dir("board", 1798761600) == "chat/board/2027-01"
+}
+
+test "a slot is a pending row, a ledger entry and three budget charges, written together" {
+  let c = db()
+  match ask_in(c, SRC, "board", 1, "pic.png", 1000, "image", "chat/abc.png", true, T0) {
+    Ok(s) -> {
+      assert s.key == "chat/abc.png"
+      assert s.size == 1000
+      assert not s.images_only
+    }
+    Err(_) -> { assert false }
+  }
+  assert n(c, "select count(*) from chat_attachments where state='pending' and key='chat/abc.png' and declared_size=1000 and kind=''") == 1
+  assert n(c, "select count(*) from chat_attachments where mirror_path='chat/board/2027-01/' || id || '-pic.png'") == 1
+  assert n(c, "select count(*) from pending_uploads where key='chat/abc.png' and path='qiniu://chat/board/2027-01/1-pic.png'") == 1
+  assert n(c, "select count(*) from chat_budgets where source like 'att-%'") == 3
+  assert n(c, "select coalesce(sum(bytes),0) from chat_budgets where source like 'att-%'") == 3000
+  # nothing in the file manager yet, and the stored counter has not moved
+  assert n(c, "select count(*) from files") == 0
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+}
+
+test "an image-only room signs its credential for pictures only" {
+  let c = db()
+  let _m = must(with_jdbc(c, () => exec("update chat_rooms set attachments=1", [])))
+  match ask_in(c, SRC, "board", 1, "pic.png", 10, "", "chat/k1", true, T0) { Ok(s) -> { assert s.images_only }
+    Err(_) -> { assert false } }
+}
+
+test "every refusal before the budgets writes nothing at all" {
+  let c = db()
+  let mkpw = must(with_jdbc(c, () => repo_chat.insert_room("vault", "v", "", "password", Some("stub-hash"), Some(1000), false, 0, None, None, true, 0, 2, 1000)))
+  assert mkpw > 1
+  let go = (slug: String, name: String, size: Int, hint: String, configured: Bool) => code(ask_in(c, SRC, slug, 1, name, size, hint, "chat/x", configured, T0))
+  # an unknown room and a password room without a token are one answer
+  assert go("no-such-room", "a.png", 10, "", true) == 401
+  assert go("vault", "a.png", 10, "", true) == 401
+  assert go("board", "a.png", 10, "", false) == 503
+  assert go("board", "../a.png", 10, "", true) == 422
+  assert go("board", "a.svg", 10, "", true) == 422
+  assert go("board", "a.png", 0, "", true) == 422
+  assert go("board", "a.png", -5, "", true) == 422
+  assert go("board", "a.png", 10, "video", true) == 422
+  # a file hint needs an allowed extension
+  assert go("board", "a.png", 10, "file", true) == 422
+  assert go("board", "a.pdf", 10, "file", true) == 201
+  assert n(c, "select count(*) from chat_attachments") == 1
+  # a malformed member key is a 400 before anything else
+  assert code(must(with_jdbc(c, () => grant_tx(SECRET, SRC, "board", "short", "", "a.png", 10, "", "chat/y", true, T0)))) == 400
+  # over the size cap of its kind
+  set(c, "att_max_image_bytes", 1000)
+  assert code(ask_in(c, SRC, "board", 2, "a.png", 1001, "image", "chat/z", true, T0)) == 413
+  assert code(ask_in(c, SRC, "board", 2, "a.png", 1000, "image", "chat/z", true, T0)) == 201
+  assert n(c, "select count(*) from chat_attachments") == 2
+  assert n(c, "select count(*) from pending_uploads") == 2
+}
+
+test "attachments are off while the master switch or the room's mode says so" {
+  let c = db()
+  let go = (hint: String, t: Int) => code(ask_in(c, SRC, "board", 1, "a.pdf", 10, hint, "chat/g${t}", true, T0))
+  assert go("", 1) == 201
+  let _m = must(with_jdbc(c, () => exec("update chat_rooms set attachments=1", [])))
+  assert go("", 2) == 201
+  assert go("file", 3) == 403
+  let _o = must(with_jdbc(c, () => exec("update chat_rooms set attachments=0", [])))
+  assert go("", 4) == 403
+  let _p = must(with_jdbc(c, () => exec("update chat_rooms set attachments=2", [])))
+  set(c, "att_enabled", 0)
+  assert go("", 5) == 403
+  assert n(c, "select count(*) from chat_attachments") == 2
+}
+
+test "a locked room and a banned source cannot ask for slots" {
+  let c = db()
+  let _b = must(with_jdbc(c, () => repo_chat.insert_ban("source", chat_token.source_digest(SECRET, SRC), None, "x", T0, None)))
+  assert code(ask(c, 1, 10, T0)) == 403
+  let c2 = db()
+  let _l = must(with_jdbc(c2, () => exec("update chat_rooms set state='locked'", [])))
+  assert code(ask(c2, 1, 10, T0)) == 423
+  assert n(c2, "select count(*) from chat_attachments") == 0
+}
+
+test "the per-minute source budget lets exactly N slots through and refuses the next with a retry hint" {
+  let c = db()
+  set(c, "att_source_minute", 3)
+  assert code(ask(c, 1, 10, T0)) == 201
+  assert code(ask(c, 1, 11, T0 + 1)) == 201
+  assert code(ask(c, 1, 12, T0 + 2)) == 201
+  let refused = ask(c, 1, 13, T0 + 3)
+  assert code(refused) == 429
+  assert retry(refused) == 60 - (T0 + 3) % 60
+  assert n(c, "select count(*) from chat_attachments") == 3
+  # the next minute starts clean
+  assert code(ask(c, 1, 14, T0 + 60)) == 201
+}
+
+test "the per-day source budgets refuse past N slots and past N declared bytes, exactly" {
+  let c = db()
+  set(c, "att_source_day", 2)
+  assert code(ask(c, 1, 10, T0)) == 201
+  assert code(ask(c, 1, 10, T0 + 61)) == 201
+  assert code(ask(c, 1, 10, T0 + 122)) == 429
+  let d = db()
+  set(d, "att_source_day_bytes", 100)
+  assert code(ask(d, 1, 60, T0)) == 201
+  assert code(ask(d, 1, 41, T0 + 61)) == 429
+  assert code(ask(d, 1, 40, T0 + 61)) == 201
+  assert code(ask(d, 1, 1, T0 + 122)) == 429
+  # a refused ask charges nothing: the counters still say 100 bytes and 2 slots
+  assert n(d, "select bytes from chat_budgets where source like 'att-s:%'") == 100
+  assert n(d, "select count from chat_budgets where source like 'att-s:%'") == 2
+}
+
+test "the room and global day budgets are shared by every source" {
+  let c = db()
+  set(c, "att_room_day_bytes", 100)
+  assert code(ask_in(c, "v4:0a000001", "board", 1, "a.png", 50, "", "chat/r1", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000002", "board", 2, "a.png", 50, "", "chat/r2", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000003", "board", 3, "a.png", 1, "", "chat/r3", true, T0)) == 429
+  let d = db()
+  set(d, "att_global_day", 2)
+  assert code(ask_in(d, "v4:0a000001", "board", 1, "a.png", 5, "", "chat/g1", true, T0)) == 201
+  assert code(ask_in(d, "v4:0a000002", "board", 2, "a.png", 5, "", "chat/g2", true, T0)) == 201
+  assert code(ask_in(d, "v4:0a000003", "board", 3, "a.png", 5, "", "chat/g3", true, T0)) == 503
+  let e = db()
+  set(e, "att_global_day_bytes", 100)
+  assert code(ask_in(e, "v4:0a000001", "board", 1, "a.png", 100, "", "chat/b1", true, T0)) == 201
+  assert code(ask_in(e, "v4:0a000002", "board", 2, "a.png", 1, "", "chat/b2", true, T0)) == 503
+}
+
+test "the stored ceiling counts promised bytes too, so concurrent slots cannot overshoot it" {
+  let c = db()
+  set(c, "att_stored_bytes", 100)
+  assert code(ask_in(c, "v4:0a000001", "board", 1, "a.png", 60, "", "chat/s1", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000002", "board", 2, "a.png", 41, "", "chat/s2", true, T0)) == 503
+  assert code(ask_in(c, "v4:0a000002", "board", 2, "a.png", 40, "", "chat/s2", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000003", "board", 3, "a.png", 1, "", "chat/s3", true, T0)) == 503
+}
+
+test "a member holds at most N unbound attachments per room" {
+  let c = db()
+  set(c, "att_pending_per_member", 2)
+  assert code(ask(c, 1, 10, T0)) == 201
+  assert code(ask(c, 1, 11, T0 + 61)) == 201
+  assert code(ask(c, 1, 12, T0 + 122)) == 429
+  # another member of the same room is not affected
+  assert code(ask(c, 2, 12, T0 + 122)) == 201
+}
+
+fn verdict_image() -> Verdict = Verdict { kind = "image", width = Some(640), height = Some(480) }
+
+fn publish(c: DbConn, member: Int, id: Int, kind: String, now: Int) -> Result[Result[Att, Refusal], String] !io = {
+  let row = match must(with_jdbc(c, () => repo_chat_att.by_id(id))) { Some(r) -> r
+    None -> panic("no row") }
+  let v = if kind == "image" { verdict_image() } else { Verdict { kind = "file", width = None, height = None } }
+  let st = Stat { size = row.declared_size, hash = "h${id}", mime = "image/png" }
+  with_jdbc(c, () => with_immediate_tx(() => complete_tx(SECRET, mkey(member), row, v, st, "image/png", rep_support.publication(row.key, row.declared_size), now)))
+}
+
+fn state_of(r: Result[Result[Att, Refusal], String]) -> String = match r { Ok(Ok(a)) -> a.state
+  Ok(Err(e)) -> "refused ${e.status}"
+  Err(m) -> "error ${m}" }
+
+test "finishing an upload publishes it: mirror row, settled ledger, state, size, counter" {
+  let c = db()
+  let _a = ask(c, 1, 2048, T0)
+  assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
+  assert n(c, "select count(*) from files where path='chat/board/2027-01/1-pic.png' and size=2048 and content_type='image/png'") == 1
+  assert n(c, "select count(*) from files where is_dir=0 and key=(select key from chat_attachments where id=1)") == 1
+  assert n(c, "select count(*) from pending_uploads") == 0
+  assert n(c, "select count(*) from chat_attachments where id=1 and state='ready' and kind='image' and size=2048 and width=640 and height=480 and hash='h1' and ready_at=${T0 + 5}") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 2048
+}
+
+test "an attachment is finished once, and only by the member who asked for it" {
+  let c = db()
+  let _a = ask(c, 1, 100, T0)
+  # somebody else's id, in the same room, is the same refusal as a finished one
+  assert state_of(publish(c, 2, 1, "image", T0 + 5)) == "refused 404"
+  assert n(c, "select count(*) from files") == 0
+  assert n(c, "select count(*) from pending_uploads") == 1
+  assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
+  assert state_of(publish(c, 1, 1, "image", T0 + 6)) == "refused 404"
+  assert n(c, "select count(*) from files") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 100
+}
+
+test "a room that stopped taking attachments, or files, refuses to publish what it was promised" {
+  let c = db()
+  let _a = ask(c, 1, 100, T0)
+  let _o = must(with_jdbc(c, () => exec("update chat_rooms set attachments=1", [])))
+  assert state_of(publish(c, 1, 1, "file", T0 + 5)) == "refused 403"
+  let _p = must(with_jdbc(c, () => exec("update chat_rooms set attachments=0", [])))
+  assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "refused 403"
+  assert n(c, "select count(*) from files") == 0
+  assert n(c, "select count(*) from chat_attachments where state='pending'") == 1
+  assert must(with_jdbc(c, () => repo_chat_att.stored_bytes())) == 0
+}
+
+test "a rejected slot is dropped with its ledger entry, a ready one is not" {
+  let c = db()
+  let _a = ask(c, 1, 100, T0)
+  let _b = ask(c, 1, 101, T0 + 61)
+  assert state_of(publish(c, 1, 2, "image", T0 + 62)) == "ready"
+  let _d1 = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.discard(1, "chat/k-1-100-${T0}"))))
+  assert n(c, "select count(*) from chat_attachments where id=1") == 0
+  assert n(c, "select count(*) from pending_uploads where key='chat/k-1-100-${T0}'") == 0
+  # discard only ever takes an unbound pending or ready row; a linked one stays
+  let _l = must(with_jdbc(c, () => exec("update chat_attachments set state='linked', message_id=7 where id=2", [])))
+  let _d2 = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.discard(2, "chat/k-1-101-${T0 + 61}"))))
+  assert n(c, "select count(*) from chat_attachments where id=2") == 1
+}
+
+test "the credential policy names one key, insert-only, the exact size and a short life" {
+  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "" }
+  let t = upload_token_chat(q, "chat/abc.png", T0 + 600, 4096, false)
+  let parts = str.split(t, ":")
+  assert len(parts) == 3
+  let policy = match b64url_decode(parts[2]) { Ok(p) -> p
+    Err(_) -> "" }
+  assert policy == "{\"scope\":\"bk:chat/abc.png\",\"deadline\":${T0 + 600},\"insertOnly\":1,\"fsizeLimit\":4096}"
+  let images = match b64url_decode(str.split(upload_token_chat(q, "chat/abc.png", T0 + 600, 4096, true), ":")[2]) { Ok(p) -> p
+    Err(_) -> "" }
+  assert str.ends_with(images, ",\"fsizeLimit\":4096,\"mimeLimit\":\"image/*\"}")
+}
+
+test "a picture's read URLs are re-encoded and stripped, a file's is an attachment, and nothing hands out the original" {
+  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test/", expires = 3600, rs_host = "", up_host = "" }
+  let img = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/board/2027-01/5-a.png", name = "截图 1.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(640), height = Some(480), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
+  let shown = "${attachment_json(q, img, true, false, T0, 2)}"
+  assert str.contains(shown, "imageView2/2/w/480/h/480/format/webp/q/80/strip")
+  assert str.contains(shown, "imageView2/2/w/2048/h/2048/format/webp/q/85/strip")
+  assert str.contains(shown, "imageView2/2/w/2048/h/2048/format/jpg/q/90/strip&attname=%E6%88%AA%E5%9B%BE%201.jpg")
+  # every URL that reaches the object carries a fop; the bare object URL never appears
+  assert not str.contains(shown, "0123456789abcdef.png?e=")
+  assert not str.contains(shown, "feedface")
+  assert not str.contains(shown, "mirror")
+  assert not str.contains(shown, "member")
+  assert str.contains(shown, "e=${url_deadline(T0, 2)}&token=ak:")
+  let doc = Att { ..img, id = 6, kind = "file", name = "讲义.pdf", mime = "application/pdf", key = "chat/fedcba9876543210.pdf", width = None, height = None }
+  let file = "${attachment_json(q, doc, true, false, T0, 2)}"
+  assert str.contains(file, "?attname=%E8%AE%B2%E4%B9%89.pdf&e=")
+  assert not str.contains(file, "view_url")
+  assert not str.contains(file, "thumb_url")
+  assert not str.contains(file, "imageView2")
+}
+
+test "an attachment that cannot be shown is a bare marker; the admin shape adds bookkeeping and still signs" {
+  let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "" }
+  let a = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/board/2027-01/5-a.png", name = "a.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(1), height = Some(1), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
+  assert attachment_json(q, a, false, false, T0, 2) == obj([("id", jint(5)), ("removed", jbool(true))])
+  let gone = Att { ..a, state = "removed", removed_by = Some("admin") }
+  assert attachment_json(q, gone, true, false, T0, 2) == obj([("id", jint(5)), ("removed", jbool(true))])
+  let pending = Att { ..a, state = "pending", kind = "" }
+  assert attachment_json(q, pending, true, true, T0, 2) == obj([("id", jint(5)), ("removed", jbool(true))])
+  let admin = "${attachment_json(q, gone, true, true, T0, 2)}"
+  assert str.contains(admin, "thumb_url")
+  assert str.contains(admin, "mirror_path")
+  assert str.contains(admin, "removed_by")
+}

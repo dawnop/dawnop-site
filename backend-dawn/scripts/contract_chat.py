@@ -1015,3 +1015,42 @@ def chat_cases(g, base, token):
         auth,
         {},
     )
+
+    # ---- attachments with no object store behind them ----
+    # The qiniu suite owns everything that needs a bucket; only the refusals that
+    # come before one are pinned here.
+    att_ask = board + "/attachments"
+    att_body = {"name": "a.png", "size": 10}
+    record("chat.att.disabled.ask", "POST", att_ask, post_headers(), att_body)
+    record(
+        "chat.att.disabled.complete", "POST", att_ask + "/1/complete", post_headers()
+    )
+    record(
+        "chat.att.disabled.unknown_room",
+        "POST",
+        "/api/chat/rooms/no-such-room/attachments",
+        post_headers(),
+        att_body,
+    )
+    _, saved = record("chat.att.settings.get", "GET", settings, auth)
+    record(
+        "chat.att.settings.enable",
+        "PUT",
+        settings,
+        auth,
+        {**saved, "att_enabled": 1},
+    )
+    record("chat.att.room.off", "POST", att_ask, post_headers(), att_body)
+    record("chat.att.room.enable", "PUT", admin + "/rooms/1", auth, {"attachments": 1})
+    record("chat.att.unconfigured.ask", "POST", att_ask, post_headers(), att_body)
+    record(
+        "chat.att.unconfigured.complete_unknown",
+        "POST",
+        att_ask + "/1/complete",
+        post_headers(),
+    )
+    record(
+        "chat.att.room.bad_mode", "PUT", admin + "/rooms/1", auth, {"attachments": 3}
+    )
+    record("chat.att.room.disable", "PUT", admin + "/rooms/1", auth, {"attachments": 0})
+    record("chat.att.settings.disable", "PUT", settings, auth, saved)
