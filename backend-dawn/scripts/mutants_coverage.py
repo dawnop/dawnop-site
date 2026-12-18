@@ -21,8 +21,16 @@ from the reassembly and nothing missed it — the run went green with six
 harnesses and reported "every harness covered". Every scripts/<harness>/
 directory holding a matrix.txt is expected to report, by name.
 
+On a pull request only the harnesses whose anchors changed run (see
+mutant_anchors.py and ci_changes.py), so `--event pull_request --selected a,b`
+narrows the expected set to those. The narrowing is refused for any other
+event: pushes to main and manual runs are held to every harness, and a
+selection handed to one is a failure rather than a smaller gate. A selected
+harness must still be covered completely, shard by shard.
+
 Usage:
     mutants_coverage.py --coverage-dir DIR [--root BACKEND_DAWN]
+                        [--event pull_request --selected a,b]
     mutants_coverage.py --self-test
 """
 
@@ -168,13 +176,31 @@ def check(harness, shards, expected):
     return problems
 
 
-def run(coverage_dir, root):
-    harnesses = expected_harnesses(root)
+def narrow(tree, event, selected):
+    """The harnesses this run is held to: all of them unless it is a PR."""
+    if selected is None:
+        return tree
+    if event != "pull_request":
+        raise SystemExit(
+            f"a harness selection is only valid on pull_request, not {event!r}: "
+            "pushes and manual runs must cover the full matrix"
+        )
+    unknown = sorted(set(selected) - set(tree))
+    if unknown:
+        raise SystemExit(f"selected harness(es) with no matrix.txt: {unknown}")
+    return sorted(selected)
+
+
+def run(coverage_dir, root, event="", selected=None):
+    harnesses = narrow(expected_harnesses(root), event, selected)
     print(
         f"      expecting {len(harnesses)} harness(es) from {root / 'scripts'}: {harnesses}"
     )
 
-    files = sorted(coverage_dir.rglob("*.coverage"))
+    files = sorted(coverage_dir.rglob("*.coverage")) if coverage_dir.is_dir() else []
+    if not files and selected is not None and not harnesses:
+        print("PASS  no harness was selected for this pull request")
+        return
     if not files:
         raise SystemExit(
             f"no *.coverage files under {coverage_dir}; the shards recorded nothing, "
@@ -199,6 +225,18 @@ def run(coverage_dir, root):
             problems.append("has a matrix.txt but no run.sh, so no CI job can run it")
         expected = expected_mutants(root, harness)
         problems += check(harness, by_harness[harness], expected)
+        anchors = root / "scripts" / harness / "anchors.txt"
+        if anchors.is_file():
+            want = next(
+                int(line.partition("=")[2])
+                for line in anchors.read_text().splitlines()
+                if line.startswith("shards=")
+            )
+            ran_as = {total for _i, total, _r in by_harness[harness]}
+            if ran_as != {want}:
+                problems.append(
+                    f"anchors.txt declares shards={want}, but the shards ran as {sorted(ran_as)}"
+                )
         if problems:
             failed = True
             for problem in problems:
@@ -329,7 +367,63 @@ def self_test():
         else:
             print("PASS  self-test: harnesses derived from the tree, not from reports")
 
-    total = len(cases) + len(set_cases) + 1
+    # Subset acceptance: a pull request is held to its selection, anything
+    # else to the whole tree, and a selection may not leak into a push.
+    tree = ["alpha", "beta", "gamma"]
+    narrow_cases = [
+        ("a push is held to every harness", ("push", None), tree, False),
+        (
+            "a manual run is held to every harness",
+            ("workflow_dispatch", None),
+            tree,
+            False,
+        ),
+        (
+            "a PR with no selection is held to every harness",
+            ("pull_request", None),
+            tree,
+            False,
+        ),
+        ("a PR is held to its selection", ("pull_request", ["beta"]), ["beta"], False),
+        ("a PR may select nothing", ("pull_request", []), [], False),
+        ("a push refuses a selection", ("push", ["beta"]), None, True),
+        (
+            "a manual run refuses a selection",
+            ("workflow_dispatch", ["beta"]),
+            None,
+            True,
+        ),
+        ("an unspecified event refuses a selection", ("", ["beta"]), None, True),
+        (
+            "a PR cannot select a harness the tree lacks",
+            ("pull_request", ["zeta"]),
+            None,
+            True,
+        ),
+    ]
+    for name, (event, sel), want, refused in narrow_cases:
+        try:
+            got = narrow(tree, event, sel)
+            ok = not refused and got == want
+        except SystemExit:
+            ok = refused
+        if ok:
+            print(f"PASS  self-test: {name}")
+        else:
+            bad += 1
+            print(f"FAIL  self-test {name!r}")
+    # A selected harness is still checked all the way: a PR selecting beta
+    # with one of its two shards missing must fail, and the unselected alpha
+    # reporting nothing must not.
+    sub = check_harness_set(narrow(tree, "pull_request", ["beta"]), ["beta"])
+    gap = check("beta", [(0, 2, ["a"])], ["a", "b"])
+    if sub or not gap:
+        bad += 1
+        print("FAIL  self-test 'a selected harness is still held to its shards'")
+    else:
+        print("PASS  self-test: a selected harness is still held to its shards")
+
+    total = len(cases) + len(set_cases) + len(narrow_cases) + 2
     if bad:
         raise SystemExit(1)
     print(f"PASS  coverage checker self-test ({total} cases)")
@@ -344,6 +438,11 @@ def main():
         default=pathlib.Path(__file__).resolve().parent.parent,
         help="backend-dawn/ (holds scripts/<harness>/mutate.py)",
     )
+    ap.add_argument("--event", default="", help="the CI event name")
+    ap.add_argument(
+        "--selected",
+        help="comma-separated harnesses a pull request ran (empty = none)",
+    )
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
 
@@ -352,7 +451,10 @@ def main():
         return
     if args.coverage_dir is None:
         ap.error("--coverage-dir is required unless --self-test")
-    run(args.coverage_dir, args.root)
+    selected = None
+    if args.selected is not None:
+        selected = [h for h in args.selected.split(",") if h]
+    run(args.coverage_dir, args.root, args.event, selected)
 
 
 if __name__ == "__main__":

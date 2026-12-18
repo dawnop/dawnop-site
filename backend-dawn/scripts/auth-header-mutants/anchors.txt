@@ -1,0 +1,5 @@
+# Files whose change can change this harness's verdict. Derived, then
+# checked by `mutant_anchors.py --check`; regenerate with `--write`.
+shards=1
+backend-dawn/core/src/svc/auth.dawn
+backend-dawn/test/jvm/svc/auth.dawn

@@ -1,0 +1,8 @@
+# Files whose change can change this harness's verdict. Derived, then
+# checked by `mutant_anchors.py --check`; regenerate with `--write`.
+shards=1
+backend-dawn/app/jvm/src/util/http_jvm.dawn
+backend-dawn/core/src/api/api_fm.dawn
+backend-dawn/core/src/util/http.dawn
+backend-dawn/scripts/check-ffi-boundaries.py
+backend-dawn/test/core/util/http.dawn

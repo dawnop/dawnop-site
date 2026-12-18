@@ -10,6 +10,19 @@ changed paths of a pull request to four booleans that the workflow reads:
     fe      frontend
     client  dawnnet (Go)
 
+and, for the `mutants` matrix, which harnesses a pull request has to run:
+
+    mutants           true when at least one harness is selected
+    mutant_matrix     the ci.yml matrix `include` list (harness, shard, shards)
+    mutant_harnesses  comma-separated names, handed to mutants_coverage.py
+
+A harness runs on a PR only when a changed path is one of its anchors (see
+backend-dawn/scripts/mutant_anchors.py: mutated sources, the tests that must
+go red, helper scripts, and every module those import), lies in its directory,
+or is shared infrastructure (toolchain pin, staged test image, runners).
+Anything that turns every family on turns every harness on, and so does a path
+nothing recognizes. Pushes to main and manual runs select every harness.
+
 Rules are conservative on purpose. A path that no rule names is "unknown" and
 turns everything on; so does any change under .github/ or to this file. Pushes
 to main and manual runs always run everything: the deploy artifact and the
@@ -21,9 +34,16 @@ Usage:
 """
 
 import argparse
+import json
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parent.parent / "backend-dawn" / "scripts")
+)
+import mutant_anchors  # noqa: E402
 
 FLAGS = ("dawn", "py", "fe", "client")
 ALL = frozenset(FLAGS)
@@ -81,6 +101,29 @@ def classify(paths, rules=RULES, unknown_is_all=True):
     return flags
 
 
+def select_mutants(paths, select=mutant_anchors.select, all_rules=RULES):
+    """Harness names a pull request with these changed paths has to run."""
+    names = set(mutant_anchors.harnesses())
+    if not paths:
+        return names
+    for path in paths:
+        hit = [f for pattern, f in all_rules if re.search(pattern, path)]
+        # Known to run every family (.github, this file) or known to nothing.
+        if not hit or any(set(f) == set(ALL) for f in hit):
+            return names
+    return set(select(paths)) & names
+
+
+def mutant_matrix(selected):
+    legs = []
+    for h in sorted(selected):
+        shards = mutant_anchors.declared(h)[0]
+        legs += [{"harness": h, "shard": i, "shards": shards} for i in range(shards)]
+    # Longest harnesses first: with more jobs than runner slots the matrix queues in order.
+    legs.sort(key=lambda leg: (-leg["shards"], leg["harness"], leg["shard"]))
+    return {"include": legs}
+
+
 # path -> exact expected families. Every rule must be needed by some case.
 CASES = [
     (".github/workflows/ci.yml", ALL),
@@ -117,6 +160,59 @@ CASES = [
 ]
 
 
+A = "backend-dawn/core/src"
+T = "backend-dawn/test/jvm"
+S = "backend-dawn/scripts"
+CHAT = {"chat-boundary-mutants"}
+# path -> (harnesses that must run, harnesses that must not run)
+MUTANT_CASES = [
+    (f"{A}/svc/chat.dawn", CHAT, set()),
+    (f"{A}/api/api_chat_admin.dawn", CHAT, set()),
+    (f"{T}/svc/chat.dawn", CHAT, {"fm-ancestor-contract"}),
+    # imported by the chat anchors: runs chat, not the harnesses that never reach it
+    (f"{A}/svc/paste.dawn", CHAT, {"fm-ancestor-contract", "auth-header-mutants"}),
+    # a widely imported util reaches most harnesses, but not an unrelated leaf
+    (f"{A}/util/time.dawn", {"fm-ancestor-contract", "http-timeout-mutants"}, CHAT),
+    (f"{A}/svc/files.dawn", {"fm-ancestor-contract"}, CHAT | {"auth-header-mutants"}),
+    (f"{A}/svc/auth.dawn", {"auth-header-mutants"}, {"http-body-boundary-mutants"}),
+    (f"{S}/fm-ancestor-contract/mutate.py", {"fm-ancestor-contract"}, CHAT),
+    (f"{S}/chat-boundary-mutants/matrix.txt", CHAT, {"fm-ancestor-contract"}),
+    (f"{S}/check-ffi-boundaries.py", {"response-stream-boundary-mutants"}, CHAT),
+    # shared infrastructure and anything that runs every family: everything
+    (".dawn-version", "ALL", set()),
+    (f"{S}/test_project.py", "ALL", set()),
+    (f"{S}/mutant-shard.sh", "ALL", set()),
+    (".github/workflows/ci.yml", "ALL", set()),
+    ("scripts/ci_changes.py", "ALL", set()),
+    ("something/new/thing.txt", "ALL", set()),
+    # a source file that is gone: its importers are unknowable, run everything
+    (f"{A}/svc/deleted_module.dawn", "ALL", set()),
+    # nothing here can change a mutant's verdict
+    (f"{T}/svc/paste.dawn", set(), set()),
+    (f"{A}/svc/search.dawn", set(), set()),
+    ("backend-dawn/app/native/src/main.dawn", set(), set()),
+    (f"{S}/native-entry/run.sh", set(), set()),
+    ("docs/search.md", set(), set()),
+    ("frontend/src/App.vue", set(), set()),
+]
+
+
+def mutant_cases_red(select=mutant_anchors.select, all_rules=RULES):
+    bad = []
+    everything = set(mutant_anchors.harnesses())
+    for path, must, must_not in MUTANT_CASES:
+        got = select_mutants([path], select, all_rules)
+        if must == "ALL":
+            ok = got == everything
+        elif not must and not must_not:
+            ok = not got
+        else:
+            ok = must <= got and not (must_not & got)
+        if not ok:
+            bad.append((path, sorted(got)))
+    return bad
+
+
 def self_test():
     failures = 0
     for path, want in CASES:
@@ -134,9 +230,12 @@ def self_test():
     if classify([]) != set(ALL):
         failures += 1
         print("FAIL empty diff must run everything")
+    for path, got in mutant_cases_red():
+        failures += 1
+        print(f"FAIL mutants for {path}: got {got}")
     if failures:
         raise SystemExit(f"{failures} self-test failure(s)")
-    print(f"ok: {len(CASES)} cases")
+    print(f"ok: {len(CASES)} cases, {len(MUTANT_CASES)} mutant selection cases")
 
     # Negative controls: break the table in memory and require a case to go
     # red. A selector whose cases all pass for any table proves nothing.
@@ -151,6 +250,19 @@ def self_test():
     if not red(RULES, unknown_is_all=False):
         raise SystemExit("control: unknown paths no longer run everything")
     controls += 1
+    # Selection controls: a selector that picks nothing, one that picks
+    # everything, and one that ignores the run-everything rules must each fail.
+    for label, kw in (
+        ("selects nothing", {"select": lambda paths: set()}),
+        (
+            "selects everything",
+            {"select": lambda paths: set(mutant_anchors.harnesses())},
+        ),
+        ("ignores run-everything rules", {"all_rules": [(r"^$", NONE)]}),
+    ):
+        if not mutant_cases_red(**kw):
+            raise SystemExit(f"control: a mutant selector that {label} stayed green")
+        controls += 1
     print(f"ok: {controls} negative controls went red")
 
 
@@ -182,6 +294,14 @@ def main():
         print(f"{len(paths)} changed path(s) -> {sorted(flags)}", file=sys.stderr)
     for name in FLAGS:
         print(f"{name}={'true' if name in flags else 'false'}")
+    if args.event == "pull_request":
+        selected = select_mutants(paths) if "dawn" in flags else set()
+        print(f"mutant harnesses -> {sorted(selected)}", file=sys.stderr)
+    else:
+        selected = set(mutant_anchors.harnesses())
+    print(f"mutants={'true' if selected else 'false'}")
+    print(f"mutant_harnesses={','.join(sorted(selected))}")
+    print(f"mutant_matrix={json.dumps(mutant_matrix(selected), separators=(',', ':'))}")
 
 
 if __name__ == "__main__":

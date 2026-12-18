@@ -36,6 +36,9 @@ jobs:
       py: ${{ steps.select.outputs.py }}
       fe: ${{ steps.select.outputs.fe }}
       client: ${{ steps.select.outputs.client }}
+      mutants: ${{ steps.select.outputs.mutants }}
+      mutant_harnesses: ${{ steps.select.outputs.mutant_harnesses }}
+      mutant_matrix: ${{ steps.select.outputs.mutant_matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,6 +47,12 @@ jobs:
       # input; the self-test also drops each rule in memory and needs a case red.
       - name: the selector still classifies every path class
         run: python3 scripts/ci_changes.py --self-test
+      # Each harness's anchors.txt must list exactly what its mutate.py,
+      # matrix.txt and run.sh use, or a PR could skip a harness it changes.
+      - name: the mutant anchor lists match the harnesses
+        run: |
+          python3 backend-dawn/scripts/mutant_anchors.py --check
+          python3 backend-dawn/scripts/mutant_anchors.py --self-test
       - name: select job families
         id: select
         run: >-
@@ -621,7 +630,7 @@ jobs:
   # or a run tells you about the first failure only and hides the rest.
   mutants:
     needs: changes
-    if: needs.changes.outputs.dawn == 'true'
+    if: needs.changes.outputs.dawn == 'true' && needs.changes.outputs.mutants == 'true'
     runs-on: ubuntu-latest
     # Projected, not yet measured: the largest shard is 10 fm-ancestor mutants
     # at the 52s each observed on 2026-08-14, plus ~3 minutes of fixed setup and
@@ -630,26 +639,10 @@ jobs:
     timeout-minutes: 36
     strategy:
       fail-fast: false
-      matrix:
-        # Longest shards first: with more jobs than runner slots the matrix queues in order.
-        include:
-          - {harness: fm-ancestor-contract, shard: 0, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 1, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 2, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 3, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 4, shards: 6}
-          - {harness: fm-ancestor-contract, shard: 5, shards: 6}
-          - {harness: webdav-destination-mutants, shard: 0, shards: 2}
-          - {harness: webdav-destination-mutants, shard: 1, shards: 2}
-          - {harness: auth-header-mutants, shard: 0, shards: 1}
-          - {harness: chat-boundary-mutants, shard: 0, shards: 2}
-          - {harness: chat-boundary-mutants, shard: 1, shards: 2}
-          - {harness: cpu-sampling-mutants, shard: 0, shards: 1}
-          - {harness: db-connection-boundary-mutants, shard: 0, shards: 1}
-          - {harness: http-body-boundary-mutants, shard: 0, shards: 1}
-          - {harness: http-timeout-mutants, shard: 0, shards: 1}
-          - {harness: response-stream-boundary-mutants, shard: 0, shards: 1}
-          - {harness: updated-at-boundary-mutants, shard: 0, shards: 1}
+      # The legs come from ci_changes.py: every harness's anchors.txt declares
+      # its shard count, and on pull requests only harnesses whose anchors
+      # changed are listed. Pushes and manual runs list every harness.
+      matrix: ${{ fromJSON(needs.changes.outputs.mutant_matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -692,12 +685,14 @@ jobs:
   # matrix.txt, so a dropped shard, a miscounted `--shard I/N`, or a matrix row
   # nobody picked up is a named failure rather than a quietly smaller gate.
   #
-  # The harness list above is still hand-written — the one shape the shellcheck
-  # step above already learned to stop trusting. Deleting a row here is not
-  # caught here; it is caught by the checker, which derives the harnesses it
-  # expects from scripts/*/matrix.txt and fails by name when one of them
-  # reported nothing. That is why the expected set is read from the tree and not
-  # from this file: a list checked against itself cannot notice its own gap.
+  # The harness list is no longer written here: ci_changes.py builds the matrix
+  # from scripts/*/matrix.txt and each harness's anchors.txt (shard count), and
+  # on pull requests narrows it to the harnesses whose anchors changed. The
+  # checker still derives what it expects from the tree, not from the matrix, so
+  # a harness that reported nothing is a named failure. A PR is held to its
+  # selection; push and workflow_dispatch are held to every harness, and
+  # mutants_coverage.py refuses a selection for them. deploy_native.py trusts
+  # only full runs on main, which is why they never narrow.
   #
   # `if: always()` so it still reports when a shard failed: a red mutant and a
   # missing mutant are different news and both are worth having.
@@ -722,16 +717,37 @@ jobs:
       - name: the coverage checker still catches gaps
         run: python3 backend-dawn/scripts/mutants_coverage.py --self-test
 
+      # On a PR the selection can be empty (only the harnesses a diff touches
+      # run), so there is nothing to collect. Never the case on push or
+      # workflow_dispatch: ci_changes.py selects every harness for those.
       - name: collect every shard's coverage
+        if: needs.changes.outputs.mutants == 'true'
         uses: actions/download-artifact@v4
         with:
           pattern: mutant-coverage-*
           path: coverage
 
+      # Pull requests are held to the harnesses ci_changes.py selected; every
+      # other event is held to the whole matrix, and the checker refuses a
+      # selection for it.
       - name: the shards together cover every mutant
-        run: >-
-          python3 backend-dawn/scripts/mutants_coverage.py
-          --coverage-dir coverage
+        if: needs.changes.outputs.mutants == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          SELECTED: ${{ needs.changes.outputs.mutant_harnesses }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            python3 backend-dawn/scripts/mutants_coverage.py \
+              --coverage-dir coverage --event "$EVENT" --selected "$SELECTED"
+          else
+            python3 backend-dawn/scripts/mutants_coverage.py --coverage-dir coverage
+          fi
+
+      - name: no harness is selected only on a pull request
+        if: needs.changes.outputs.mutants != 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: test "$EVENT" = pull_request
 
       - name: native acceptance completed successfully
         if: ${{ !cancelled() }}
