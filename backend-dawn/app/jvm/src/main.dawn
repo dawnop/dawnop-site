@@ -6,6 +6,8 @@ use util/application_http.{new_client}
 use util/chat_hub_jvm.{new_hub}
 use site_core/application.{configure, app_routes_with_download}
 use site_core/maintenance
+use site_core/db/runtime.{DbConfig}
+use site_core/svc/seed_admin.{seed_admin, choose_password, BCRYPT_COST, Created, Seeded}
 use site_core/util/jsonx.{fastapi_errors}
 use web_jvm/server.{serve_app_with, ServerConfig}
 use web/types.{DEFAULT_MAX_BODY}
@@ -37,6 +39,7 @@ pub fn main() -> Unit !io = {
     io.eprintln("chat rows removed: ${required(maintenance.cleanup_chat(db))}")
     return ()
   }
+  if mode == "--seed-admin" { return run_seed_admin(db) }
   required(maintenance.migrate(db))
   if mode == "--migrate" { io.eprintln("database migrations completed")
     return () }
@@ -60,3 +63,28 @@ fn required[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
   Err(m) -> panic(m) }
 fn env_or(key: String, fallback: String) -> String !io =
   unwrap_or(io.with_env_real(() => io.getenv(key)), fallback)
+
+# `--seed-admin [username]`: create the admin or reset its password. The password
+# is read from DAWNOP_ADMIN_PASSWORD, else the first line of stdin; never argv.
+# Exit codes: 0 done, 1 refused or failed.
+fn run_seed_admin(db: DbConfig) -> Unit !io = {
+  if len(args()) > 2 { return fail(1, "usage: --seed-admin [username]  (password via DAWNOP_ADMIN_PASSWORD or stdin)") }
+  let username = unwrap_or(get(args(), 1), "admin")
+  let env_pw = io.with_env_real(() => io.getenv("DAWNOP_ADMIN_PASSWORD"))
+  let line = match env_pw { Some(p) if p != "" -> None
+    _ -> io.read_line() }
+  let outcome = match choose_password(env_pw, line) {
+    Err(m) -> { let e: Result[Seeded, String] = Err(m)
+      e }
+    Ok(pw) -> seed_admin(db, username, pw, io.with_random_real(() => io.random_bytes(16)), BCRYPT_COST)
+  }
+  match outcome {
+    Ok(Created) -> io.eprintln("admin '${username}' created")
+    Ok(_) -> io.eprintln("admin '${username}' password reset")
+    Err(m) -> fail(1, "seed-admin: ${m}")
+  }
+}
+fn fail(code: Int, message: String) -> Unit !io = {
+  io.eprintln(message)
+  io.with_exit_real(() => io.exit(code))
+}

@@ -1,0 +1,79 @@
+# Create or reset the single admin account (the `--seed-admin` subcommand).
+#
+# The retired FastAPI `seed_admin.py` only created the account when it was
+# missing. This one also resets: re-running it with a new password replaces the
+# stored hash, which is what a restored or hand-built database needs.
+use std/bytes
+use std/str
+use util/bcrypt.{hash_with_salt}
+use db/runtime.{DbConfig, with_db, without_extension}
+use db/sql.{PStr, PInt, ColInt, query, exec, execute, scalar_int, int_at, with_immediate_tx}
+
+pub const MIN_PASSWORD_LEN: Int = 8
+# bcrypt reads at most 72 bytes of key; a longer password would silently share
+# a hash with its own 72-byte prefix, so it is refused rather than truncated.
+pub const MAX_PASSWORD_BYTES: Int = 72
+pub const BCRYPT_COST: Int = 12
+
+pub type Seeded =
+  | Created
+  | Reset
+
+## Where the password comes from: the environment wins when set and non-empty,
+## otherwise the first line of stdin. Never argv (visible in `ps`).
+pub fn choose_password(env: Option[String], line: Option[String]) -> Result[String, String] =
+  match env {
+    Some(p) if p != "" -> Ok(p)
+    _ -> match line {
+      Some(p) -> Ok(p)
+      None -> Err("no password: set DAWNOP_ADMIN_PASSWORD or pipe it on stdin")
+    }
+  }
+
+## Refuse an empty, short, overlong or placeholder password.
+pub fn check_password(pw: String) -> Result[Unit, String] = {
+  let n = len(bytes.utf8(pw))
+  if pw == "" { Err("password is empty") }
+  else if n < MIN_PASSWORD_LEN { Err("password is shorter than ${MIN_PASSWORD_LEN} bytes") }
+  else if n > MAX_PASSWORD_BYTES { Err("password is longer than ${MAX_PASSWORD_BYTES} bytes (bcrypt would truncate it)") }
+  else if pw == "change-me" { Err("password is the placeholder value") }
+  else { Ok(()) }
+}
+
+pub fn check_username(name: String) -> Result[Unit, String] =
+  if name == "" || len(bytes.utf8(name)) > 64 || str.trim(name) != name { Err("invalid username") } else { Ok(()) }
+
+const USERS_DDL: String = "create table if not exists users (id integer not null primary key, username varchar(64) not null, password_hash varchar(255) not null, created_at datetime default current_timestamp not null)"
+
+## Create `username`, or replace its password hash when it exists. A second,
+## differently named account is refused: the site has exactly one admin.
+## `salt` is 16 random bytes, supplied by the caller so this stays deterministic.
+pub fn seed_admin(db: DbConfig, username: String, password: String, salt: Bytes, cost: Int) -> Result[Seeded, String] !io = {
+  check_username(username)?
+  check_password(password)?
+  let hash = hash_with_salt(password, salt, cost)
+  with_db(without_extension(db), () => with_immediate_tx(() => {
+    execute(USERS_DDL, [])?
+    execute("create unique index if not exists ix_users_username on users (username)", [])?
+    let found = query("select id from users where username = ?", [PStr(username)], [ColInt])?
+    match get(found, 0) {
+      Some(row) -> {
+        let id = int_at(row, 0)
+        let _n = exec("update users set password_hash = ? where id = ?", [PStr(hash), PInt(id)])?
+        # A disabled account would stay locked out after a reset.
+        if scalar_int("select count(*) from sqlite_master where type = 'table' and name = 'auth_account_state'", [])? == 1 {
+          let _e = exec("update auth_account_state set enabled = 1 where user_id = ?", [PInt(id)])?
+          ()
+        }
+        Ok(Reset)
+      }
+      None -> {
+        if scalar_int("select count(*) from users", [])? > 0 {
+          return Err("another account already exists; pass its username to reset it")
+        }
+        let _n = exec("insert into users (username, password_hash) values (?, ?)", [PStr(username), PStr(hash)])?
+        Ok(Created)
+      }
+    }
+  }))
+}

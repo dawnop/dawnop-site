@@ -1,0 +1,90 @@
+use std/io
+use db/db.{config}
+use db/runtime.{with_db}
+use db/sql.{query, ColStr, scalar_int, execute, str_at}
+use site_core/svc/dav_auth.{verify_password}
+
+fn temp_db() -> DbConfig !io = {
+  let path = match io.with_fs_real(() => io.temp_file("", "seed-admin-")) { Ok(p) -> p
+    Err(e) -> panic(e.message) }
+  config(path, "")
+}
+
+const SALT: Bytes = bytes.utf8("0123456789abcdef")
+
+fn stored_hash(db: DbConfig, name: String) -> String !io =
+  match with_db(without_extension(db), () => query("select password_hash from users where username = ?", [PStr(name)], [ColStr])) {
+    Ok(rows) -> str_at(unwrap_or(get(rows, 0), []), 0)
+    Err(m) -> panic(m)
+  }
+
+fn failed[T](r: Result[T, String]) -> Bool = match r { Ok(_) -> false
+  Err(_) -> true }
+
+fn user_count(db: DbConfig) -> Int !io =
+  match with_db(without_extension(db), () => scalar_int("select count(*) from users", [])) {
+    Ok(n) -> n
+    Err(m) -> panic(m)
+  }
+
+test "seed_admin creates the account on an empty database, hashed with bcrypt" {
+  let db = temp_db()
+  assert seed_admin(db, "admin", "correct horse", SALT, 4) == Ok(Created)
+  let h = stored_hash(db, "admin")
+  assert str.starts_with(h, "\$2a\$04\$")
+  assert verify_password("correct horse", h)
+  assert not verify_password("wrong horse", h)
+  assert not str.contains(h, "correct horse")
+}
+
+test "seed_admin on an existing account resets the password and keeps the row" {
+  let db = temp_db()
+  assert seed_admin(db, "admin", "first password", SALT, 4) == Ok(Created)
+  assert seed_admin(db, "admin", "second password", SALT, 4) == Ok(Reset)
+  assert user_count(db) == 1
+  let h = stored_hash(db, "admin")
+  assert verify_password("second password", h)
+  assert not verify_password("first password", h)
+}
+
+test "seed_admin re-enables a disabled admin on reset" {
+  let db = temp_db()
+  assert seed_admin(db, "admin", "first password", SALT, 4) == Ok(Created)
+  let made = with_db(without_extension(db), () => execute("create table auth_account_state(user_id integer primary key, enabled integer not null)", []))
+  assert made == Ok(())
+  let off = with_db(without_extension(db), () => execute("insert into auth_account_state values(1, 0)", []))
+  assert off == Ok(())
+  assert seed_admin(db, "admin", "second password", SALT, 4) == Ok(Reset)
+  let on = with_db(without_extension(db), () => scalar_int("select enabled from auth_account_state where user_id = 1", []))
+  assert on == Ok(1)
+}
+
+test "seed_admin refuses a second differently named account" {
+  let db = temp_db()
+  assert seed_admin(db, "admin", "first password", SALT, 4) == Ok(Created)
+  match seed_admin(db, "other", "second password", SALT, 4) {
+    Ok(_) -> panic("a second account must be refused")
+    Err(m) -> {
+      assert str.contains(m, "another account")
+    }
+  }
+  assert user_count(db) == 1
+}
+
+test "seed_admin refuses empty, short, overlong and placeholder passwords before touching the database" {
+  let db = temp_db()
+  for pw in ["", "short", "change-me", str.repeat("x", 73)] {
+    assert failed(seed_admin(db, "admin", pw, SALT, 4))
+  }
+  # nothing was written, not even the table
+  let none = with_db(without_extension(db), () => query("select name from sqlite_master where name = 'users'", [], [ColStr]))
+  assert none == Ok([])
+  assert seed_admin(db, "admin", str.repeat("x", 72), SALT, 4) == Ok(Created)
+}
+
+test "the password comes from the environment first, then stdin, never nowhere" {
+  assert choose_password(Some("from-env"), Some("from-stdin")) == Ok("from-env")
+  assert choose_password(Some(""), Some("from-stdin")) == Ok("from-stdin")
+  assert choose_password(None, Some("from-stdin")) == Ok("from-stdin")
+  assert choose_password(None, None) == Err("no password: set DAWNOP_ADMIN_PASSWORD or pipe it on stdin")
+}

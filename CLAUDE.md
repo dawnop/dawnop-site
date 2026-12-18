@@ -115,8 +115,8 @@ dawnop-site/
   导航栏 = 固定「首页」+ `nav_visible` 的页面按 `nav_order` 排序。
 
 > 无 Alembic：表结构由 Dawn 的 `--migrate` 与启动时的 `create table if not exists` 建。
-> 本地要从空库开始时没有 Dawn 侧的建管理员脚本（原 `seed_admin.py` 随 FastAPI 退役），
-> 用 `backend-dawn/scripts/contract_fixture.py` 造的固定 fixture 库即可。
+> 建/重置管理员用 Dawn 的 `--seed-admin`（密码走 `DAWNOP_ADMIN_PASSWORD` 或 stdin，见 `deploy/README.md`）；
+> 本地要整库 fixture 用 `backend-dawn/scripts/contract_fixture.py`。
 >
 > 七牛的连通性自检（原 `check_qiniu.py`）与孤儿清理（原 `sweep_qiniu_orphans.py`）依赖 FastAPI
 > 的七牛客户端，已随之退役，Dawn 侧尚无等价物。
@@ -311,6 +311,7 @@ backend-dawn/scripts/native-entry/run.sh # native 单交换、逐字节 wire、�
 python3 backend-dawn/scripts/native-package/package.py build <release> --work <new-work> # S12 私有引擎包；离线单元见 deploy/native-package.md
 backend-dawn/scripts/native-sqlite/run.sh # native handler、SQL 双臂、真实 FTS、BUSY、ASan/LSan
 java -jar backend-dawn/backend-dawn.jar # 跑起来（lib/ 须在 jar 旁边）
+printf '%s\n' "$PW" | java -jar backend-dawn/backend-dawn.jar --seed-admin [username] # 建/重置管理员，密码不进 argv
 python3 backend-dawn/scripts/test_project.py # 独立运行全量白盒单测
 python3 backend-dawn/scripts/test_project.py --check-only # 几秒跑白盒镜像的 dawn check（含未用 import），报错已映射回仓库路径与行号；--self-test 校验映射
 python3 scripts/backup_db_mutants.py --work /tmp/site-backup-controls # 备份两臂先红负控，目录须为空
