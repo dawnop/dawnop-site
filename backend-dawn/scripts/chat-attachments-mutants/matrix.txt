@@ -26,4 +26,5 @@ twin-gets-not-found-before-tx|svc/chat_attach :: finishing an upload that is alr
 complete-ignores-ban|svc/chat_attach :: a source or member banned after it got a slot cannot finish the upload; the slot stays
 policy-drops-detect-mime|svc/chat_attach :: the credential policy names one key; insert-only; the exact size and a short life
 policy-images-sniff-mime|svc/chat_attach :: the credential policy names one key; insert-only; the exact size and a short life
+refresh-unsigned|svc/chat_attach :: deleting the objects of the queue removes the mirror row; the object; the bytes and refreshes the CDN
 refresh-ignores-url-cap|svc/chat_attach :: a destroy of many pictures asks the CDN in requests of at most twenty URLs

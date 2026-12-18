@@ -4559,10 +4559,10 @@
    "deleted_exactly_its_object": true,
    "cdn_refreshed": [
     [
-     "<fake-qiniu>/chat/<key>",
-     "<fake-qiniu>/chat/<key>?imageView2/2/w/480/h/480/format/webp/q/80/strip",
-     "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/webp/q/85/strip",
-     "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/jpg/q/90/strip&attname=mine.jpg"
+     "<fake-qiniu>/chat/<key>?e=<deadline>&token=<signature>",
+     "<fake-qiniu>/chat/<key>?imageView2/2/w/480/h/480/format/webp/q/80/strip&e=<deadline>&token=<signature>",
+     "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/webp/q/85/strip&e=<deadline>&token=<signature>",
+     "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/jpg/q/90/strip&attname=mine.jpg&e=<deadline>&token=<signature>"
     ]
    ],
    "object_left": false,
