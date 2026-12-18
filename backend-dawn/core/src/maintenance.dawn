@@ -38,6 +38,9 @@ pub fn check_schema(db: DbConfig) -> Result[Unit, String] !io =
     let _ = query("select 1 from chat_bans limit 0", [], [ColInt])?
     let _ = query("select 1 from chat_budgets limit 0", [], [ColInt])?
     let _ = query("select 1 from chat_settings limit 0", [], [ColInt])?
+    let _ = query("select attachments from chat_rooms limit 0", [], [ColInt])?
+    let _ = query("select room_id,message_id,member_digest,source_digest,key,mirror_path,name,kind,declared_size,size,mime,width,height,hash,state,created_at,ready_at,removed_at,removed_by,purge_after from chat_attachments limit 0", [], [ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColInt, ColInt, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColInt])?
+    let _ = query("select hash,reason,created_at from chat_blocked_hashes limit 0", [], [ColStr, ColStr, ColInt])?
     Ok(())
   })
 

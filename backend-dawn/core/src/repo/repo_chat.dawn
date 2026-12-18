@@ -8,7 +8,7 @@ use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execut
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
 
-pub type Room = { id: Int, slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], epoch: Int, listed: Bool, state: String, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, seq: Int, reset_seq: Int, last_msg_at: Option[Int], sort_order: Int, created_at: Int, updated_at: Int }
+pub type Room = { id: Int, slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_changed_at: Option[Int], epoch: Int, listed: Bool, state: String, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, seq: Int, reset_seq: Int, last_msg_at: Option[Int], sort_order: Int, created_at: Int, updated_at: Int, attachments: Int }
 
 pub type Message = { id: Int, room_id: Int, seq: Int, kind: String, nick: String, tag: String, body: String, member_digest: String, source_digest: String, client_id: String, created_at: Int, deleted_at: Option[Int], deleted_by: Option[String], removed_body: Option[String], hidden_at: Option[Int] }
 
@@ -62,10 +62,37 @@ pub const LIMITS: List[(String, Int, Int, Int)] = [
   ("join_room_fail_hour", 20, 1, 1000),
   ("join_fail_global_minute", 600, 1, 6000),
   ("join_hash_global_minute", 1200, 1, 2000),
+  # Attachments (svc/chat_attach). `att_enabled` is the master switch and starts off, so the
+  # code ships dark; a room opts in with its own `attachments` mode (0 off, 1 images, 2 images
+  # and files). `att_default_*` are the modes newly created rooms of each kind start with.
+  ("att_enabled", 0, 0, 1),
+  ("att_default_public", 1, 0, 2),
+  ("att_default_password", 2, 0, 2),
+  ("att_per_message", 4, 1, 9),
+  # 20 MiB is the largest original qiniu's synchronous imageView2 will process.
+  ("att_max_image_bytes", 10485760, 1, 20971520),
+  ("att_max_file_bytes", 20971520, 1, 536870912),
+  # Unbound (pending or ready) attachments one member may hold in one room.
+  ("att_pending_per_member", 8, 1, 50),
+  ("att_source_minute", 6, 1, 60),
+  ("att_source_day", 50, 1, 2000),
+  ("att_source_day_bytes", 104857600, 1, 10737418240),
+  ("att_room_day_bytes", 524288000, 1, 53687091200),
+  ("att_global_day", 1000, 1, 100000),
+  ("att_global_day_bytes", 2147483648, 1, 107374182400),
+  ("att_stored_bytes", 5368709120, 1, 107374182400),
+  # Seconds an upload credential lives; the bucket refuses it afterwards.
+  ("att_upload_ttl_s", 600, 60, 3600),
+  # Hours a finished upload may wait for its message before it is collected.
+  ("att_draft_hours", 24, 1, 168),
+  # Days an attachment of a recalled or deleted message stays in the bucket as evidence.
+  ("att_evidence_days", 7, 0, 180),
+  # Longest life of a signed read URL, in hours (deadlines are rounded to the hour).
+  ("att_url_ttl_hours", 2, 1, 12),
 ]
 
-const ROOM_COLS: String = "id,slug,name,topic,kind,pw_hash,pw_changed_at,epoch,listed,state,slowmode_s,retention_days,max_messages,allow_links,seq,reset_seq,last_msg_at,sort_order,created_at,updated_at"
-fn room_cols() -> List[Col] = [ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt]
+const ROOM_COLS: String = "id,slug,name,topic,kind,pw_hash,pw_changed_at,epoch,listed,state,slowmode_s,retention_days,max_messages,allow_links,seq,reset_seq,last_msg_at,sort_order,created_at,updated_at,attachments"
+fn room_cols() -> List[Col] = [ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt, ColInt]
 
 const MSG_COLS: String = "id,room_id,seq,kind,nick,tag,body,member_digest,source_digest,client_id,created_at,deleted_at,deleted_by,removed_body,hidden_at"
 fn msg_cols() -> List[Col] = [ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColStr, ColStr, ColInt]
@@ -82,6 +109,12 @@ const TABLES: List[String] = [
   "create index if not exists chat_bans_digest on chat_bans(digest)",
   "create table if not exists chat_budgets (day integer not null, source text not null, count integer not null, bytes integer not null, minute integer not null, minute_count integer not null, primary key(day, source)) without rowid",
   "create table if not exists chat_settings (key text primary key, value integer not null)",
+  "create table if not exists chat_attachments (id integer primary key autoincrement, room_id integer not null, message_id integer, member_digest text not null, source_digest text not null, key text not null unique, mirror_path text not null, name text not null, kind text not null default '', declared_size integer not null, size integer, mime text not null default '', width integer, height integer, hash text, state text not null, created_at integer not null, ready_at integer, removed_at integer, removed_by text, purge_after integer)",
+  "create index if not exists chat_att_message on chat_attachments(message_id)",
+  "create index if not exists chat_att_state on chat_attachments(state, purge_after)",
+  "create index if not exists chat_att_member on chat_attachments(room_id, member_digest, state)",
+  "create index if not exists chat_att_hash on chat_attachments(hash)",
+  "create table if not exists chat_blocked_hashes (hash text primary key, reason text not null default '', created_at integer not null) without rowid",
 ]
 
 # The one row every installation starts with. `or ignore` keeps an admin's edits
@@ -98,6 +131,9 @@ pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   let has_lookup = scalar_int("select count(*) from pragma_table_info('chat_rooms') where name='pw_lookup'", [])?
   if has_lookup == 0 { execute("alter table chat_rooms add column pw_lookup text", [])? }
   execute("create unique index if not exists chat_rooms_pw_lookup on chat_rooms(pw_lookup) where pw_lookup is not null", [])?
+  # Same for the per-room attachment mode (0 off, 1 images, 2 images and files).
+  let has_att = scalar_int("select count(*) from pragma_table_info('chat_rooms') where name='attachments'", [])?
+  if has_att == 0 { execute("alter table chat_rooms add column attachments integer not null default 0", [])? }
   execute(BOARD, [])?
   Ok(())
 }
@@ -132,7 +168,7 @@ pub fn save_setting(key: String, value: Int) -> Result[Unit, String] !Db !io = {
   Ok(())
 }
 
-fn room_row(r: List[Cell]) -> Room = Room { id = int_at(r, 0), slug = str_at(r, 1), name = str_at(r, 2), topic = str_at(r, 3), kind = str_at(r, 4), pw_hash = opt_str_at(r, 5), pw_changed_at = opt_int_at(r, 6), epoch = int_at(r, 7), listed = bool_at(r, 8), state = str_at(r, 9), slowmode_s = int_at(r, 10), retention_days = opt_int_at(r, 11), max_messages = opt_int_at(r, 12), allow_links = bool_at(r, 13), seq = int_at(r, 14), reset_seq = int_at(r, 15), last_msg_at = opt_int_at(r, 16), sort_order = int_at(r, 17), created_at = int_at(r, 18), updated_at = int_at(r, 19) }
+fn room_row(r: List[Cell]) -> Room = Room { id = int_at(r, 0), slug = str_at(r, 1), name = str_at(r, 2), topic = str_at(r, 3), kind = str_at(r, 4), pw_hash = opt_str_at(r, 5), pw_changed_at = opt_int_at(r, 6), epoch = int_at(r, 7), listed = bool_at(r, 8), state = str_at(r, 9), slowmode_s = int_at(r, 10), retention_days = opt_int_at(r, 11), max_messages = opt_int_at(r, 12), allow_links = bool_at(r, 13), seq = int_at(r, 14), reset_seq = int_at(r, 15), last_msg_at = opt_int_at(r, 16), sort_order = int_at(r, 17), created_at = int_at(r, 18), updated_at = int_at(r, 19), attachments = int_at(r, 20) }
 
 fn msg_row(r: List[Cell]) -> Message = Message { id = int_at(r, 0), room_id = int_at(r, 1), seq = int_at(r, 2), kind = str_at(r, 3), nick = str_at(r, 4), tag = str_at(r, 5), body = str_at(r, 6), member_digest = str_at(r, 7), source_digest = str_at(r, 8), client_id = str_at(r, 9), created_at = int_at(r, 10), deleted_at = opt_int_at(r, 11), deleted_by = opt_str_at(r, 12), removed_body = opt_str_at(r, 13), hidden_at = opt_int_at(r, 14) }
 
@@ -317,11 +353,20 @@ pub fn posted_since(room_id: Int, member_digest: String, body: String, since: In
 
 ## A room as the public sees it. `online` is the long-poll waiter count when the
 ## arm can tell, None (null) when it cannot.
-pub fn room_json(r: Room, max_chars: Int, online: Option[Int]) -> Json = obj([
+pub fn room_json(r: Room, conf: Map[String, Int], online: Option[Int]) -> Json = obj([
   ("slug", jstr(r.slug)), ("name", jstr(r.name)), ("topic", jstr(r.topic)), ("kind", jstr(r.kind)),
   ("state", jstr(r.state)), ("slowmode_s", jint(r.slowmode_s)), ("allow_links", jbool(r.allow_links)),
-  ("max_chars", jint(max_chars)), ("last_msg_at", jopt_int(r.last_msg_at)), ("online", jopt_int(online)),
-])
+  ("max_chars", jint(setting(conf, "max_chars"))), ("last_msg_at", jopt_int(r.last_msg_at)), ("online", jopt_int(online)),
+  ("attachments", jint(attach_mode(r, conf))),
+] ++ attach_limits(r, conf))
+
+## What a room accepts right now: its own mode, or 0 while the master switch is off.
+pub fn attach_mode(r: Room, conf: Map[String, Int]) -> Int = if setting(conf, "att_enabled") == 1 { r.attachments } else { 0 }
+
+# The numbers a client needs to size an attachment before asking; present only while the room takes any.
+fn attach_limits(r: Room, conf: Map[String, Int]) -> List[(String, Json)] =
+  if attach_mode(r, conf) == 0 { [] }
+  else { [("attachment_limits", obj([("per_message", jint(setting(conf, "att_per_message"))), ("max_image_bytes", jint(setting(conf, "att_max_image_bytes"))), ("max_file_bytes", jint(setting(conf, "att_max_file_bytes")))]))] }
 
 ## What a listing shows of a password room: that it exists and nothing about its content.
 pub fn room_stub_json(r: Room) -> Json = obj([("slug", jstr(r.slug)), ("name", jstr(r.name)), ("kind", jstr(r.kind)), ("state", jstr(r.state))])
@@ -408,8 +453,8 @@ pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
 fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
   None -> PNull }
 
-pub fn insert_room(slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_lookup: Option[String], pw_changed_at: Option[Int], listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, now: Int) -> Result[Int, String] !Db !io = {
-  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_lookup,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,created_at,updated_at) values(?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), opt_s(pw_hash), opt_s(pw_lookup), opt_p(pw_changed_at), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(now), PInt(now)])?
+pub fn insert_room(slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_lookup: Option[String], pw_changed_at: Option[Int], listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, attachments: Int, now: Int) -> Result[Int, String] !Db !io = {
+  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_lookup,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,attachments,created_at,updated_at) values(?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), opt_s(pw_hash), opt_s(pw_lookup), opt_p(pw_changed_at), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(attachments), PInt(now), PInt(now)])?
   last_id()
 }
 
@@ -448,7 +493,7 @@ pub fn bump_epoch(id: Int, now: Int) -> Result[Unit, String] !Db !io = {
 
 ## Store the editable fields of a room and advance its cursor so pollers see the change.
 pub fn write_room(r: Room, now: Int) -> Result[Unit, String] !Db !io = {
-  let _n = exec("update chat_rooms set name=?,topic=?,listed=?,state=?,slowmode_s=?,retention_days=?,max_messages=?,allow_links=?,sort_order=?,seq=seq+1,updated_at=? where id=?", [PStr(r.name), PStr(r.topic), PInt(bool_int(r.listed)), PStr(r.state), PInt(r.slowmode_s), opt_p(r.retention_days), opt_p(r.max_messages), PInt(bool_int(r.allow_links)), PInt(r.sort_order), PInt(now), PInt(r.id)])?
+  let _n = exec("update chat_rooms set name=?,topic=?,listed=?,state=?,slowmode_s=?,retention_days=?,max_messages=?,allow_links=?,sort_order=?,attachments=?,seq=seq+1,updated_at=? where id=?", [PStr(r.name), PStr(r.topic), PInt(bool_int(r.listed)), PStr(r.state), PInt(r.slowmode_s), opt_p(r.retention_days), opt_p(r.max_messages), PInt(bool_int(r.allow_links)), PInt(r.sort_order), PInt(r.attachments), PInt(now), PInt(r.id)])?
   Ok(())
 }
 
@@ -474,7 +519,7 @@ pub fn room_admin_json(r: Room, counts: (Int, Int, Int), online: Option[Int]) ->
     ("id", jint(r.id)), ("slug", jstr(r.slug)), ("name", jstr(r.name)), ("topic", jstr(r.topic)), ("kind", jstr(r.kind)),
     ("has_password", jbool(r.pw_hash != None)), ("pw_changed_at", jopt_int(r.pw_changed_at)), ("epoch", jint(r.epoch)), ("listed", jbool(r.listed)), ("state", jstr(r.state)),
     ("slowmode_s", jint(r.slowmode_s)), ("retention_days", jopt_int(r.retention_days)), ("max_messages", jopt_int(r.max_messages)),
-    ("allow_links", jbool(r.allow_links)), ("seq", jint(r.seq)), ("last_msg_at", jopt_int(r.last_msg_at)), ("sort_order", jint(r.sort_order)),
+    ("allow_links", jbool(r.allow_links)), ("attachments", jint(r.attachments)), ("seq", jint(r.seq)), ("last_msg_at", jopt_int(r.last_msg_at)), ("sort_order", jint(r.sort_order)),
     ("created_at", jint(r.created_at)), ("updated_at", jint(r.updated_at)),
     ("messages", jint(n)), ("bytes", jint(bytes)), ("today_messages", jint(today)), ("online", jopt_int(online)),
   ])

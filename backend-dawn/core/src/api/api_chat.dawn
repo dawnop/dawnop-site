@@ -114,13 +114,12 @@ fn listing() -> Result[(List[Room], Map[String, Int]), String] !Db !io = {
 }
 
 # A public room lists in full; a password room only as a stub, whatever its settings.
-fn list_item(r: Room, max_chars: Int) -> Json =
-  if r.kind == "public" { repo_chat.room_json(r, max_chars, None) } else { repo_chat.room_stub_json(r) }
+fn list_item(r: Room, conf: Map[String, Int]) -> Json =
+  if r.kind == "public" { repo_chat.room_json(r, conf, None) } else { repo_chat.room_stub_json(r) }
 
 fn list_rooms(a: Auth) -> Handler = _req => {
   let (rooms, conf) = db(a, () => listing())?
-  let max_chars = repo_chat.setting(conf, "max_chars")
-  let items = map(rooms, r => list_item(r, max_chars))
+  let items = map(rooms, r => list_item(r, conf))
   Ok(reply(obj([("items", JArr(items))])))
 }
 
@@ -128,7 +127,7 @@ fn get_room(a: Auth) -> Handler = req => {
   let slug = fenced(param(req, "slug"))?
   let token = room_token(req)?
   let (r, conf) = open_room(a, slug, token)?
-  Ok(reply(repo_chat.room_json(r, repo_chat.setting(conf, "max_chars"), None)))
+  Ok(reply(repo_chat.room_json(r, conf, None)))
 }
 
 # After this many changed rows the incremental read is not worth replaying:

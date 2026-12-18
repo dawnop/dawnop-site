@@ -1,5 +1,6 @@
 use db/jdbc.{DbConn, open, with_jdbc}
-use json/value.{JObj}
+use json/value.{JObj, JInt, Json}
+use std/map
 
 fn fresh() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
@@ -451,3 +452,53 @@ test "deleting the newest message moves the public last_msg_at back; recalling d
   let _all = map(ms, m => must(with_jdbc(c, () => hide(m.id, "admin", 3200))))
   assert count(c, "select count(*) from chat_rooms where id=1 and last_msg_at is null") == 1
 }
+
+test "schema upgrade adds the attachment tables and the room column to an older database once" {
+  let c = open("jdbc:sqlite::memory:")
+  let _t = must(with_jdbc(c, () => exec("create table chat_rooms (id integer primary key, slug text not null unique, name text not null, topic text not null default '', kind text not null, pw_hash text, pw_changed_at integer, epoch integer not null default 0, listed integer not null default 1, state text not null default 'open', slowmode_s integer not null default 3, retention_days integer, max_messages integer, allow_links integer not null default 1, seq integer not null default 0, reset_seq integer not null default 0, last_msg_at integer, sort_order integer not null default 0, created_at integer not null, updated_at integer not null)", [])))
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values('old','旧房间','public',1,1)", [])))
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert count(c, "select count(*) from pragma_table_info('chat_rooms') where name='attachments'") == 1
+  # existing rows keep working and start with attachments off
+  assert count(c, "select attachments from chat_rooms where slug='old'") == 0
+  assert count(c, "select count(*) from sqlite_master where name in ('chat_attachments','chat_blocked_hashes','chat_att_message','chat_att_state','chat_att_member','chat_att_hash')") == 6
+  match must(with_jdbc(c, () => room_by_slug("old"))) { Some(r) -> { assert r.attachments == 0 }
+    None -> { assert false } }
+}
+
+test "attachment settings ship dark with the design defaults" {
+  let c = fresh()
+  let conf = must(with_jdbc(c, () => settings()))
+  assert setting(conf, "att_enabled") == 0
+  assert setting(conf, "att_default_public") == 1
+  assert setting(conf, "att_default_password") == 2
+  assert setting(conf, "att_per_message") == 4
+  assert setting(conf, "att_max_image_bytes") == 10485760
+  assert setting(conf, "att_max_file_bytes") == 20971520
+  assert setting(conf, "att_evidence_days") == 7
+  assert setting(conf, "att_upload_ttl_s") == 600
+  assert setting(conf, "att_url_ttl_hours") == 2
+  # the board is not opted in
+  match must(with_jdbc(c, () => room_by_slug("board"))) { Some(r) -> { assert r.attachments == 0 }
+    None -> { assert false } }
+}
+
+test "the public room JSON shows the effective attachment mode and limits only while it is on" {
+  let c = fresh()
+  let board = match must(with_jdbc(c, () => room_by_slug("board"))) { Some(r) -> r
+    None -> panic("no board") }
+  let on = Room { ..board, attachments = 2 }
+  # master switch off: whatever the room says, nothing is offered
+  assert field(room_json(on, must(with_jdbc(c, () => settings())), None), "attachment_limits") == None
+  assert field(room_json(on, must(with_jdbc(c, () => settings())), None), "attachments") == Some(JInt(0))
+  put_setting(c, "att_enabled", 1)
+  let conf = must(with_jdbc(c, () => settings()))
+  assert field(room_json(on, conf, None), "attachments") == Some(JInt(2))
+  assert field(room_json(on, conf, None), "attachment_limits") != None
+  assert field(room_json(Room { ..board, attachments = 0 }, conf, None), "attachments") == Some(JInt(0))
+  assert field(room_json(Room { ..board, attachments = 0 }, conf, None), "attachment_limits") == None
+}
+
+fn field(j: Json, k: String) -> Option[Json] = match j { JObj(m) -> map.get(m, k)
+  _ -> None }
