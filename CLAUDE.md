@@ -258,7 +258,7 @@ dawnop-site/
   管理端：`GET /api/chat/admin/attachments`（按房间/状态/类型/成员前缀/来源前缀/哈希筛，分页，行总是写明状态与 `removed_by`，只签仍该被看的）、
   `POST .../attachments/destroy`（`{ids,block?,reason?}`，立即销毁，不等保留期，镜像行无论被挪到哪都删；`block` 同时封该内容哈希并带走同哈希未发送的草稿；
   没有七牛凭据回 503，且先于任何改动）、`GET .../blocked-hashes`、`POST .../blocked-hashes/delete`，消息列表加 `has_attachments` 过滤，统计加附件数与字节。
-  销毁给原消息换新 `seq` 并唤醒房间，在线读者立刻看到附件消失。门禁：`scripts/chat-attachments-mutants/`（15 个变异体，钉住保留期、镜像行、收养、封禁、队列重试与所有权）、
+  销毁给原消息换新 `seq` 并唤醒房间，在线读者立刻看到附件消失。门禁：`scripts/chat-attachments-mutants/`（22 个变异体，钉住保留期、镜像行、收养、封禁、队列重试与所有权）、
   `scripts/check-chat.py` 的槽位分钟额度并发、存量上限并发与清理杀进程重跑，契约在 `contract_chat_attach.py`（qiniu 套）与 `contract_chat.py`（无凭据的 503 与参数校验）。
 - 可视化组件：`GET /api/viz/{slug}`（公开）、`GET /api/viz`（需鉴权，全部）、
   `GET /api/viz/admin/{id}`（需鉴权，单行，编辑页取数）、`POST/PUT/DELETE /api/viz`（需鉴权）。
@@ -393,7 +393,7 @@ backend-dawn/scripts/auth-cache/run.sh                  # 双臂认证、40进�
 # webdav 那套里搬字节的 4 条（get/put/copy/delete file——它跑在无凭据的后端上，
 # 同样的路径由 contract_qiniu.py 在假桶上钉住）。理由逐条写在 golden 的 skipped 里。
 
-# ---- 变异体 harness（十一个共 223 个变异体，CI 里分 18 个并行 job 跑）----
+# ---- 变异体 harness（十一个共 230 个变异体，CI 里分 18 个并行 job 跑）----
 backend-dawn/scripts/fm-ancestor-contract/run.sh              # 全量，本地约 70 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --shard 0/6  # CI 跑的那一片，约 9 分钟
 backend-dawn/scripts/fm-ancestor-contract/run.sh --preflight-only  # 只验锚点，约 1 分钟
@@ -416,7 +416,7 @@ SQLite 五槽缓存的表、语义与验证命令见 `backend-dawn/README.md` �
   `native-entry`（native 单交换）、`download-transport`（nginx 下载协议，stock 与 1.31.3 两条腿）、
   `native-acceptance`（S4/S5/S6/S8 双臂验收，含完整负控、资源实测与 sanitizer；三条腿并行）、
   `native-package`（Ubuntu 22.04 私有引擎包、真 systemd 单元与 O1 混合压力）、`mutants`（**18 个并行分片**，
-  跑十一个变异体 harness 共 223 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
+  跑十一个变异体 harness 共 230 个变异体）、`mutants-complete`（断言各分片并集覆盖全矩阵）、
   `python`（**钉 Python 3.10**，对齐生产 + ruff + 配置默认值比对 + 根 `tests/`，pytest 走 xdist 并行）、`backup-mutants`（备份负控，原为 python job 的末步）、`frontend`（lint/format/build）。
   `client`（Go 客户端 `dawnnet`：gofmt/vet/test → tailcat 端到端 → 五平台交叉编译，产物传 artifact；
   预计约 2-3 分钟，远短于 mutants 分片，只多占一个排队位）。
