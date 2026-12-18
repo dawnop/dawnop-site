@@ -24,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -230,11 +231,186 @@ class Harness:
             f"rc={rc} out={out}",
         )
 
+    # -- --sweep-orphans ---------------------------------------------------------
+
+    def sql(self, db: pathlib.Path, text: str, *params):
+        with sqlite3.connect(db) as con:
+            return con.execute(text, params).fetchall()
+
+    def objects(self) -> set:
+        return set(self.fake_get("/__fake/objects")["keys"])
+
+    def deletes(self) -> list:
+        return [
+            c["key"]
+            for c in self.fake_get("/__fake/calls")["calls"]
+            if c["op"] == "delete"
+        ]
+
+    def sweep(self) -> None:
+        db = self.database("sweep.db", fixture=True)
+        env = self.env_file(db)
+        self.fake_post("/__fake/reset", {})
+        registered = {
+            k for (k,) in self.sql(db, "select key from files where key is not null")
+        }
+        keep = next(iter(registered))
+        now = time.time()
+        old = now - 3 * 86400
+        # ledger: two old unregistered keys, one young one, one old but registered
+        for key, age in (
+            ("orphan-a", old),
+            ("orphan-b", old),
+            ("young-pending", now - 60),
+        ):
+            self.fake_post("/__fake/put", {"key": key, "content": key, "put_time": age})
+            self.sql(
+                db,
+                "insert into pending_uploads values (?, ?, datetime(?, 'unixepoch'))",
+                key,
+                "qiniu://" + key,
+                int(age),
+            )
+        self.sql(
+            db,
+            "insert into pending_uploads values (?, 'qiniu://x', datetime(?, 'unixepoch'))",
+            keep,
+            int(old),
+        )
+        # no ledger row: an old stray (full mode only) and a stray too new to judge
+        self.fake_post(
+            "/__fake/put", {"key": "stray-old", "content": "x", "put_time": old}
+        )
+        self.fake_post(
+            "/__fake/put", {"key": "stray-young", "content": "x", "put_time": now - 60}
+        )
+        before = self.objects()
+        ledger_rows = self.sql(db, "select key from pending_uploads order by key")
+
+        for flags in ((), ("--dry-run",)):
+            self.fake_post("/__fake/calls", {})
+            rc, out = self.cli(env, "--sweep-orphans", *flags)
+            self.check(
+                f"sweep-orphans {' '.join(flags) or '(no flags)'} lists orphans and deletes nothing",
+                rc == 0
+                and "orphan-a" in out
+                and "orphan-b" in out
+                and "dry run" in out
+                and "young-pending" not in out
+                and keep not in out
+                and self.objects() == before
+                and self.deletes() == []
+                and self.sql(db, "select key from pending_uploads order by key")
+                == ledger_rows,
+                f"rc={rc} out={out}",
+            )
+
+        rc, out = self.cli(env, "--sweep-orphans", "--full")
+        self.check(
+            "sweep-orphans --full defaults to a dry run too, listing only old unregistered objects",
+            rc == 0
+            and "stray-old" in out
+            and "orphan-a" in out
+            and "stray-young" not in out
+            and keep not in out
+            and self.objects() == before
+            and self.deletes() == [],
+            f"rc={rc} out={out}",
+        )
+
+        for argv, label in (
+            (("--apply", "--dry-run"), "--apply with --dry-run"),
+            (("--delete",), "an unknown flag"),
+            (("--grace-hours", "0"), "a zero grace period"),
+            (("--grace-hours", "0", "--apply"), "a zero grace period with --apply"),
+        ):
+            rc, out = self.cli(env, "--sweep-orphans", *argv)
+            self.check(
+                f"sweep-orphans rejects {label} with exit 2 and deletes nothing",
+                rc == 2 and self.objects() == before,
+                f"rc={rc} out={out}",
+            )
+
+        slow = self.work / "sweep-slow.env"
+        slow.write_text(
+            env.read_text().replace(
+                "QINIU_TOKEN_EXPIRES=3600", "QINIU_TOKEN_EXPIRES=7200"
+            ),
+            encoding="utf-8",
+        )
+        rc, out = self.cli(slow, "--sweep-orphans", "--apply", "--grace-hours", "1")
+        self.check(
+            "sweep-orphans refuses a grace period shorter than the upload credentials",
+            rc == 2 and "shorter than" in out and self.objects() == before,
+            f"rc={rc} out={out}",
+        )
+
+        rc, out = self.cli(env, "--sweep-orphans", "--apply")
+        left = self.objects()
+        rows = {k for (k,) in self.sql(db, "select key from pending_uploads")}
+        self.check(
+            "sweep-orphans --apply deletes the old unregistered ledger keys and their rows",
+            rc == 0
+            and "orphan-a" not in left
+            and "orphan-b" not in left
+            and sorted(self.deletes()) == ["orphan-a", "orphan-b"]
+            and "orphan-a" not in rows
+            and "orphan-b" not in rows,
+            f"rc={rc} out={out}",
+        )
+        self.check(
+            "sweep-orphans --apply keeps young ledger keys, registered keys and unledgered strays",
+            "young-pending" in left
+            and "young-pending" in rows
+            and registered <= left
+            and {"stray-old", "stray-young"} <= left,
+            f"left={sorted(left)} rows={sorted(rows)}",
+        )
+        self.check(
+            "sweep-orphans --apply clears ledger rows whose key is registered, without deleting it",
+            keep in left and keep not in rows,
+            f"rows={sorted(rows)}",
+        )
+
+        rc, out = self.cli(env, "--sweep-orphans", "--full", "--apply")
+        left = self.objects()
+        self.check(
+            "sweep-orphans --full --apply deletes only old unregistered objects",
+            rc == 0
+            and "stray-old" not in left
+            and "stray-young" in left
+            and "young-pending" in left
+            and registered <= left,
+            f"rc={rc} out={out} left={sorted(left)}",
+        )
+
+        # an empty registry is the signature of the wrong database: refuse
+        self.sql(db, "delete from files")
+        self.fake_post(
+            "/__fake/put", {"key": "would-die", "content": "x", "put_time": old}
+        )
+        rc, out = self.cli(env, "--sweep-orphans", "--full", "--apply")
+        self.check(
+            "sweep-orphans --full refuses a database that registers nothing",
+            rc == 1 and "would-die" in self.objects() and registered <= self.objects(),
+            f"rc={rc} out={out}",
+        )
+
+        rc, out = self.cli(self.env_file(db, qiniu=False), "--sweep-orphans")
+        self.check(
+            "sweep-orphans exits 2 naming the missing settings when qiniu is unconfigured",
+            rc == 2 and "QINIU_BUCKET" in out,
+            f"rc={rc} out={out}",
+        )
+        self.fake_post("/__fake/reset", {})
+
     def run(self, only: str) -> int:
         if only in ("all", "seed"):
             self.seed()
         if only in ("all", "check"):
             self.qiniu_check()
+        if only in ("all", "sweep"):
+            self.sweep()
         self.fake.shutdown()
         print(f"{self.checks - len(self.failures)}/{self.checks} checks passed")
         return 1 if self.failures else 0
