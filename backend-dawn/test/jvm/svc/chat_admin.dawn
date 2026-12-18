@@ -440,8 +440,9 @@ test "a public room gains a password and the default room cannot" {
     }
     Err(_) -> { assert false }
   }
-  assert refused(must(with_jdbc(c, () => set_password(1, pw("hunter22", 1), lk("hunter22"), T0)))) == 409
-  assert refused(must(with_jdbc(c, () => set_password(999, pw("hunter22", 1), lk("hunter22"), T0)))) == 404
+  # a password no other room has, so that only the default-room rule can refuse
+  assert refused(must(with_jdbc(c, () => set_password(1, pw("hunter23", 1), lk("hunter23"), T0)))) == 409
+  assert refused(must(with_jdbc(c, () => set_password(999, pw("hunter23", 1), lk("hunter23"), T0)))) == 404
   assert room_of(c, 1).kind == "public"
   assert room_of(c, 1).pw_hash == None
 }

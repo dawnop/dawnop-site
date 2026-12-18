@@ -773,7 +773,7 @@ fn pstatus(r: Result[JoinedRoom, Refusal]) -> Int = match r { Ok(_) -> 200
 fn pretry(r: Result[JoinedRoom, Refusal]) -> Int = match r { Err(e) -> e.retry
   Ok(_) -> -1 }
 
-test "the right password alone opens its room: slug, name and a token for exactly that row" {
+test "the right password alone opens its room with a token for exactly that row" {
   let c = db()
   let log = spy()
   let r = mk_findable(c, "secret")
@@ -915,7 +915,7 @@ test "password entry: a right guess refunds the fuse and nothing else" {
   assert (tally(c, "join-p:"), tally(c, "join-s:"), tally(c, "join-g"), tally(c, "join-c")) == (2, 2, 1, 2)
 }
 
-test "password entry: the global bcrypt ceiling answers 503 before any hash, hit or miss alike" {
+test "password entry: the global bcrypt ceiling answers 503 before any hash; hit or miss alike" {
   let c = db()
   let log = spy()
   let _r = mk_findable(c, "secret")
