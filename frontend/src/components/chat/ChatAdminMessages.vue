@@ -3,7 +3,7 @@ import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { chatAdmin as api } from '../../api/chatApi'
 import { confirmDanger } from '../../utils/confirm'
-import { fmtDateTime } from '../../utils/format'
+import { fmtDateTime, fmtBytes } from '../../utils/format'
 import { useIsMobile } from '../../composables/useIsMobile'
 import ListPager from '../ListPager.vue'
 import AdminCardList from '../AdminCardList.vue'
@@ -20,7 +20,7 @@ const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
 const selection = ref([])
-const f = ref({ room: '', q: '', source: '', member: '', state: 'all' })
+const f = ref({ room: '', q: '', source: '', member: '', state: 'all', att: 'all' })
 const auto = ref(false)
 let timer = 0
 
@@ -29,6 +29,7 @@ async function load() {
   try {
     const p = { page: page.value, size: SIZE }
     for (const k of ['room', 'q', 'source', 'member']) if (f.value[k]) p[k] = f.value[k].trim()
+    if (f.value.att === '1') p.has_attachments = 1
     const st = f.value.state
     if (st === 'live') p.deleted = 0
     else if (st === 'recalled') Object.assign(p, { deleted: 1, hidden: 0 })
@@ -139,6 +140,47 @@ function msgActions(row) {
   ]
 }
 const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
+
+// ---- 附件 ----
+const safe = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : '')
+const viewer = ref({ show: false, urls: [] })
+function viewImage(a) {
+  const u = safe(a.view_url) || safe(a.thumb_url)
+  if (u) viewer.value = { show: true, urls: [u] }
+}
+const ATT_STATE = {
+  pending: '上传中',
+  ready: '未发送',
+  linked: '正常',
+  removed: '已移除',
+  purging: '销毁中',
+  gone: '已销毁',
+}
+// 镜像路径所在目录，供文件管理器定位；路径形如 chat/<房间>/<年月>/<id>-<名字>
+function fmDir(a) {
+  const p = String(a.fm_path || a.mirror_path || '').replace(/^qiniu:\/\//, '')
+  const i = p.lastIndexOf('/')
+  return i > 0 ? p.slice(0, i) : ''
+}
+const fmLink = (a) => ({ path: '/admin/files', query: { path: fmDir(a) } })
+async function destroy(a, block) {
+  const ok = await confirmDanger(
+    block
+      ? `立即销毁「${a.name}」并拒收相同内容的文件？对象与文件管理里的镜像都会删除，无法恢复。`
+      : `立即销毁「${a.name}」？对象与文件管理里的镜像都会删除，无法恢复。`,
+    block ? '销毁并封禁文件' : '销毁附件',
+    { confirmText: '销毁' },
+  )
+  if (!ok) return
+  try {
+    await api.destroyAttachments([a.id], block)
+    ElMessage.success('已销毁')
+    emit('changed')
+    load()
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
 </script>
 
 <template>
@@ -170,6 +212,10 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
         @keyup.enter="filter"
         @clear="filter"
       />
+      <el-select v-model="f.att" aria-label="附件" @change="filter">
+        <el-option label="全部消息" value="all" />
+        <el-option label="只看带附件" value="1" />
+      </el-select>
       <el-select v-model="f.state" aria-label="状态" @change="filter">
         <el-option label="全部状态" value="all" />
         <el-option label="正常" value="live" />
@@ -208,6 +254,45 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
             >已撤回</el-tag
           >
           <span :class="{ 'cm-gone': row.deleted }">{{ shown(row) }}</span>
+          <div v-if="row.attachments?.length" class="cm-atts">
+            <div v-for="a in row.attachments" :key="a.id" class="cm-att">
+              <button
+                v-if="a.kind === 'image' && safe(a.thumb_url)"
+                type="button"
+                class="cm-thumb"
+                :aria-label="`查看 ${a.name}`"
+                @click="viewImage(a)"
+              >
+                <img :src="safe(a.thumb_url)" :alt="a.name" referrerpolicy="no-referrer" />
+              </button>
+              <span v-else class="cm-thumb cm-thumb-file">{{
+                a.kind === 'image' ? '图' : '文件'
+              }}</span>
+              <div class="cm-att-info">
+                <span class="cm-att-name" :title="a.name">{{ a.name }}</span>
+                <span class="muted"
+                  >{{ fmtBytes(a.size) }} · {{ ATT_STATE[a.state] || a.state || '—'
+                  }}<template v-if="a.removed_by"> · {{ a.removed_by }}</template></span
+                >
+                <span class="cm-att-ops">
+                  <a
+                    v-if="safe(a.download_url)"
+                    :href="safe(a.download_url)"
+                    rel="noopener noreferrer"
+                    referrerpolicy="no-referrer"
+                    >下载</a
+                  >
+                  <RouterLink v-if="fmDir(a)" :to="fmLink(a)" target="_blank"
+                    >在文件管理中打开</RouterLink
+                  >
+                  <template v-if="a.state !== 'gone'">
+                    <button type="button" @click="destroy(a, false)">销毁</button>
+                    <button type="button" @click="destroy(a, true)">销毁并封禁</button>
+                  </template>
+                </span>
+              </div>
+            </div>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="来源" width="92">
@@ -259,6 +344,14 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
         <code>{{ row.source_short }}</code>
       </template>
     </AdminCardList>
+
+    <el-image-viewer
+      v-if="viewer.show"
+      :url-list="viewer.urls"
+      hide-on-click-modal
+      teleported
+      @close="viewer.show = false"
+    />
 
     <div class="cm-foot">
       <el-button
@@ -347,6 +440,68 @@ const shown = (row) => (row.deleted ? row.removed_body || '' : row.body)
 .cm-gone {
   color: var(--muted);
   text-decoration: line-through;
+}
+.cm-atts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.cm-att {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.cm-thumb {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--el-fill-color-light);
+  cursor: zoom-in;
+}
+.cm-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cm-thumb-file {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: default;
+}
+.cm-att-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 12px;
+}
+.cm-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24em;
+}
+.cm-att-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.cm-att-ops a,
+.cm-att-ops button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
 }
 .cm-foot {
   display: flex;

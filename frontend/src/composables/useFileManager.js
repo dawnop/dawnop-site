@@ -26,9 +26,18 @@ import { useTransfers } from './fileManager/useTransfers'
 import { useDragDrop } from './fileManager/useDragDrop'
 import { useContextMenu } from './fileManager/useContextMenu'
 
+function initialDir() {
+  const raw = new URLSearchParams(location.search).get('path') || ''
+  const rel = raw.replace(/^qiniu:\/\//, '').replace(/^\/+|\/+$/g, '')
+  const segs = rel.split('/')
+  return rel && segs.every((x) => x && x !== '.' && x !== '..') ? rel : ''
+}
+
 export function useFileManager() {
   // ---------- 状态 ----------
-  const cwd = ref('') // 当前目录相对路径，''=根
+  // 当前目录相对路径，''=根。可由 ?path= 定位（聊天管理页「在文件管理中打开」），
+  // 接受 qiniu://dir 或 dir，只取规整的相对段，含 .. 或空段则回根。
+  const cwd = ref(initialDir())
   const entries = ref([])
   const loading = ref(false)
   const q = ref('')

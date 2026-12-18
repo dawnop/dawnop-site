@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { splitBody, msgTime, fullTime } from '../../utils/chatText'
+import ChatAttachments from './ChatAttachments.vue'
 
 // 一条消息。正文一律走插值，不用 v-html；链接只认 http/https，且房间允许链接时才渲染成 <a>。
 const props = defineProps({
@@ -9,7 +10,7 @@ const props = defineProps({
   head: Boolean, // 是否显示昵称与时间（同一人 5 分钟内的连续消息只在第一条显示）
   allowLinks: { type: Boolean, default: true },
 })
-defineEmits(['retry', 'discard'])
+defineEmits(['retry', 'discard', 'att-broken'])
 
 const isAdmin = computed(() => props.msg.kind === 'admin')
 const parts = computed(() =>
@@ -45,12 +46,18 @@ const tomb = computed(() => '消息已撤回')
       <time class="msg-time" :title="fullTime(msg.created_at)">{{ msgTime(msg.created_at) }}</time>
     </div>
     <div v-if="msg.deleted" class="msg-bubble msg-tomb">（{{ tomb }}）</div>
-    <div v-else class="msg-bubble">
+    <div v-else-if="msg.body || !msg.attachments?.length" class="msg-bubble">
       <template v-for="(p, i) in parts" :key="i"
         ><a v-if="p.href" :href="p.href" target="_blank" rel="nofollow ugc noopener">{{ p.text }}</a
         ><template v-else>{{ p.text }}</template></template
       >
     </div>
+    <ChatAttachments
+      v-if="!msg.deleted && msg.attachments?.length"
+      class="msg-atts"
+      :attachments="msg.attachments"
+      @broken="(id) => $emit('att-broken', id)"
+    />
     <div v-if="msg.state === 'failed'" class="msg-failed" role="alert">
       <span>发送失败</span>
       <button type="button" @click="$emit('retry', msg)">重试</button>
@@ -138,7 +145,14 @@ const tomb = computed(() => '消息已撤回')
   font-style: italic;
   font-size: 13px;
 }
-.msg-sending .msg-bubble {
+.msg-atts {
+  margin-top: 3px;
+}
+.msg-own .msg-atts {
+  align-items: flex-end;
+}
+.msg-sending .msg-bubble,
+.msg-sending .atts {
   opacity: 0.55;
 }
 .msg-failed {

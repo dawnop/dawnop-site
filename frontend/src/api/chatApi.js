@@ -33,6 +33,25 @@ export const getMessages = async (slug, params, { token, signal } = {}) =>
 export const postMessage = async (slug, body, { key, token } = {}) =>
   (await pub.post(`/rooms/${enc(slug)}/messages`, body, { headers: headers(key, token) })).data
 
+// ---- 附件（设计稿 4.2 / 4.4 / 5.5）----
+// 申请上传位：{name,size,kind_hint} -> 201 {attachment_id,key,token,expires_at}
+export const requestAttachment = async (slug, body, { key, token } = {}) =>
+  (await pub.post(`/rooms/${enc(slug)}/attachments`, body, { headers: headers(key, token) })).data
+// 七牛直传完成后确认：200 回公开形状的附件对象
+export const completeAttachment = async (slug, id, { key, token } = {}) =>
+  (
+    await pub.post(`/rooms/${enc(slug)}/attachments/${id}/complete`, null, {
+      headers: headers(key, token),
+    })
+  ).data
+// 批量换签（最多 100 个 id）：回 [{...附件}] 或 {items:[...]}，失效的是 {id, removed:true}
+export async function signAttachments(slug, ids, { token } = {}) {
+  const r = (
+    await pub.post(`/rooms/${enc(slug)}/attachments/sign`, { ids }, { headers: headers('', token) })
+  ).data
+  return Array.isArray(r) ? r : r?.items || r?.attachments || []
+}
+
 // 入房：成功回 {room_token, expires_at}；403 密码错或房间不存在，429/503 带 Retry-After。
 export const joinRoom = async (slug, password) =>
   (await pub.post(`/rooms/${enc(slug)}/join`, { password })).data
@@ -76,4 +95,6 @@ export const chatAdmin = {
   settings: async () => (await client.get('/chat/admin/settings')).data,
   saveSettings: async (body) => (await client.put('/chat/admin/settings', body)).data,
   stats: async () => (await client.get('/chat/admin/stats')).data,
+  destroyAttachments: async (ids, block = false, reason = '') =>
+    (await client.post('/chat/admin/attachments/destroy', { ids, block, reason })).data,
 }
