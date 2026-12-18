@@ -6,7 +6,10 @@
 use std/str
 use std/bytes
 use db/sql.{Db, PStr, PInt, ColInt, query, exec, int_at, first_row, with_immediate_tx}
-use repo/repo_chat.{Message, Room, setting}
+use std/list
+use repo/repo_chat.{Message, Room, setting, attach_mode}
+use repo/repo_chat_att.{Att}
+use repo/repo_chat_att
 use repo/repo_chat
 use svc/paste
 use util/chat_token
@@ -143,7 +146,37 @@ pub fn post(secret: String, source: String, slug: String, key: String, nick: Str
 ## `post` with a hook that runs after the settings are read and before the write
 ## transaction opens. Only tests pass one: it is where a concurrent writer (an
 ## eviction) would land to prove the token is not judged any earlier than the transaction.
-pub fn post_gapped(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, room_token: String, now: Int, gap: fn() -> Result[Unit, String] !Db !io) -> Result[Result[Posted, Refusal], String] !Db !io = {
+pub fn post_gapped(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, room_token: String, now: Int, gap: fn() -> Result[Unit, String] !Db !io) -> Result[Result[Posted, Refusal], String] !Db !io =
+  post_with(secret, source, slug, key, nick, body, client_id, room_token, [], now, gap)
+
+## Pick the attachments a message may carry: the member's own finished, unbound ones in this
+## room, each still held by the file manager, images only unless the room takes files too.
+## One answer for every way an id can be wrong, so a stranger learns nothing about other rooms' ids.
+fn bound_atts(room: Room, conf: Map[String, Int], digest: String, ids: List[Int]) -> Result[Result[List[Att], Refusal], String] !Db !io = {
+  if len(ids) == 0 { return Ok(Ok([])) }
+  let mode = attach_mode(room, conf)
+  if mode == 0 { return Ok(Err(no(403, "这个房间不能发送附件", 0))) }
+  let bad = no(422, "附件无效或已过期", 0)
+  let distinct = fold(ids, [], (acc: List[Int], i) => if list.contains(acc, i) { acc } else { acc ++ [i] })
+  if len(distinct) != len(ids) || len(ids) > setting(conf, "att_per_message") { return Ok(Err(bad)) }
+  var out: List[Att] = []
+  for id in ids {
+    match repo_chat_att.by_id(id)? {
+      None -> return Ok(Err(bad))
+      Some(a) -> {
+        let mine = a.room_id == room.id && a.member_digest == digest && a.state == "ready" && a.message_id == None
+        if not mine || (mode == 1 && a.kind != "image") || not repo_chat_att.mirrored(a.key)? { return Ok(Err(bad)) }
+        out = out ++ [a]
+      }
+    }
+  }
+  Ok(Ok(out))
+}
+
+## `post` carrying attachment ids (finished uploads of this member, in this room). A message
+## may be attachments only. The attachments are checked and bound in the same transaction
+## that inserts the message, so one attachment can never end up on two messages.
+pub fn post_with(secret: String, source: String, slug: String, key: String, nick: String, body: String, client_id: String, room_token: String, att_ids: List[Int], now: Int, gap: fn() -> Result[Unit, String] !Db !io) -> Result[Result[Posted, Refusal], String] !Db !io = {
   if not chat_token.valid_key(key) { return Ok(Err(no(400, "成员密钥格式无效", 0))) }
   let conf = repo_chat.settings()?
   gap()?
@@ -163,8 +196,9 @@ pub fn post_gapped(secret: String, source: String, slug: String, key: String, ni
       Err(e) -> return Ok(Err(e)) }
     let cid = match validate_client_id(client_id) { Ok(c) -> c
       Err(e) -> return Ok(Err(e)) }
-    let text = match validate_body(body, setting(conf, "max_chars"), setting(conf, "max_links"), room.allow_links) { Ok(t) -> t
-      Err(e) -> return Ok(Err(e)) }
+    let text = if len(att_ids) > 0 && str.trim(body) == "" { "" }
+    else { match validate_body(body, setting(conf, "max_chars"), setting(conf, "max_links"), room.allow_links) { Ok(t) -> t
+      Err(e) -> return Ok(Err(e)) } }
     let size = len(bytes.utf8(text))
     match repo_chat.active_ban(room.id, sdigest, digest, now)? {
       Some(until) -> return Ok(Err(no(403, "你已被禁止在此发言", match until { Some(t) -> t - now
@@ -176,6 +210,8 @@ pub fn post_gapped(secret: String, source: String, slug: String, key: String, ni
       Some(m) -> return Ok(Ok(Posted { message = m, replay = true }))
       None -> { }
     }
+    let atts = match bound_atts(room, conf, digest, att_ids)? { Ok(l) -> l
+      Err(e) -> return Ok(Err(e)) }
     match repo_chat.last_post(room.id, digest)? {
       Some((at, _prev)) -> if room.slowmode_s > 0 && now - at < room.slowmode_s {
         let wait = room.slowmode_s - (now - at)
@@ -186,7 +222,7 @@ pub fn post_gapped(secret: String, source: String, slug: String, key: String, ni
     # An identical message is refused while the earlier one is at most `duplicate_window_s`
     # seconds old (window N refuses through age N, allows at N + 1); 0 turns the check off.
     let dup_window = setting(conf, "duplicate_window_s")
-    if dup_window > 0 && repo_chat.posted_since(room.id, digest, text, now - dup_window)? { return Ok(Err(no(429, "请勿重复发送相同内容", 0))) }
+    if dup_window > 0 && repo_chat_att.posted_same_since(room.id, digest, text, map(atts, a => unwrap_or(a.hash, "")), now - dup_window)? { return Ok(Err(no(429, "请勿重复发送相同内容", 0))) }
     let room_key = "room:${room.id}"
     let srow = budget(day, source_key)?
     let rrow = budget(day, room_key)?
@@ -203,6 +239,9 @@ pub fn post_gapped(secret: String, source: String, slug: String, key: String, ni
     else {
       let tag = chat_token.tag(secret, room.id, digest)
       let m = repo_chat.insert_message(room.id, "msg", nick_ok, tag, text, digest, sdigest, cid, now)?
+      for a in atts {
+        if repo_chat_att.bind(a.id, room.id, digest, m.id)? != 1 { return Err("attachment ${a.id} was not bindable inside the posting transaction") }
+      }
       charge(day, source_key, size, minute)?
       charge(day, room_key, size, minute)?
       charge(day, "global", size, minute)?

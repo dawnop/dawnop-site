@@ -14,6 +14,7 @@ use util/chat_token
 use db/sql.{Db, with_immediate_tx}
 use svc/auth.{Auth, guarded}
 use svc/chat_admin
+use svc/chat_attach
 use svc/chat_admin.{RoomEdit}
 use repo/repo_chat
 use api/api_chat.{db, json_body, refusal}
@@ -272,12 +273,22 @@ fn messages_list(a: Auth) -> Handler = req => guarded(a, req, () => {
   let found = db(a, () => message_page(slug, q, source, member, deleted, hidden, page, size))?
   match found {
     None -> Err(http_error(404, "房间不存在"))
-    Some((total, rows)) -> Ok(json_ok(paginated(total, page, size, map(rows, row => {
+    Some((total, rows)) -> {
+    let now = system_s()
+    let ttl = repo_chat.setting(db(a, () => repo_chat.settings())?, "att_url_ttl_hours")
+    let rendered = db(a, () => chat_attach.for_messages(a.qiniu, map(rows, r => first_of(r)), true, now, ttl))?
+    Ok(json_ok(paginated(total, page, size, map(rows, row => {
       let (m, room_slug) = row
-      repo_chat.message_admin_json(m, room_slug)
+      repo_chat.message_admin_json(m, room_slug, chat_attach.of_message(rendered, m.id))
     }))))
+    }
   }
 })
+
+fn first_of(r: (repo_chat.Message, String)) -> repo_chat.Message = {
+  let (m, _s) = r
+  m
+}
 
 fn room_filter(slug: String) -> Result[Option[Int], String] !Db !io =
   if slug == "" { Ok(Some(0)) }

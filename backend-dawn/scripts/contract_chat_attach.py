@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import struct
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -723,4 +724,248 @@ def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case
             )[0][0],
         },
     )
+
+    print("\n== chat attachments: sending them with a message ==")
+
+    def say(room, body, ids, cid, key=KEY_A, ip=IP_A, room_token=None):
+        payload = {"nick": "n", "body": body, "attachments": ids, "client_id": cid}
+        return call("POST", f"{room}/messages", member(key, ip, room_token), payload)
+
+    def shaped(out):
+        """The parts of a message a golden may pin (ids and times move)."""
+        m = out.get("message", out) if isinstance(out, dict) else {}
+        return {
+            "body": m.get("body"),
+            "attachments": [
+                {k: v for k, v in a.items() if k in ("kind", "name", "removed", "size")}
+                | {"urls": sorted(k for k in a if k.endswith("_url"))}
+                for a in m.get("attachments", [])
+            ]
+            if isinstance(m, dict)
+            else None,
+        }
+
+    def fresh(room, name, content, key, ip, room_token=None):
+        status, _, slot = ask(
+            room, name, len(content), key=key, ip=ip, room_token=room_token
+        )
+        assert status == 201, slot
+        assert upload(slot, content)[0] == 200
+        status, _, done = finish(room, slot["attachment_id"], key, ip, room_token)
+        assert status == 200, done
+        return done
+
+    pic_a = made["picture"][1]
+    status, _, out = say(board, "mine now", [pic_a["id"]], "b3-other", KEY_B, IP_B)
+    g.case("chat.att.bind.someone_elses", {"status": status, "body": norm(out)})
+    status, _, out = say(board, "x", [999999], "b3-ghost", KEY_B, IP_B)
+    g.case("chat.att.bind.unknown_id", {"status": status, "body": norm(out)})
+    status, _, out = say(board, "x", "7", "b3-type", KEY_B, IP_B)
+    g.case("chat.att.bind.bad_type", {"status": status, "body": norm(out)})
+    status, _, out = say(board, "x", list(range(1, 60)), "b3-many", KEY_B, IP_B)
+    g.case("chat.att.bind.too_many_ids", {"status": status, "body": norm(out)})
+    status, _, out = say(board, "", [], "b3-empty", KEY_B, IP_B)
+    g.case("chat.att.bind.nothing_to_say", {"status": status, "body": norm(out)})
+    g.case(
+        "chat.att.bind.refusals_bound_nothing",
+        {
+            "linked": sql(
+                "select count(*) from chat_attachments where message_id is not null"
+            )[0][0]
+        },
+    )
+
+    mine = fresh(board, "mine.png", png(12, 6), KEY_B, IP_B)
+    status, _, posted = say(
+        board, "look at this", [mine["id"], mine["id"]], "b3-dup", KEY_B, IP_B
+    )
+    g.case("chat.att.bind.same_id_twice", {"status": status, "body": norm(posted)})
+    status, _, posted = say(board, "", [mine["id"]], "b3-ok", KEY_B, IP_B)
+    g.case("chat.att.bind.ok", {"status": status, "message": shaped(posted)})
+    msg_id = posted["message"]["id"]
+    g.case(
+        "chat.att.bind.row",
+        {
+            "state": sql(
+                "select state from chat_attachments where id=?", (mine["id"],)
+            )[0][0],
+            "linked_to_it": sql(
+                "select message_id from chat_attachments where id=?", (mine["id"],)
+            )[0][0]
+            == msg_id,
+        },
+    )
+    status, _, again = say(board, "again", [mine["id"]], "b3-again", KEY_B, IP_B)
+    g.case("chat.att.bind.twice", {"status": status, "body": norm(again)})
+    status, _, replay = say(board, "", [mine["id"]], "b3-ok", KEY_B, IP_B)
+    g.case("chat.att.bind.replay", {"status": status, "message": shaped(replay)})
+
+    status, _, page = call(
+        "GET", f"{board}/messages?limit=100", member(KEY_C, "10.0.0.9")
+    )
+    carried = [m for m in page["items"] if m["id"] == msg_id][0]
+    g.case(
+        "chat.att.read.public_message",
+        {"status": status, "message": shaped({"message": carried})},
+    )
+    st, headers, body = get_url(carried["attachments"][0]["thumb_url"])
+    g.case(
+        "chat.att.read.public_thumb_works",
+        {"status": st, "content_type": headers.get("Content-Type")},
+    )
+
+    # one attachment, two racing posts: exactly one message gets it
+    racer = fresh(board, "race.png", png(10, 5), KEY_B, IP_B)
+    status, was = admin("GET", "/api/chat/admin/settings")
+    settings(source_minute=100, room_minute=1000, global_minute=1000)
+    slow = call("GET", board)[2]["slowmode_s"]
+    admin("PUT", "/api/chat/admin/rooms/1", {"slowmode_s": 0})
+    outcomes = []
+
+    def race(n):
+        r = say(board, f"race {n}", [racer["id"]], f"b3-race-{n}", KEY_B, IP_B)
+        outcomes.append(r[0])
+
+    threads = [threading.Thread(target=race, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    admin("PUT", "/api/chat/admin/rooms/1", {"slowmode_s": slow})
+    settings(
+        source_minute=was["source_minute"],
+        room_minute=was["room_minute"],
+        global_minute=was["global_minute"],
+    )
+    g.case(
+        "chat.att.bind.race",
+        {
+            "created": outcomes.count(201),
+            "refused": sorted(o for o in outcomes if o != 201),
+            "bound_once": sql(
+                "select count(*) from chat_attachments where id=? and message_id is not null",
+                (racer["id"],),
+            )[0][0],
+        },
+    )
+
+    # signing: a fresh URL for a live attachment, a bare marker for everything else
+    sign = f"{board}/attachments/sign"
+    status, _, out = call(
+        "POST",
+        sign,
+        member(KEY_C, "10.0.0.9"),
+        {"ids": [mine["id"], pic_a["id"], 999999]},
+    )
+    g.case(
+        "chat.att.sign.live_unsent_unknown",
+        {
+            "status": status,
+            "items": [
+                {
+                    "id_is_asked": i["id"] in (mine["id"], pic_a["id"], 999999),
+                    "removed": i.get("removed", False),
+                    "has_url": "thumb_url" in i,
+                }
+                for i in out["items"]
+            ],
+        },
+    )
+    record("chat.att.sign.not_ints", "POST", sign, member(), {"ids": ["a"]})
+    record("chat.att.sign.too_many", "POST", sign, member(), {"ids": list(range(101))})
+    record(
+        "chat.att.sign.no_such_room",
+        "POST",
+        "/api/chat/rooms/nope/attachments/sign",
+        member(),
+        {"ids": [1]},
+    )
+    status, _, out = call(
+        "POST",
+        f"{vault}/attachments/sign",
+        member(),
+        {"ids": [made["vault_att"][1]["id"]]},
+    )
+    g.case(
+        "chat.att.sign.password_room_without_token",
+        {
+            "status": status,
+            "body": norm(out),
+            "no_signature_anywhere": "token=" not in json.dumps(out),
+        },
+    )
+
+    # a password room: bytes of its files are only signed for a holder of the token
+    vid = made["vault_att"][1]["id"]
+    status, _, posted = say(
+        vault, "the handout", [vid], "b3-vault", KEY_A, IP_A, room_token
+    )
+    g.case(
+        "chat.att.bind.file_in_password_room",
+        {"status": status, "message": shaped(posted)},
+    )
+    status, _, bare = call("GET", f"{vault}/messages", member())
+    g.case(
+        "chat.att.read.vault_without_token",
+        {
+            "status": status,
+            "body": norm(bare),
+            "no_signature_anywhere": "token=" not in json.dumps(bare),
+        },
+    )
+    status, _, held = call("GET", f"{vault}/messages", member(KEY_A, IP_A, room_token))
+    g.case(
+        "chat.att.read.vault_with_token",
+        {
+            "status": status,
+            "has_download_url": "download_url" in json.dumps(held),
+            "has_view_url": "view_url" in json.dumps(held),
+        },
+    )
+    status, _, out = call(
+        "POST",
+        f"{vault}/attachments/sign",
+        member(KEY_A, IP_A, room_token),
+        {"ids": [vid]},
+    )
+    g.case(
+        "chat.att.sign.password_room_with_token",
+        {"status": status, "has_url": "download_url" in out["items"][0]},
+    )
+
+    # the admin sees the bookkeeping; a recalled message loses its files for everyone else
+    status, listing = admin("GET", "/api/chat/admin/messages?size=100")
+    g.case(
+        "chat.att.admin.list",
+        {"status": status, "has_state": "state" in json.dumps(listing)},
+    )
+    status, out = admin("POST", "/api/chat/admin/messages/recall", {"ids": [msg_id]})
+    g.case("chat.att.admin.recall", {"status": status})
+    status, _, page = call(
+        "GET", f"{board}/messages?limit=100", member(KEY_C, "10.0.0.9")
+    )
+    gone = [m for m in page["items"] if m["id"] == msg_id][0]
+    g.case(
+        "chat.att.read.recalled_has_none",
+        {"attachments": gone["attachments"], "deleted": gone["deleted"]},
+    )
+    status, _, out = call(
+        "POST", sign, member(KEY_C, "10.0.0.9"), {"ids": [mine["id"]]}
+    )
+    g.case(
+        "chat.att.sign.recalled_message",
+        {
+            "status": status,
+            "items": [
+                {"removed": i.get("removed"), "has_url": "thumb_url" in i}
+                for i in out["items"]
+            ],
+        },
+    )
+    status, listing = admin("GET", "/api/chat/admin/messages?deleted=1&size=5")
+    g.case(
+        "chat.att.admin.recalled_still_signed",
+        {"status": status, "has_thumb": "thumb_url" in json.dumps(listing)},
+    )
+
     return made

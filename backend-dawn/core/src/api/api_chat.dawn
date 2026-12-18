@@ -252,15 +252,40 @@ fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
   let got = poll(hub, source, room.id, after, if waits { wait_s * 1000 } else { 0 }, repo_chat.setting(conf, "max_waiters"), repo_chat.setting(conf, "max_waiters_per_source"), read, pause_real)?
   match got {
     None -> Err(refusal(chat.gated()))
-    Some(g) -> Ok(reply(obj([
-      ("items", JArr(map(g.page.items, m => repo_chat.message_json(m, false)))),
+    Some(g) -> {
+    # The token was judged against the row just read, so signing the URLs here is allowed.
+    let now = system_s()
+    let rendered = db(a, () => chat_attach.for_messages(a.qiniu, g.page.items, false, now, repo_chat.setting(conf, "att_url_ttl_hours")))?
+    Ok(reply(obj([
+      ("items", JArr(map(g.page.items, m => repo_chat.message_json_with(m, false, chat_attach.of_message(rendered, m.id))))),
       ("cursor", jint(g.page.cursor)), ("more", jbool(g.page.more)), ("more_before", jbool(g.page.more_before)),
       ("reset", jbool(g.page.reset)), ("gap", jbool(g.page.gap)),
       ("waited", jbool(g.waited)), ("retry_ms", jint(g.retry_ms)),
       ("room", obj([("state", JStr(g.room.state)), ("name", JStr(g.room.name)), ("topic", JStr(g.room.topic)), ("slowmode_s", jint(g.room.slowmode_s))])),
     ])))
+    }
   }
 }
+
+const MAX_ATT_IDS: Int = 50
+
+# A list of integer ids under `k`; absent is the empty list.
+fn id_list(m: Map[String, Json], k: String, cap: Int) -> Result[List[Int], HttpError] =
+  match map.get(m, k) {
+    None -> Ok([])
+    Some(JArr(xs)) -> {
+      if len(xs) > cap { return Err(no_store(http_error(422, "${k} 太多"))) }
+      var out: List[Int] = []
+      for x in xs {
+        match x {
+          JInt(n) -> { out = out ++ [n] }
+          _ -> return Err(no_store(http_error(422, "${k} 必须是整数数组")))
+        }
+      }
+      Ok(out)
+    }
+    _ -> Err(no_store(http_error(422, "${k} 必须是整数数组")))
+  }
 
 fn post_message(a: Auth, hub: ChatHub) -> Handler = req => {
   let slug = fenced(param(req, "slug"))?
@@ -271,12 +296,15 @@ fn post_message(a: Auth, hub: ChatHub) -> Handler = req => {
   let text = string(m, "body", "")?
   let cid = string(m, "client_id", "")?
   let token = room_token(req)?
+  let att_ids = id_list(m, "attachments", MAX_ATT_IDS)?
   let now = system_s()
-  match db(a, () => chat.post(a.secret, source, slug, key, nick, text, cid, token, now))? {
+  match db(a, () => chat.post_with(a.secret, source, slug, key, nick, text, cid, token, att_ids, now, () => Ok(())))? {
     Ok(p) -> {
       # After the commit, so a woken poll finds the row; a replay changed nothing.
       if not p.replay { (hub.notify)(p.message.room_id) }
-      let j = obj([("message", repo_chat.message_json(p.message, false)), ("cursor", jint(p.message.seq))])
+      let conf = db(a, () => repo_chat.settings())?
+      let rendered = db(a, () => chat_attach.for_messages(a.qiniu, [p.message], false, now, repo_chat.setting(conf, "att_url_ttl_hours")))?
+      let j = obj([("message", repo_chat.message_json_with(p.message, false, chat_attach.of_message(rendered, p.message.id))), ("cursor", jint(p.message.seq))])
       Ok(plain(json_response(if p.replay { 200 } else { 201 }, j)))
     }
     Err(e) -> Err(refusal(e))
@@ -384,6 +412,20 @@ fn attach_complete(a: Auth, cl: HttpCell) -> Handler =
     }
   })
 
+# POST /api/chat/rooms/{slug}/attachments/sign {ids: [..up to 100]}: fresh URLs for attachments
+# a client already holds ids of (its URLs expired). The reader must pass the room's token check
+# like any read; ids that are not live attachments of this room answer as removed.
+fn attach_sign(a: Auth) -> Handler = req => {
+  let slug = fenced(param(req, "slug"))?
+  let token = room_token(req)?
+  let m = json_body(req)?
+  let ids = id_list(m, "ids", 100)?
+  let (room, conf) = open_room(a, slug, token)?
+  let now = system_s()
+  let items = db(a, () => chat_attach.resign(a.qiniu, room, ids, now, repo_chat.setting(conf, "att_url_ttl_hours")))?
+  Ok(reply(obj([("items", JArr(items))])))
+}
+
 pub fn routes(a: Auth, hub: ChatHub, cl: HttpCell) -> List[Route] = [
   route_get("/api/chat/rooms", list_rooms(a)),
   route_get("/api/chat/rooms/{slug}", get_room(a)),
@@ -392,5 +434,6 @@ pub fn routes(a: Auth, hub: ChatHub, cl: HttpCell) -> List[Route] = [
   body_limit(route_post("/api/chat/rooms/{slug}/join", join_room(a)), 2048),
   body_limit(route_post("/api/chat/join", join_by_password(a)), 2048),
   body_limit(route_post("/api/chat/rooms/{slug}/attachments", attach_slot(a, cl)), 2048),
+  body_limit(route_post("/api/chat/rooms/{slug}/attachments/sign", attach_sign(a)), 2048),
   body_limit(route_post("/api/chat/rooms/{slug}/attachments/{id}/complete", attach_complete(a, cl)), 256),
 ]
