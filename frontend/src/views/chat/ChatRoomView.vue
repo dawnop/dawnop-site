@@ -2,12 +2,24 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, ArrowDown, Lock } from '@element-plus/icons-vue'
-import { useChatRoom } from '../../composables/useChatRoom'
+import {
+  ArrowLeft,
+  ArrowDown,
+  Lock,
+  Paperclip,
+  Close,
+  Document,
+  Warning,
+  RefreshRight,
+} from '@element-plus/icons-vue'
+import { useChatRoom, readToken } from '../../composables/useChatRoom'
+import { useChatAttachments } from '../../composables/useChatAttachments'
 import { identity } from '../../composables/useChatIdentity'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { setTitle } from '../../utils/title'
 import { dayKey, dayLabel } from '../../utils/chatText'
+import { filesFromClipboard, filesFromDrop } from '../../utils/chatAttach'
+import { fmtBytes } from '../../utils/format'
 import ChatMessage from '../../components/chat/ChatMessage.vue'
 import PasswordGate from '../../components/chat/PasswordGate.vue'
 
@@ -30,6 +42,15 @@ let baseTitle = ''
 
 const chat = useChatRoom(slug, { onAppend })
 const room = chat.room
+const att = useChatAttachments({
+  slug,
+  room: () => room.value,
+  token: () => readToken(slug),
+  onGate: () => chat.restart(),
+})
+const fileInput = ref(null)
+const dragging = ref(false)
+let dragDepth = 0
 const locked = computed(() => room.value?.state === 'locked')
 const maxChars = computed(() => room.value?.max_chars || 1000)
 const len = computed(() => [...draft.value].length)
@@ -54,6 +75,15 @@ const rows = computed(() => {
       nick: p.nick,
       tag: own || '',
       body: p.body,
+      attachments: (p.attachments || []).map((a) => ({
+        id: 'l' + a.uid,
+        kind: a.kind,
+        name: a.name,
+        size: a.size,
+        width: a.w,
+        height: a.h,
+        local: a.preview,
+      })),
       created_at: p.created_at,
       deleted: false,
       state: p.state,
@@ -166,7 +196,17 @@ watch(
 // ---- 发送 ----
 async function submit() {
   const text = draft.value.trim()
-  if (!text || overLimit.value || sending.value || cooldown.value > 0 || locked.value) return
+  const hasAtt = att.items.length > 0
+  if (
+    (!text && !hasAtt) ||
+    overLimit.value ||
+    sending.value ||
+    cooldown.value > 0 ||
+    locked.value ||
+    att.uploading.value ||
+    att.hasError.value
+  )
+    return
   let nick = identity.nick
   if (!nick) {
     nick = await identity.askNick()
@@ -175,17 +215,36 @@ async function submit() {
   draft.value = ''
   banText.value = ''
   sending.value = true
-  const done = chat.send(text, nick)
+  const taken = att.take()
+  const done = chat.send(
+    text,
+    nick,
+    undefined,
+    taken.map((a) => ({
+      id: a.id,
+      uid: a.uid,
+      kind: a.kind,
+      name: a.name,
+      size: a.size,
+      w: a.w,
+      h: a.h,
+      preview: a.preview,
+    })),
+  )
   await nextTick()
   scrollBottom()
   const r = await done
   sending.value = false
   if (r.ok) {
+    att.release(taken)
     const s = room.value?.slowmode_s || 0
     if (s > 0) cooldownUntil.value = Date.now() + s * 1000
     return
   }
-  if (r.restore && !draft.value) draft.value = text
+  if (r.restore) {
+    if (!draft.value) draft.value = text
+    att.restore(taken)
+  }
   toastFor(r)
 }
 function toastFor(r) {
@@ -208,10 +267,55 @@ function toastFor(r) {
 function retry(m) {
   const p = chat.pending.value.find((x) => x.client_id === m.client_id)
   if (!p) return
-  chat.send(p.body, p.nick, p.client_id).then((r) => {
+  chat.send(p.body, p.nick, p.client_id, p.attachments).then((r) => {
     if (!r.ok) toastFor(r)
   })
 }
+function addFiles(files, pasted = false) {
+  if (!files.length || locked.value) return
+  for (const n of att.add(files, { pasted })) ElMessage.warning(n)
+}
+function onPaste(e) {
+  const files = filesFromClipboard(e.clipboardData)
+  if (!files.length || !att.enabled.value) return // 纯文本照常粘贴
+  e.preventDefault()
+  addFiles(files, true)
+}
+function onPick(e) {
+  addFiles([...e.target.files])
+  e.target.value = ''
+}
+function hasFiles(e) {
+  return [...(e.dataTransfer?.types || [])].includes('Files')
+}
+function onDragEnter(e) {
+  if (!hasFiles(e) || !att.enabled.value) return
+  dragDepth++
+  dragging.value = true
+}
+function onDragLeave() {
+  if (dragging.value && --dragDepth <= 0) {
+    dragDepth = 0
+    dragging.value = false
+  }
+}
+function onDrop(e) {
+  dragDepth = 0
+  dragging.value = false
+  if (!hasFiles(e)) return
+  const { files, folders } = filesFromDrop(e.dataTransfer)
+  if (folders) ElMessage.warning('不支持文件夹，请选择文件')
+  addFiles(files)
+}
+const canSend = computed(
+  () =>
+    !locked.value &&
+    (!!draft.value.trim() || att.items.length > 0) &&
+    !overLimit.value &&
+    cooldown.value <= 0 &&
+    !att.uploading.value &&
+    !att.hasError.value,
+)
 function onEnter(e) {
   if (isMobile.value || e.shiftKey || e.isComposing || composing.value || e.keyCode === 229) return
   e.preventDefault()
@@ -245,7 +349,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="room tool-panel">
+  <div
+    class="room tool-panel"
+    @dragenter="onDragEnter"
+    @dragover.prevent
+    @dragleave="onDragLeave"
+    @drop.prevent="onDrop"
+  >
     <header class="room-head">
       <RouterLink to="/chat" class="room-back" aria-label="返回房间列表"
         ><el-icon><ArrowLeft /></el-icon
@@ -324,6 +434,7 @@ onBeforeUnmount(() => {
               :allow-links="room?.allow_links !== false"
               @retry="retry"
               @discard="(m) => chat.discard(m.client_id)"
+              @att-broken="chat.resignSoon"
             />
           </template>
         </template>
@@ -334,9 +445,76 @@ onBeforeUnmount(() => {
         <el-icon><ArrowDown /></el-icon>
       </button>
 
+      <div v-if="dragging" class="drop-mask" aria-hidden="true">
+        <span>松开以添加{{ att.mode.value === 1 ? '图片' : '附件' }}</span>
+      </div>
+
       <footer class="composer">
         <p v-if="banText" class="composer-ban" role="alert">{{ banText }}</p>
+        <div v-if="att.items.length" class="tray" aria-label="待发送的附件">
+          <div
+            v-for="it in att.items"
+            :key="it.uid"
+            class="tray-item"
+            :class="{ 'is-err': it.state === 'error', 'is-file': !it.preview }"
+          >
+            <img v-if="it.preview" :src="it.preview" :alt="it.name" class="tray-img" />
+            <span v-else class="tray-file"
+              ><el-icon><Document /></el-icon><i>{{ it.name }}</i></span
+            >
+            <div
+              v-if="it.state === 'uploading'"
+              class="tray-prog"
+              role="progressbar"
+              :aria-valuenow="Math.round(it.progress * 100)"
+            >
+              <span :style="{ width: it.progress * 100 + '%' }"></span>
+            </div>
+            <span v-if="it.state === 'uploading'" class="tray-stage">{{
+              it.stage === '上传中' ? Math.round(it.progress * 100) + '%' : it.stage
+            }}</span>
+            <button
+              v-if="it.state === 'error'"
+              type="button"
+              class="tray-err"
+              :title="it.error"
+              @click="att.retry(it)"
+            >
+              <el-icon><Warning /></el-icon><span>{{ it.error }}</span
+              ><el-icon><RefreshRight /></el-icon>
+            </button>
+            <button
+              type="button"
+              class="tray-x"
+              :aria-label="`移除 ${it.name}`"
+              @click="att.remove(it)"
+            >
+              <el-icon><Close /></el-icon>
+            </button>
+            <span class="tray-size">{{ fmtBytes(it.size) }}</span>
+          </div>
+        </div>
+        <p v-if="att.items.length" class="tray-note">文件名会被其他人看到</p>
         <div class="composer-row">
+          <input
+            ref="fileInput"
+            type="file"
+            multiple
+            hidden
+            :accept="att.accept.value"
+            @change="onPick"
+          />
+          <button
+            v-if="att.enabled.value"
+            type="button"
+            class="composer-att"
+            :disabled="locked || att.full.value"
+            :aria-label="att.mode.value === 1 ? '添加图片' : '添加图片或文件'"
+            :title="att.mode.value === 1 ? '添加图片' : '添加图片或文件'"
+            @click="fileInput.click()"
+          >
+            <el-icon><Paperclip /></el-icon>
+          </button>
           <label class="sr-only" for="chat-input">消息内容</label>
           <el-input
             id="chat-input"
@@ -353,16 +531,12 @@ onBeforeUnmount(() => {
             "
             resize="none"
             @keydown.enter="onEnter"
+            @paste="onPaste"
             @compositionstart="composing = true"
             @compositionend="composing = false"
           />
-          <el-button
-            type="primary"
-            class="composer-send"
-            :disabled="locked || !draft.trim() || overLimit || cooldown > 0"
-            @click="submit"
-          >
-            {{ cooldown > 0 ? `${cooldown} 秒` : '发送' }}
+          <el-button type="primary" class="composer-send" :disabled="!canSend" @click="submit">
+            {{ cooldown > 0 ? `${cooldown} 秒` : att.uploading.value ? '上传中' : '发送' }}
           </el-button>
         </div>
         <p v-if="showCount" class="composer-count" :class="{ over: overLimit }">
@@ -596,6 +770,178 @@ onBeforeUnmount(() => {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+.composer-att {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--container);
+  color: var(--muted);
+  font-size: 17px;
+  cursor: pointer;
+}
+.composer-att:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.composer-att:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tray {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+  overflow-x: auto;
+  padding-top: 6px;
+}
+.tray-item {
+  position: relative;
+  flex: none;
+  width: 84px;
+  height: 84px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--el-fill-color-light);
+}
+.tray-item.is-err {
+  border-color: var(--danger);
+}
+.tray-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.tray-file {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  font-size: 22px;
+  color: var(--accent);
+}
+.tray-file i {
+  font-style: normal;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tray-prog {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(0, 0, 0, 0.18);
+}
+.tray-prog span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+}
+.tray-stage,
+.tray-size {
+  position: absolute;
+  left: 4px;
+  bottom: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.tray-item:has(.tray-stage) .tray-size,
+.tray-item.is-err .tray-size {
+  display: none;
+}
+.tray-err {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--danger);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+  overflow: hidden;
+}
+.tray-err span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tray-x {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 触控目标 28px，视觉小圆点 */
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+.tray-x::before {
+  content: '';
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: -1;
+}
+.tray-note {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.drop-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 10%, var(--container) 88%);
+  color: var(--accent);
+  font-size: 15px;
+  pointer-events: none;
 }
 @media (max-width: 760px) {
   /* 手机：整页铺满，去掉卡片的边框与圆角，输入框贴底 */

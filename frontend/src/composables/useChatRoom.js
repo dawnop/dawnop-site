@@ -3,6 +3,7 @@ import {
   getRoom,
   getMessages,
   postMessage,
+  signAttachments,
   errorText,
   errorStatus,
   retryAfterMs,
@@ -234,7 +235,9 @@ export function useChatRoom(slug, hooks = {}) {
     gated.value = false
     loop()
     roomTimer = setInterval(() => {
-      if (!document.hidden && status.value === 'live') refreshRoom()
+      if (document.hidden || status.value !== 'live') return
+      refreshRoom()
+      resignExpiring()
     }, 60000)
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('online', wake)
@@ -246,6 +249,7 @@ export function useChatRoom(slug, hooks = {}) {
     abort?.abort()
     wake()
     clearInterval(roomTimer)
+    clearTimeout(resignTimer)
     document.removeEventListener('visibilitychange', onVisible)
     window.removeEventListener('online', wake)
     window.removeEventListener('storage', onStorage)
@@ -256,7 +260,10 @@ export function useChatRoom(slug, hooks = {}) {
   }
   function onVisible() {
     if (document.hidden) hiddenSince = Date.now()
-    else wake()
+    else {
+      wake()
+      resignExpiring()
+    }
   }
   // 门禁通过（P2 的 join 之后）或手动「立即重试」
   function restart() {
@@ -296,7 +303,8 @@ export function useChatRoom(slug, hooks = {}) {
 
   // 乐观发送。返回 {ok} 或 {ok:false, error, status, retryAfter, restore}。
   // restore = 被服务端拒绝（慢速、封禁、锁房、不合规）：正文应回到输入框，不留失败气泡。
-  async function send(body, nick, clientId) {
+  // attachments：[{id, ...本地预览用字段}]，只把 id 发给服务端，其余仅用于乐观气泡
+  async function send(body, nick, clientId, attachments = []) {
     const cid = clientId || crypto.randomUUID()
     let item = pending.value.find((p) => p.client_id === cid)
     if (!item) {
@@ -304,6 +312,7 @@ export function useChatRoom(slug, hooks = {}) {
         client_id: cid,
         body,
         nick,
+        attachments,
         created_at: Math.floor(Date.now() / 1000),
         state: 'sending',
         error: '',
@@ -316,7 +325,12 @@ export function useChatRoom(slug, hooks = {}) {
     try {
       const r = await postMessage(
         slug,
-        { nick, body, client_id: cid },
+        {
+          nick,
+          body,
+          client_id: cid,
+          ...(attachments.length ? { attachments: attachments.map((a) => a.id) } : {}),
+        },
         { key: identity.key, token: readToken(slug) },
       )
       pending.value = pending.value.filter((p) => p.client_id !== cid)
@@ -350,6 +364,55 @@ export function useChatRoom(slug, hooks = {}) {
     pending.value = pending.value.filter((p) => p.client_id !== cid)
   }
 
+  // ---- 附件签名换新（设计稿 5.4 / 5.5）----
+  // 消息里的 URL 一两个小时过期。到期前、<img> 出错或标签页久隐后回来时，
+  // 把相关 id 批量交给换签端点，结果按 id 写回消息。同一 id 60 秒内只换一次，防出错循环。
+  const resignedAt = new Map()
+  const resignQueue = new Set()
+  let resignTimer = 0
+  function applySigned(rows) {
+    const byAtt = new Map(rows.filter((r) => r && r.id != null).map((r) => [r.id, r]))
+    if (!byAtt.size) return
+    let changed = false
+    for (const [id, m] of byId) {
+      if (!m.attachments?.some((a) => byAtt.has(a.id))) continue
+      byId.set(id, { ...m, attachments: m.attachments.map((a) => byAtt.get(a.id) || a) })
+      changed = true
+    }
+    if (changed) rebuild()
+  }
+  async function resign(ids) {
+    const t = Date.now()
+    const want = [...new Set(ids)].filter((id) => t - (resignedAt.get(id) || 0) > 60000)
+    for (let i = 0; i < want.length; i += 100) {
+      const part = want.slice(i, i + 100)
+      part.forEach((id) => resignedAt.set(id, t))
+      try {
+        applySigned(await signAttachments(slug, part, { token: readToken(slug) }))
+      } catch (e) {
+        if (errorStatus(e) === 401) toGate()
+      }
+    }
+  }
+  function resignSoon(id) {
+    resignQueue.add(id)
+    clearTimeout(resignTimer)
+    resignTimer = setTimeout(() => {
+      const ids = [...resignQueue]
+      resignQueue.clear()
+      resign(ids)
+    }, 300)
+  }
+  // 快过期（2 分钟内）的附件一并换新
+  function resignExpiring() {
+    const edge = Date.now() / 1000 + 120
+    const ids = []
+    for (const m of list.value)
+      for (const a of m.attachments || [])
+        if (!a.removed && a.urls_expire_at && a.urls_expire_at < edge) ids.push(a.id)
+    if (ids.length) resign(ids)
+  }
+
   return {
     messages,
     pending,
@@ -371,5 +434,6 @@ export function useChatRoom(slug, hooks = {}) {
     loadOlder,
     send,
     discard,
+    resignSoon,
   }
 }

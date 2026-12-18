@@ -10,17 +10,23 @@
 // qiniu-js（约 40KB gz）拖进每个读者都要下载的首屏 chunk。改成真正上传时才加载。
 
 // file: File/Blob；key、token：后端 /upload-token 回的对象 key 与上传凭证；
-// fname：七牛侧记录的原始文件名；onProgress(0..1) 可选。成功 resolve，失败 reject Error。
-export async function directUpload(file, key, token, fname, onProgress) {
+// fname：七牛侧记录的原始文件名；onProgress(0..1) 可选；signal（AbortSignal）可选，中止时
+// 退订上传并 reject 名为 AbortError 的 Error。成功 resolve，失败 reject Error。
+export async function directUpload(file, key, token, fname, onProgress, signal) {
   const qiniuJs = await import('qiniu-js')
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
     const observable = qiniuJs.upload(file, key, token, { fname }, { useCdnDomain: true })
-    observable.subscribe({
+    const sub = observable.subscribe({
       next: (res) => {
         if (onProgress && res?.total) onProgress(res.total.percent / 100)
       },
       error: (err) => reject(new Error(err?.message || '上传失败')),
       complete: () => resolve(),
+    })
+    signal?.addEventListener('abort', () => {
+      sub.unsubscribe()
+      reject(Object.assign(new Error('已取消'), { name: 'AbortError' }))
     })
   })
 }

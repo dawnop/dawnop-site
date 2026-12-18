@@ -14,6 +14,7 @@ import RowActions from '../../components/RowActions.vue'
 
 // 聊天室后台：房间 / 消息 / 封禁三个标签页，站长发言框，额度设置卡片。
 const isMobile = useIsMobile()
+const ATT_MODES = ['关闭', '仅图片', '图片与文件']
 const tab = ref('rooms')
 const stats = ref(null)
 const rooms = ref([])
@@ -72,6 +73,7 @@ const blank = () => ({
   retention_days: null,
   max_messages: null,
   allow_links: true,
+  attachments: 1,
   sort_order: 0,
 })
 const form = ref(blank())
@@ -89,6 +91,8 @@ function genPassword() {
 }
 let listedPassword = false
 let slowPassword = 3
+let attPublic = 1
+let attPassword = 2
 async function openCreate() {
   editing.value = null
   form.value = blank()
@@ -97,6 +101,9 @@ async function openCreate() {
     const st = await api.settings()
     listedPassword = !!st.listed_password
     slowPassword = st.slowmode_password ?? 3
+    attPublic = st.att_default_public ?? 1
+    attPassword = st.att_default_password ?? 2
+    form.value.attachments = attPublic
   } catch {
     listedPassword = false
   }
@@ -106,11 +113,13 @@ function onKind(kind) {
   if (kind === 'password') {
     f.listed = listedPassword
     f.slowmode_s = slowPassword
+    f.attachments = attPassword
     if (!f.slug) f.slug = 'r-' + randomB32(8)
     if (!f.password) f.password = genPassword()
   } else {
     f.listed = true
     f.slowmode_s = 3
+    f.attachments = attPublic
   }
 }
 function openEdit(r) {
@@ -124,6 +133,7 @@ function openEdit(r) {
     retention_days: r.retention_days,
     max_messages: r.max_messages,
     allow_links: r.allow_links,
+    attachments: r.attachments ?? 0,
     sort_order: r.sort_order,
   }
   dialog.value = true
@@ -371,6 +381,9 @@ async function say() {
                 >
               </template>
             </el-table-column>
+            <el-table-column label="附件" width="76">
+              <template #default="{ row }">{{ ATT_MODES[row.attachments ?? 0] }}</template>
+            </el-table-column>
             <el-table-column label="慢速" width="68">
               <template #default="{ row }">{{ row.slowmode_s }}s</template>
             </el-table-column>
@@ -527,6 +540,14 @@ async function say() {
         </el-form-item>
         <el-form-item label="允许链接">
           <el-switch v-model="form.allow_links" />
+        </el-form-item>
+        <el-form-item label="附件">
+          <el-radio-group v-model="form.attachments">
+            <el-radio-button :value="0">关闭</el-radio-button>
+            <el-radio-button :value="1">仅图片</el-radio-button>
+            <el-radio-button :value="2">图片与文件</el-radio-button>
+          </el-radio-group>
+          <span class="field-hint">还需在设置里打开附件总开关</span>
         </el-form-item>
         <el-form-item label="慢速（秒）">
           <el-input-number v-model="form.slowmode_s" :min="0" :max="3600" />
