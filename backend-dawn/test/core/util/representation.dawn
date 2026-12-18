@@ -29,6 +29,12 @@ test "download metadata is exact, bounded and independent of stat" {
       Ok(_) -> { assert false }
     }
   }
+  # Vary: Accept-Encoding alone (what Qiniu sends on text and json) is not an encoding.
+  assert from_head(HeadResp { status = 200, headers = h.headers ++ [("Vary", "Accept-Encoding")] }, "key", 9, "profile", 1800000000) == from_head(h, "key", 9, "profile", 1800000000)
+  match from_head(HeadResp { status = 200, headers = h.headers ++ [("Vary", "Accept-Encoding"), ("Content-Encoding", "gzip")] }, "key", 9, "profile", 1800000000) {
+    Err(_) -> { assert true }
+    Ok(_) -> { assert false }
+  }
   for status in [103, 204, 206, 302, 401, 504] {
     match from_head(HeadResp { status = status, headers = h.headers }, "key", 9, "profile", 1800000000) {
       Err(_) -> { assert true }

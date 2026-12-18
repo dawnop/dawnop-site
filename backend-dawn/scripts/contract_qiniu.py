@@ -217,7 +217,9 @@ def put_policy(upload_token: str) -> dict:
         return {}
 
 
-def spend_upload_token(fake_base, upload_token, key, content):
+def spend_upload_token(
+    fake_base, upload_token, key, content, mime="application/octet-stream"
+):
     """Upload straight to the bucket with a minted token, as the browser does.
 
     /upload-token exists so the bytes never touch this backend, so nothing on the
@@ -232,7 +234,7 @@ def spend_upload_token(fake_base, upload_token, key, content):
     ]
     parts.append(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
-        f'filename="{key}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()
+        f'filename="{key}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
     )
     parts.append(content + f"\r\n--{boundary}--\r\n".encode())
     request = urllib.request.Request(

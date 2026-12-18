@@ -3831,7 +3831,7 @@
     [
      "chat/board/<yyyy-mm>/<id>-截图 1.png",
      78,
-     "application/octet-stream",
+     "image/png",
      0
     ]
    ],
@@ -3949,7 +3949,7 @@
     "kind": "file",
     "name": "讲义.pdf",
     "size": 45,
-    "mime": "application/octet-stream",
+    "mime": "application/pdf",
     "download_url": "<fake-qiniu>/chat/<key>?attname=%E8%AE%B2%E4%B9%89.pdf&e=<deadline>&token=<signature>",
     "urls_expire_at": "<deadline>"
    }
@@ -3958,6 +3958,14 @@
    "status": 200,
    "disposition": "attachment",
    "bytes_match": true
+  },
+  "chat.att.complete.text_txt": {
+   "status": 200,
+   "kind": "file"
+  },
+  "chat.att.complete.text_json": {
+   "status": 200,
+   "kind": "file"
   },
   "chat.att.ask.allowed_file": {
    "status": 201
@@ -4260,7 +4268,7 @@
   },
   "chat.att.admin.attachments": {
    "status": 200,
-   "total": 10,
+   "total": 12,
    "row_fields": [
     "created_at",
     "download_url",
@@ -4335,6 +4343,22 @@
     },
     {
      "kind": "file",
+     "name": "data.json",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
+     "name": "notes.txt",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
      "name": "讲义.pdf",
      "state": "ready",
      "removed_by": null,
@@ -4383,12 +4407,28 @@
   },
   "chat.att.admin.attachments.files": {
    "status": 200,
-   "total": 3,
+   "total": 5,
    "rows": [
     {
      "kind": "file",
      "name": "vault.pdf",
      "state": "linked",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
+     "name": "data.json",
+     "state": "ready",
+     "removed_by": null,
+     "in_file_manager": true,
+     "signed": true
+    },
+    {
+     "kind": "file",
+     "name": "notes.txt",
+     "state": "ready",
      "removed_by": null,
      "in_file_manager": true,
      "signed": true
@@ -4441,7 +4481,7 @@
   },
   "chat.att.admin.attachments.paged": {
    "status": 200,
-   "total": 10,
+   "total": 12,
    "rows": [
     {
      "kind": "",
@@ -4632,7 +4672,7 @@
    "attachments": [
     [
      {
-      "id": 14,
+      "id": 16,
       "removed": true
      }
     ]
@@ -4733,8 +4773,8 @@
     "today_messages",
     "waiters"
    ],
-   "attachments": 9,
-   "attachment_bytes": 638,
+   "attachments": 11,
+   "attachment_bytes": 658,
    "bytes_are_the_rows": true
   },
   "chat.att.admin.messages.has_attachments.with": {

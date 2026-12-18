@@ -12,6 +12,7 @@ marker, never dropped, so a missing field still shows up as a diff.
 import base64
 import hashlib
 import json
+import mimetypes
 import re
 import sqlite3
 import struct
@@ -155,19 +156,33 @@ def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case
         assert status == 200, out
         return out
 
+    declared = {}
+
     def ask(room, name, size, hint=None, key=KEY_A, ip=IP_A, room_token=None):
         body = {"name": name, "size": size}
         if hint:
             body["kind_hint"] = hint
-        return call(
+        out = call(
             "POST",
             f"{room}/attachments",
             member(key, ip, room_token),
             body,
         )
+        if isinstance(out[2], dict) and "key" in out[2]:
+            # what a browser puts on the form part: the type of the file's extension
+            declared[out[2]["key"]] = (
+                mimetypes.guess_type(name)[0] or "application/octet-stream"
+            )
+        return out
 
     def upload(slot, content):
-        status, out = spend(fake_base, slot["token"], slot["key"], content)
+        status, out = spend(
+            fake_base,
+            slot["token"],
+            slot["key"],
+            content,
+            declared.get(slot["key"], "application/octet-stream"),
+        )
         return status, out
 
     def finish(room, att_id, key=KEY_A, ip=IP_A, room_token=None):
@@ -611,6 +626,19 @@ def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case
         },
     )
     made["pdf_att"] = (slot, pdf_out)
+    # text and json: the bucket answers them with Vary: Accept-Encoding, which must not stop
+    # the upload from finishing (the object is fetched with identity encoding)
+    for name, content in (("notes.txt", b"hello chat\n"), ("data.json", b'{"a": 1}\n')):
+        status, _, slot = ask(board, name, len(content), hint="file")
+        upload(slot, content)
+        status_c, _, out = finish(board, slot["attachment_id"])
+        g.case(
+            "chat.att.complete.text_" + name.split(".")[1],
+            {
+                "status": status_c,
+                "kind": out.get("kind") if isinstance(out, dict) else None,
+            },
+        )
     # a file with a type nobody allowed
     status, _, slot = ask(board, "run.zip", 10, hint="file")
     g.case("chat.att.ask.allowed_file", {"status": status})
