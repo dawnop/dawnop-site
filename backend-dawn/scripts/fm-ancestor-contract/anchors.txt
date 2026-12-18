@@ -12,6 +12,7 @@ backend-dawn/core/src/util/jsonread.dawn
 backend-dawn/core/src/util/multipart.dawn
 backend-dawn/core/src/util/paths.dawn
 backend-dawn/scripts/contract_chat.py
+backend-dawn/scripts/contract_chat_attach.py
 backend-dawn/scripts/contract_download.py
 backend-dawn/scripts/contract_edge.py
 backend-dawn/scripts/contract_fixture.py
