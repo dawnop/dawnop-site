@@ -955,7 +955,7 @@ test "password entry: bans are honoured and nothing is counted or hashed" {
   assert calls(log) == 0
 }
 
-test "password entry: a ban from the found room is no oracle; the right password is a charged, hashed miss" {
+test "password entry: a ban from the found room is no oracle; the right password is a charged and hashed miss" {
   let c = db()
   let log = spy()
   let r = mk_findable(c, "secret")
