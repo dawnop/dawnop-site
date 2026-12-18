@@ -5299,7 +5299,7 @@
       "max_messages": null,
       "allow_links": true,
       "seq": 7,
-      "last_msg_at": "<ts>",
+      "last_msg_at": null,
       "sort_order": 0,
       "created_at": "<ts>",
       "updated_at": "<ts>",
@@ -5760,7 +5760,7 @@
       "slowmode_s": 0,
       "allow_links": true,
       "max_chars": 1000,
-      "last_msg_at": "<ts>",
+      "last_msg_at": null,
       "online": "<arm>"
      }
     ]
@@ -5818,7 +5818,7 @@
       "slowmode_s": 0,
       "allow_links": true,
       "max_chars": 1000,
-      "last_msg_at": "<ts>",
+      "last_msg_at": null,
       "online": "<arm>"
      },
      {
@@ -6182,7 +6182,7 @@
       "slowmode_s": 0,
       "allow_links": true,
       "max_chars": 1000,
-      "last_msg_at": "<ts>",
+      "last_msg_at": null,
       "online": "<arm>"
      },
      {
