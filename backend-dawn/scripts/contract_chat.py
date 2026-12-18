@@ -728,6 +728,17 @@ def chat_cases(g, base, token):
             extra,
         )
 
+    def join_pw(name, body, headers=None, extra=(), method="POST"):
+        """Password-only entry: no slug in the path, so a password alone finds its room."""
+        return record(
+            name,
+            method,
+            "/api/chat/join",
+            headers if headers is not None else from_new_ip(),
+            body,
+            extra,
+        )
+
     def seen(token_value):
         h = {"X-Real-IP": IP_A}
         if token_value is not None:
@@ -780,6 +791,21 @@ def chat_cases(g, base, token):
         auth,
         {"slug": "short-pass", "name": "x", "kind": "password", "password": "12345"},
     )
+    # two rooms never share a password: a password alone opens a room
+    record(
+        "chat.admin.pw.create_duplicate_password",
+        "POST",
+        admin + "/rooms",
+        auth,
+        {"slug": "dup-pw", "name": "x", "kind": "password", "password": "secret123"},
+    )
+    record(
+        "chat.admin.pw.change_duplicate_password",
+        "POST",
+        f"{admin}/rooms/{random_id}/password",
+        auth,
+        {"password": "secret123"},
+    )
     record(
         "chat.admin.pw.update_refuses_password",
         "PUT",
@@ -815,6 +841,27 @@ def chat_cases(g, base, token):
     join("chat.join.wrong_password", "night-owls", {"password": "not-the-one"})
     join("chat.join.ok", "night-owls", {"password": "secret123"})
     token1 = issued[-1] if issued else "<none>"
+
+    # entering by password alone: the same refusals, the same bytes for unknown and wrong
+    join_pw("chat.joinpw.not_json", b"{nope")
+    join_pw("chat.joinpw.no_password", {})
+    join_pw("chat.joinpw.password_type", {"password": 5})
+    join_pw("chat.joinpw.empty", {"password": ""})
+    join_pw("chat.joinpw.too_long", {"password": "字" * 129})
+    join_pw("chat.joinpw.bad_source", {"password": "secret123"}, {"X-Real-IP": "not-an-ip"})
+    join_pw(
+        "chat.joinpw.source_twice",
+        {"password": "secret123"},
+        {},
+        [("X-Real-IP", "198.51.100.252"), ("X-Real-IP", "198.51.100.253")],
+    )
+    join_pw("chat.joinpw.method_not_allowed", None, {}, method="GET")
+    join_pw("chat.joinpw.unknown_password", {"password": "nobody-has-this"})
+    join_pw("chat.joinpw.wrong_password", {"password": "secret1234"})
+    join_pw("chat.joinpw.ok", {"password": "secret123"})
+    token_pw = issued[-1] if issued else "<none>"
+    record("chat.joinpw.room_ok", "GET", "/api/chat/rooms/night-owls", seen(token_pw))
+    join_pw("chat.joinpw.ok_random_slug", {"password": "another-pass"})
 
     # what the token opens
     room_path = "/api/chat/rooms/night-owls"
@@ -901,6 +948,15 @@ def chat_cases(g, base, token):
     record("chat.pw.room_after_change", "GET", room_path, seen(token1))
     join("chat.join.old_password", "night-owls", {"password": "secret123"})
     join("chat.join.new_password", "night-owls", {"password": "second-secret"})
+    join_pw("chat.joinpw.old_password", {"password": "secret123"})
+    join_pw("chat.joinpw.new_password", {"password": "second-secret"})
+    record(
+        "chat.admin.pw.change_taken_by_other",
+        "POST",
+        f"{admin}/rooms/{random_id}/password",
+        auth,
+        {"password": "second-secret"},
+    )
     token2 = issued[-1] if issued else "<none>"
     record("chat.pw.room_new_token", "GET", room_path, seen(token2))
     record("chat.admin.pw.evict", "POST", owls + "/evict", auth, {})
@@ -940,6 +996,7 @@ def chat_cases(g, base, token):
         seen(token3),
     )
     join("chat.join.cleared_room", "night-owls", {"password": "second-secret"})
+    join_pw("chat.joinpw.cleared_room", {"password": "second-secret"})
     record("chat.rooms.list_cleared", "GET", "/api/chat/rooms")
     record(
         "chat.admin.pw.set_again",

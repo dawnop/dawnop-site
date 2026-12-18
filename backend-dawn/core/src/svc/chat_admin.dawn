@@ -60,11 +60,24 @@ pub fn valid_password(p: String) -> Bool = {
 ## A generated slug: "r-" and eight Crockford base32 characters from ten random hex digits.
 pub fn random_slug(hex10: String) -> String = "r-" ++ chat_token.slug_tail(hex10)
 
-## Create a room. `pw_hash` is Some for a password room (hashed by the caller, outside the
+fn password_in_use() -> Refusal = no(409, "该密码已被其他房间使用")
+
+# Does another room (not `id`) already own this password lookup? A password alone opens a
+# room, so two rooms must never share one. The unique index is the backstop; this gives the message.
+fn password_taken(lookup: Option[String], id: Int) -> Result[Bool, String] !Db !io =
+  match lookup {
+    Some(l) -> match repo_chat.room_by_lookup(l)? {
+      Some(owner) -> Ok(owner.id != id)
+      None -> Ok(false)
+    }
+    None -> Ok(false)
+  }
+
+## Create a room. `pw_hash` and `pw_lookup` (see chat_token.pw_lookup) are Some for a password room (hashed by the caller, outside the
 ## transaction) and then the defaults come from `listed_password` and `slowmode_password`;
 ## otherwise from `slowmode_public` (public rooms default to listed). Retention and cap are
 ## inherited from the settings when unset.
-pub fn create_room(slug: String, name: String, topic: String, pw_hash: Option[String], listed: Option[Bool], slowmode: Option[Int], retention: Option[Int], max_messages: Option[Int], allow_links: Option[Bool], sort_order: Option[Int], now: Int) -> Result[Result[Room, Refusal], String] !Db !io = {
+pub fn create_room(slug: String, name: String, topic: String, pw_hash: Option[String], pw_lookup: Option[String], listed: Option[Bool], slowmode: Option[Int], retention: Option[Int], max_messages: Option[Int], allow_links: Option[Bool], sort_order: Option[Int], now: Int) -> Result[Result[Room, Refusal], String] !Db !io = {
   if not valid_slug(slug) { return Ok(Err(no(422, "slug 需 3 至 40 位小写字母、数字或连字符，且不以连字符开头或结尾"))) }
   let n = str.trim(name)
   let t = str.trim(topic)
@@ -76,7 +89,8 @@ pub fn create_room(slug: String, name: String, topic: String, pw_hash: Option[St
     match check_fields(n, t, slow, retention, max_messages) { Some(e) -> return Ok(Err(e))
       None -> { } }
     if repo_chat.room_by_slug(slug)? != None { return Ok(Err(no(409, "slug 已被使用"))) }
-    let id = repo_chat.insert_room(slug, n, t, if private { "password" } else { "public" }, pw_hash, if private { Some(now) } else { None }, show, slow, retention, max_messages, unwrap_or(allow_links, true), unwrap_or(sort_order, 0), now)?
+    if password_taken(pw_lookup, 0)? { return Ok(Err(password_in_use())) }
+    let id = repo_chat.insert_room(slug, n, t, if private { "password" } else { "public" }, pw_hash, pw_lookup, if private { Some(now) } else { None }, show, slow, retention, max_messages, unwrap_or(allow_links, true), unwrap_or(sort_order, 0), now)?
     match repo_chat.room_by_id(id)? {
       Some(r) -> Ok(Ok(r))
       None -> Err("created room vanished")
@@ -87,12 +101,13 @@ pub fn create_room(slug: String, name: String, topic: String, pw_hash: Option[St
 ## Set or change (Some) or remove (None) a room password. A new hash carries a new salt, so
 ## the fingerprint inside every outstanding token changes: changing the password evicts
 ## everybody without touching the epoch. Removing it returns the room to public semantics.
-pub fn set_password(id: Int, pw_hash: Option[String], now: Int) -> Result[Result[Room, Refusal], String] !Db !io =
+pub fn set_password(id: Int, pw_hash: Option[String], pw_lookup: Option[String], now: Int) -> Result[Result[Room, Refusal], String] !Db !io =
   with_immediate_tx(() => match repo_chat.room_by_id(id)? {
     None -> Ok(Err(no(404, "房间不存在")))
     Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能设置密码"))) }
+    else if password_taken(pw_lookup, id)? { Ok(Err(password_in_use())) }
     else {
-      repo_chat.set_password(id, pw_hash, now)?
+      repo_chat.set_password(id, pw_hash, pw_lookup, now)?
       match repo_chat.room_by_id(id)? {
         Some(done) -> Ok(Ok(done))
         None -> Err("room vanished")
