@@ -224,6 +224,24 @@ test "an identical message from the same member is refused for a minute" {
   assert status_of(say(c, 2, "same", T0 + 62)) == 201
 }
 
+test "the duplicate window is a setting: 0 allows an immediate repeat; N refuses through age N and allows at N + 1" {
+  let c = db()
+  # window 0 turns the check off, even within the same second
+  set(c, "duplicate_window_s", 0)
+  assert status_of(say(c, 1, "same", T0)) == 201
+  assert status_of(say(c, 1, "same", T0)) == 201
+  # window 10: age 9 and 10 are refused, 11 is allowed (the boundary is inclusive)
+  set(c, "duplicate_window_s", 10)
+  assert status_of(say(c, 1, "again", T0 + 100)) == 201
+  assert status_of(say(c, 1, "again", T0 + 109)) == 429
+  assert status_of(say(c, 1, "again", T0 + 110)) == 429
+  assert status_of(say(c, 1, "again", T0 + 111)) == 201
+  # another member and another room are unaffected inside the window
+  assert status_of(say(c, 2, "again", T0 + 112)) == 201
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values('other','O','public',1,1)", [])))
+  assert status_of(say_as(c, SRC, "other", 1, "again", "", T0 + 112)) == 201
+}
+
 test "the source per-minute ceiling refuses exactly past the limit and resets next minute" {
   let c = db()
   set(c, "source_minute", 3)

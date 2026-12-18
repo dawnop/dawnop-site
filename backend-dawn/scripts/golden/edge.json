@@ -4968,6 +4968,7 @@
     "max_waiters_per_source": 6,
     "max_wait_s": 25,
     "self_delete_minutes": 10,
+    "duplicate_window_s": 60,
     "guest_create": 0,
     "listed_password": 0,
     "join_room_source_minute": 5,

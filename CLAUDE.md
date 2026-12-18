@@ -243,7 +243,7 @@ dawnop-site/
   `util/chat_hub.dawn`（JVM 实现在 app/jvm，native 不等待）；先挂号再查库、等待期间不占连接、写事务提交后才 `notify`。
   管理端 `/api/chat/admin/*`（`api/api_chat_admin.dawn` + `svc/chat_admin.dawn`，需鉴权）：房间增改删（只公开房间）、锁/解锁、清空、
   站长发言（`kind=admin`，不受慢速与额度限制）、撤回/删除消息、按来源/成员封禁（可限时、可连带删近 24 小时消息）、设置 GET/PUT、统计。
-  `scripts/check-chat.py` 测唤醒时延、丢唤醒竞态、等待名额与各档额度恰好放行 N 条，另含密码房的请出/换密码/加密码唤醒（1.5 秒内回 401）、请出后发帖竞争、入房第 1 档与第 5 档恰好放行 N 次、未知房间与错密码 403 逐字节相同；`chat-boundary-mutants`（2 个分片）钉住游标、公开 JSON、挂号顺序、慢速、封禁，以及入房令牌绑定、五档入房额度与退还、请出/换密码的唤醒，共 27 处。
+  `scripts/check-chat.py` 测唤醒时延、丢唤醒竞态、等待名额与各档额度恰好放行 N 条，另含密码房的请出/换密码/加密码唤醒（1.5 秒内回 401）、请出后发帖竞争、入房第 1 档与第 5 档恰好放行 N 次、未知房间与错密码 403 逐字节相同；`chat-boundary-mutants`（2 个分片）钉住游标、公开 JSON、挂号顺序、慢速、封禁，以及入房令牌绑定、五档入房额度与退还、请出/换密码的唤醒，共 28 处。
 - 可视化组件：`GET /api/viz/{slug}`（公开）、`GET /api/viz`（需鉴权，全部）、
   `GET /api/viz/admin/{id}`（需鉴权，单行，编辑页取数）、`POST/PUT/DELETE /api/viz`（需鉴权）。
 - 搜索：`GET /api/search?q=&page=&size=`（公开，只搜 `published=1`，size≤50）→ `{total,page,size,query,items[]}`，
