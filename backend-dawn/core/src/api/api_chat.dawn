@@ -253,16 +253,16 @@ fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
   match got {
     None -> Err(refusal(chat.gated()))
     Some(g) -> {
-    # The token was judged against the row just read, so signing the URLs here is allowed.
-    let now = system_s()
-    let rendered = db(a, () => chat_attach.for_messages(a.qiniu, g.page.items, false, now, repo_chat.setting(conf, "att_url_ttl_hours")))?
-    Ok(reply(obj([
-      ("items", JArr(map(g.page.items, m => repo_chat.message_json_with(m, false, chat_attach.of_message(rendered, m.id))))),
-      ("cursor", jint(g.page.cursor)), ("more", jbool(g.page.more)), ("more_before", jbool(g.page.more_before)),
-      ("reset", jbool(g.page.reset)), ("gap", jbool(g.page.gap)),
-      ("waited", jbool(g.waited)), ("retry_ms", jint(g.retry_ms)),
-      ("room", obj([("state", JStr(g.room.state)), ("name", JStr(g.room.name)), ("topic", JStr(g.room.topic)), ("slowmode_s", jint(g.room.slowmode_s))])),
-    ])))
+      # The token was judged against the row just read, so signing the URLs here is allowed.
+      let now = system_s()
+      let rendered = db(a, () => chat_attach.for_messages(a.qiniu, g.page.items, false, now, repo_chat.setting(conf, "att_url_ttl_hours")))?
+      Ok(reply(obj([
+        ("items", JArr(map(g.page.items, m => repo_chat.message_json_with(m, false, chat_attach.of_message(rendered, m.id))))),
+        ("cursor", jint(g.page.cursor)), ("more", jbool(g.page.more)), ("more_before", jbool(g.page.more_before)),
+        ("reset", jbool(g.page.reset)), ("gap", jbool(g.page.gap)),
+        ("waited", jbool(g.waited)), ("retry_ms", jint(g.retry_ms)),
+        ("room", obj([("state", JStr(g.room.state)), ("name", JStr(g.room.name)), ("topic", JStr(g.room.topic)), ("slowmode_s", jint(g.room.slowmode_s))])),
+      ])))
     }
   }
 }

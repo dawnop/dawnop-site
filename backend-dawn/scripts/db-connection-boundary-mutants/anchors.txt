@@ -6,7 +6,9 @@ backend-dawn/core/src/db/sql.dawn
 backend-dawn/core/src/repo/repo_tag.dawn
 backend-dawn/scripts/check-ffi-boundaries.py
 backend-dawn/test/jvm/db/jdbc.dawn
+backend-dawn/test/jvm/maintenance.dawn
 backend-dawn/test/jvm/repo/repo_drop.dawn
 backend-dawn/test/jvm/repo/repo_fm.dawn
+backend-dawn/test/jvm/svc/chat_attach.dawn
 backend-dawn/test/jvm/svc/drop.dawn
 backend-dawn/test/jvm/svc/net.dawn

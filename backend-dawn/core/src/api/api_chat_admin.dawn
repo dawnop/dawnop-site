@@ -282,13 +282,13 @@ fn messages_list(a: Auth) -> Handler = req => guarded(a, req, () => {
   match found {
     None -> Err(http_error(404, "房间不存在"))
     Some((total, rows)) -> {
-    let now = system_s()
-    let ttl = repo_chat.setting(db(a, () => repo_chat.settings())?, "att_url_ttl_hours")
-    let rendered = db(a, () => chat_attach.for_messages(a.qiniu, map(rows, r => first_of(r)), true, now, ttl))?
-    Ok(json_ok(paginated(total, page, size, map(rows, row => {
-      let (m, room_slug) = row
-      repo_chat.message_admin_json(m, room_slug, chat_attach.of_message(rendered, m.id))
-    }))))
+      let now = system_s()
+      let ttl = repo_chat.setting(db(a, () => repo_chat.settings())?, "att_url_ttl_hours")
+      let rendered = db(a, () => chat_attach.for_messages(a.qiniu, map(rows, r => first_of(r)), true, now, ttl))?
+      Ok(json_ok(paginated(total, page, size, map(rows, row => {
+        let (m, room_slug) = row
+        repo_chat.message_admin_json(m, room_slug, chat_attach.of_message(rendered, m.id))
+      }))))
     }
   }
 })

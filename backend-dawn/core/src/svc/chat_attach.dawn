@@ -410,16 +410,16 @@ fn signable_by_admin(a: Att, present: Bool) -> Bool = a.kind != "" && present &&
 fn urls_of(q: Qiniu, a: Att, deadline: Int) -> List[(String, Json)] =
   if a.kind == "image" {
     [("width", jopt_int(a.width)), ("height", jopt_int(a.height)),
-     ("thumb_url", jstr(url_pair(q, a, THUMB_FOP, deadline))), ("view_url", jstr(url_pair(q, a, VIEW_FOP, deadline))),
-     ("download_url", jstr(url_pair(q, a, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg"), deadline)))]
+      ("thumb_url", jstr(url_pair(q, a, THUMB_FOP, deadline))), ("view_url", jstr(url_pair(q, a, VIEW_FOP, deadline))),
+      ("download_url", jstr(url_pair(q, a, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg"), deadline)))]
   } else {
     [("mime", jstr(a.mime)), ("download_url", jstr(url_pair(q, a, "?attname=" ++ pct_encode(a.name), deadline)))]
   }
 
 fn bookkeeping(a: Att) -> List[(String, Json)] =
   [("room_id", jint(a.room_id)), ("message_id", jopt_int(a.message_id)), ("state", jstr(a.state)), ("hash", jstr(unwrap_or(a.hash, ""))),
-   ("mirror_path", jstr(a.mirror_path)), ("removed_by", match a.removed_by { Some(s) -> jstr(s)
-     None -> json_null() }), ("purge_after", jopt_int(a.purge_after)), ("key_short", jstr(str.slice(a.key, 5, 13)))]
+    ("mirror_path", jstr(a.mirror_path)), ("removed_by", match a.removed_by { Some(s) -> jstr(s)
+      None -> json_null() }), ("purge_after", jopt_int(a.purge_after)), ("key_short", jstr(str.slice(a.key, 5, 13)))]
 
 ## A row of the admin attachment list. Unlike the message view it always says what the row is
 ## (state, who removed it, where the file manager holds it) and signs only while the object
