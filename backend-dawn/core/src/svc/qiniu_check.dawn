@@ -53,7 +53,8 @@ fn fsize_of(body: String) -> Int =
 pub fn check_qiniu(q: Qiniu, key: String, payload: String) -> List[Step] !Upstream !io = {
   let want = len(bytes.utf8(payload))
   match upload_text(q, key, payload, "text/plain", now_s() + q.expires) {
-    Err(m) -> [step("upload", false, scrub(q, "", m))]
+    # a failed upload may still have landed, so the delete is attempted anyway
+    Err(m) -> [step("upload", false, scrub(q, "", m))] ++ cleanup(q, key)
     Ok(_) -> {
       let walked = after_upload(q, key, payload, want)
       let gone = cleanup(q, key)

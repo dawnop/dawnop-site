@@ -90,12 +90,13 @@ test "a stat size that disagrees with the upload fails the check, and the object
   assert str.contains(test_support.log_read(seen), "del;")
 }
 
-test "a refused upload stops at the first step and deletes nothing" {
+test "a refused upload stops the walk but still tries to delete what may have landed" {
   let seen = test_support.log_new()
   let steps = with_bucket(seen, Stub { ..good(), upload_status = 401 }, () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
-  assert names(steps) == ["upload"]
+  assert names(steps) == ["upload", "delete"]
+  assert failed_names(steps) == ["upload"]
   assert not passed(steps)
-  assert test_support.log_read(seen) == "put;"
+  assert test_support.log_read(seen) == "put;del;stat;"
 }
 
 test "an object that survives its delete fails the check" {
