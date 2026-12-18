@@ -161,7 +161,7 @@ test "an image-only room signs its credential for pictures only" {
 
 test "every refusal before the budgets writes nothing at all" {
   let c = db()
-  let mkpw = must(with_jdbc(c, () => repo_chat.insert_room("vault", "v", "", "password", Some("stub-hash"), Some(1000), false, 0, None, None, true, 0, 2, 1000)))
+  let mkpw = must(with_jdbc(c, () => repo_chat.insert_room("vault", "v", "", "password", Some("stub-hash"), None, Some(1000), false, 0, None, None, true, 0, 2, 1000)))
   assert mkpw > 1
   let go = (slug: String, name: String, size: Int, hint: String, configured: Bool) => code(ask_in(c, SRC, slug, 1, name, size, hint, "chat/x", configured, T0))
   # an unknown room and a password room without a token are one answer
