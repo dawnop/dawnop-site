@@ -578,3 +578,35 @@ test "a database from before the lookup gains the column and the index, and keep
   assert n(c, "select count(*) from chat_rooms where slug='old-room' and pw_lookup is null") == 1
   assert n(c, "select count(*) from pragma_index_list('chat_rooms') where name='chat_rooms_pw_lookup' and \"unique\"=1 and partial=1") == 1
 }
+
+test "a new room takes its attachment mode from the setting of its kind unless one is given" {
+  let c = db()
+  match made(c, "att-default") { Ok(r) -> { assert r.attachments == 1 }
+    Err(_) -> { assert false } }
+  must(with_jdbc(c, () => repo_chat.save_setting("att_default_public", 0)))
+  match made(c, "att-off") { Ok(r) -> { assert r.attachments == 0 }
+    Err(_) -> { assert false } }
+  match must(with_jdbc(c, () => create_room("att-pw", "x", "", pw("hunter22", 1), lk("hunter22"), None, None, None, None, None, None, None, T0))) { Ok(r) -> { assert r.attachments == 2 }
+    Err(_) -> { assert false } }
+  match must(with_jdbc(c, () => create_room("att-given", "x", "", None, None, None, None, None, None, None, None, Some(2), T0))) { Ok(r) -> { assert r.attachments == 2 }
+    Err(_) -> { assert false } }
+  assert refused(must(with_jdbc(c, () => create_room("att-bad", "x", "", None, None, None, None, None, None, None, None, Some(3), T0)))) == 422
+}
+
+test "a room edit changes the attachment mode within 0 to 2 and the JSON shows it" {
+  let c = db()
+  let r = match made(c, "att-edit") { Ok(r) -> r
+    Err(_) -> panic("create") }
+  match must(with_jdbc(c, () => update_room(r.id, RoomEdit { ..no_edit(), attachments = Some(2) }, T0 + 1))) {
+    Ok(u) -> {
+      assert u.attachments == 2
+      match repo_chat.room_admin_json(u, (0, 0, 0), None) {
+        JObj(m) -> { assert map.get(m, "attachments") == Some(JInt(2)) }
+        _ -> { assert false }
+      }
+    }
+    Err(_) -> { assert false }
+  }
+  assert refused(must(with_jdbc(c, () => update_room(r.id, RoomEdit { ..no_edit(), attachments = Some(-1) }, T0 + 2)))) == 422
+  assert refused(must(with_jdbc(c, () => update_room(r.id, RoomEdit { ..no_edit(), attachments = Some(3) }, T0 + 2)))) == 422
+}

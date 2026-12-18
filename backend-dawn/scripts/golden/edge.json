@@ -5797,7 +5797,8 @@
     "allow_links": true,
     "max_chars": 1000,
     "last_msg_at": null,
-    "online": "<arm>"
+    "online": "<arm>",
+    "attachments": 0
    }
   },
   "chat.joinpw.ok_random_slug": {
