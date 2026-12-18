@@ -12,9 +12,16 @@ purge-failure-marks-gone|svc/chat_attach :: a destroy whose object delete fails 
 gone-keeps-stored-bytes|svc/chat_attach :: a file the owner moved out of chat/ is theirs: cleanup keeps the row and the object,svc/chat_attach :: an object that cannot be deleted stays queued and is deleted by a later pass,svc/chat_attach :: deleting the objects of the queue removes the mirror row; the object; the bytes and refreshes the CDN,svc/chat_attach :: destroying an attachment now deletes the mirror row and the object at once and tells live readers
 destroy-requeues-gone|svc/chat_attach :: destroying an attachment now deletes the mirror row and the object at once and tells live readers
 destroy-skips-live-readers|svc/chat_attach :: destroying an attachment now deletes the mirror row and the object at once and tells live readers
-ban-not-enforced|svc/chat_attach :: bytes whose content hash is banned are refused when the upload is finished; and the object is removed
+ban-not-enforced|svc/chat_attach :: a hash banned while the object was being inspected is refused inside the publishing transaction,svc/chat_attach :: bytes whose content hash is banned are refused when the upload is finished; and the object is removed
 ban-skips-unsent-twins|svc/chat_attach :: destroying a recalled attachment skips the evidence period; and an unsent twin of banned bytes goes with it
 ban-not-recorded|svc/chat_attach :: destroying a recalled attachment skips the evidence period; and an unsent twin of banned bytes goes with it
 owner-list-signs-queued|svc/chat_attach :: a destroy whose object delete fails keeps the ban and leaves the row queued for cleanup,svc/chat_attach :: an owner's row always says what it is and signs only what is still meant to be looked at
-complete-ignores-owner|svc/chat_attach :: an attachment is finished once; and only by the member who asked for it,svc/chat_attach :: only the member who asked can finish an upload; and a size other than the declared one is refused
+complete-ignores-owner|svc/chat_attach :: a twin of the call that won gets the winner's row back; nothing is written or discarded or counted twice,svc/chat_attach :: an attachment is finished once; and only by the member who asked for it,svc/chat_attach :: only the member who asked can finish an upload; and a size other than the declared one is refused
 send-ignores-room|svc/chat_attach :: an attachment finished in one room cannot be sent in another
+ban-rechecked-outside-tx-only|svc/chat_attach :: a hash banned while the object was being inspected is refused inside the publishing transaction
+send-ignores-hash-ban|svc/chat_attach :: a hash banned after the upload finished cannot be sent in a message
+discard-takes-finished-rows|svc/chat_attach :: a rejected slot is dropped with its ledger entry; a ready one is not
+twin-gets-not-found-in-tx|svc/chat_attach :: an attachment is finished once; and only by the member who asked for it,svc/chat_attach :: a twin of the call that won gets the winner's row back; nothing is written or discarded or counted twice
+twin-gets-not-found-before-tx|svc/chat_attach :: finishing an upload that is already finished answers with the finished row and judges nothing
+complete-ignores-ban|svc/chat_attach :: a source or member banned after it got a slot cannot finish the upload; the slot stays
+policy-drops-detect-mime|svc/chat_attach :: the credential policy names one key; insert-only; the exact size and a short life

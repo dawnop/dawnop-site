@@ -262,7 +262,7 @@ fn json_int(body: String, field: String) -> Int =
   }
 
 # The ready check that comes before any upstream call: the room, the caller's own pending row.
-fn complete_pre(secret: String, slug: String, member_key: String, room_token: String, id: Int, now: Int) -> Result[Result[(Room, Att), Refusal], String] !Db !io = {
+fn complete_pre(secret: String, source: String, slug: String, member_key: String, room_token: String, id: Int, now: Int) -> Result[Result[(Room, Att), Refusal], String] !Db !io = {
   if not chat_token.valid_key(member_key) { return Ok(Err(no(400, "成员密钥格式无效", 0))) }
   let conf = repo_chat.settings()?
   let digest = chat_token.member_digest(secret, member_key)
@@ -272,8 +272,16 @@ fn complete_pre(secret: String, slug: String, member_key: String, room_token: St
   }
   if not admitted_to(secret, room, room_token, now) { return Ok(Err(gated())) }
   if attach_mode(room, conf) == 0 { return Ok(Err(no(403, "这个房间不能发送附件", 0))) }
+  # A source or member banned after getting its slot may not finish the upload.
+  match repo_chat.active_ban(room.id, chat_token.source_digest(secret, source), digest, now)? {
+    Some(until) -> return Ok(Err(no(403, "你已被禁止在此发言", match until { Some(t) -> t - now
+      None -> 0 })))
+    None -> { }
+  }
+  # An upload already finished by this member is answered with the finished row (a retry or a
+  # concurrent twin of the call that won); it is never judged again, never discarded.
   match repo_chat_att.by_id(id)? {
-    Some(att) -> if att.room_id == room.id && att.member_digest == digest && att.state == "pending" { Ok(Ok((room, att))) }
+    Some(att) -> if att.room_id == room.id && att.member_digest == digest && (att.state == "pending" || att.state == "ready" || att.state == "linked") { Ok(Ok((room, att))) }
     else { Ok(Err(not_found())) }
     None -> Ok(Err(not_found()))
   }
@@ -313,10 +321,11 @@ fn bucket_stat(a: Auth, key: String) -> Result[Result[Stat, Refusal], String] !U
 ## POST .../attachments/{id}/complete: judge what actually arrived and publish it. Nothing the
 ## client said is used. A refusal removes the row, its ledger entry and the object; a failure
 ## (database, bucket) keeps the pending row so the call can be repeated.
-pub fn complete(a: Auth, slug: String, member_key: String, room_token: String, id: Int, now: Int) -> Result[Result[Att, Refusal], String] !Upstream !io = {
-  let pre = with_db(a.db, () => complete_pre(a.secret, slug, member_key, room_token, id, now))?
+pub fn complete(a: Auth, source: String, slug: String, member_key: String, room_token: String, id: Int, now: Int) -> Result[Result[Att, Refusal], String] !Upstream !io = {
+  let pre = with_db(a.db, () => complete_pre(a.secret, source, slug, member_key, room_token, id, now))?
   let (room, att) = match pre { Err(e) -> return Ok(Err(e))
     Ok(p) -> p }
+  if att.state != "pending" { return Ok(Ok(att)) }
   let conf = with_db(a.db, () => repo_chat.settings())?
   let mode = attach_mode(room, conf)
   let st = match bucket_stat(a, att.key)? { Err(e) -> return Ok(Err(e))
@@ -356,7 +365,13 @@ fn complete_tx(secret: String, member_key: String, att: Att, verdict: Verdict, s
     Some(r) -> r
     None -> return Ok(Err(not_found()))
   }
-  if fresh.state != "pending" || fresh.member_digest != digest { return Ok(Err(not_found())) }
+  if fresh.member_digest != digest { return Ok(Err(not_found())) }
+  # The twin that lost the race gets the winner's row, unchanged: nothing is written or discarded.
+  if fresh.state == "ready" || fresh.state == "linked" { return Ok(Ok(fresh)) }
+  if fresh.state != "pending" { return Ok(Err(not_found())) }
+  # The ban list is judged again inside the transaction: a hash banned while the object was
+  # being inspected must not slip through.
+  if repo_chat_att.blocked(st.hash)? { return Ok(Err(no(422, "该文件不允许发送", 0))) }
   repo_chat_att.insert_mirror(att.mirror_path, att.key, mime, st.size, representation)?
   let _l = exec("delete from pending_uploads where key=?", [PStr(att.key)])?
   let n = repo_chat_att.mark_ready(att.id, verdict.kind, st.size, mime, verdict.width, verdict.height, st.hash, now)?

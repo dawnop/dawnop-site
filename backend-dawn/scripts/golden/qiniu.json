@@ -3850,9 +3850,18 @@
    ]
   },
   "chat.att.complete.twice": {
-   "status": 404,
+   "status": 200,
    "body": {
-    "detail": "附件不存在或已完成"
+    "id": 1,
+    "kind": "image",
+    "name": "截图 1.png",
+    "size": 78,
+    "width": 16,
+    "height": 8,
+    "thumb_url": "<fake-qiniu>/chat/<key>?imageView2/2/w/480/h/480/format/webp/q/80/strip&e=<deadline>&token=<signature>",
+    "view_url": "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/webp/q/85/strip&e=<deadline>&token=<signature>",
+    "download_url": "<fake-qiniu>/chat/<key>?imageView2/2/w/2048/h/2048/format/jpg/q/90/strip&attname=%E6%88%AA%E5%9B%BE%201.jpg&e=<deadline>&token=<signature>",
+    "urls_expire_at": "<deadline>"
    }
   },
   "chat.att.read.urls_work": {

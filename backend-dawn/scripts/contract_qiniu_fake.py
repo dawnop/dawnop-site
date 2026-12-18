@@ -30,7 +30,8 @@ date and inside a day, so a token that cannot be spent cannot pass. The two
 limits the drop links put in a policy are enforced as the real bucket does:
 `fsizeLimit` refuses a larger upload with 413, `insertOnly` refuses an
 upload to a key that already holds an object with 614, and `mimeLimit`
-("image/*") refuses bytes that do not sniff as an image with 403. What it does
+("image/*") refuses an upload that is not an image with 403 (judged on the
+sniffed bytes when the policy says `detectMime`:1, else on the form's type). What it does
 not model — regions, quotas, rate limits, real 612/631 taxonomy beyond the two
 codes the backend branches on — is exactly the part a golden could not pin
 against the live bucket either.
@@ -537,8 +538,16 @@ class Handler(BaseHTTPRequestHandler):
                 op="upload", key=key, outcome="fsize-limit", size=len(content)
             )
             return self._qiniu_error(413, "request entity too large")
-        # mimeLimit is judged on the sniffed bytes, not on the form's Content-Type.
-        if policy.get("mimeLimit") == "image/*" and _image_info(content) is None:
+        # mimeLimit is judged on the sniffed bytes only when the policy asks for
+        # detectMime=1; otherwise (as at the real bucket) on the form's Content-Type.
+        if policy.get("mimeLimit") == "image/*":
+            if policy.get("detectMime") == 1:
+                is_image = _image_info(content) is not None
+            else:
+                is_image = (mime or "").lower().startswith("image/")
+        else:
+            is_image = True
+        if not is_image:
             self.bucket.log(op="upload", key=key, outcome="mime-limit")
             return self._qiniu_error(403, "limited mimeType: this file is not an image")
         if policy.get("insertOnly") == 1 and key in self.bucket.objects:

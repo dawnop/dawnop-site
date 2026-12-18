@@ -80,10 +80,57 @@ MUTANTS = {
         "Some(_room) -> { }",
     ),
     # ---- the hash ban ----
-    "ban-not-enforced": (
+    "ban-not-enforced": [
+        (
+            SVC,
+            "if with_db(a.db, () => repo_chat_att.blocked(st.hash))? {",
+            "if false && with_db(a.db, () => repo_chat_att.blocked(st.hash))? {",
+        ),
+        (
+            SVC,
+            "if repo_chat_att.blocked(st.hash)? {",
+            "if false && repo_chat_att.blocked(st.hash)? {",
+        ),
+    ],
+    # The transaction's own look at the ban list (a hash banned while the object was inspected).
+    "ban-rechecked-outside-tx-only": (
         SVC,
-        "if with_db(a.db, () => repo_chat_att.blocked(st.hash))? {",
-        "if false && with_db(a.db, () => repo_chat_att.blocked(st.hash))? {",
+        "if repo_chat_att.blocked(st.hash)? {",
+        "if false && repo_chat_att.blocked(st.hash)? {",
+    ),
+    # A hash banned after the upload finished still travels in a message.
+    "send-ignores-hash-ban": (
+        "src/svc/chat.dawn",
+        "Some(h) -> if repo_chat_att.blocked(h)? {",
+        "Some(h) -> if false && repo_chat_att.blocked(h)? {",
+    ),
+    # ---- finishing twice ----
+    "discard-takes-finished-rows": (
+        REPO,
+        "state='pending' and message_id is null",
+        "state in ('pending','ready') and message_id is null",
+    ),
+    "twin-gets-not-found-in-tx": (
+        SVC,
+        'if fresh.state == "ready" || fresh.state == "linked" { return Ok(Ok(fresh)) }',
+        'if fresh.state == "ready" || fresh.state == "linked" { return Ok(Err(not_found())) }',
+    ),
+    "twin-gets-not-found-before-tx": (
+        SVC,
+        'att.state == "pending" || att.state == "ready" || att.state == "linked") { Ok(Ok((room, att))) }',
+        'att.state == "pending") { Ok(Ok((room, att))) }',
+    ),
+    # ---- a ban after the slot ----
+    "complete-ignores-ban": (
+        SVC,
+        "match repo_chat.active_ban(room.id, chat_token.source_digest(secret, source), digest, now)? {",
+        'match repo_chat.active_ban(room.id, "", "", now)? {',
+    ),
+    # ---- the credential's policy ----
+    "policy-drops-detect-mime": (
+        "src/qiniu/sign.dawn",
+        ',\\"detectMime\\":1${mime}}"',
+        '${mime}}"',
     ),
     "ban-skips-unsent-twins": (
         SVC,
@@ -105,13 +152,13 @@ MUTANTS = {
     "complete-ignores-owner": [
         (
             SVC,
-            'if att.room_id == room.id && att.member_digest == digest && att.state == "pending" {',
-            'if att.room_id == room.id && att.state == "pending" {',
+            'if att.room_id == room.id && att.member_digest == digest && (att.state == "pending"',
+            'if att.room_id == room.id && (att.state == "pending"',
         ),
         (
             SVC,
-            'if fresh.state != "pending" || fresh.member_digest != digest {',
-            'if fresh.state != "pending" {',
+            "if fresh.member_digest != digest {",
+            "if false {",
         ),
     ],
     "send-ignores-room": [

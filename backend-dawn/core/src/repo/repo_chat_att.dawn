@@ -69,7 +69,7 @@ fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
 ## Drop a row that never became usable (rejected, or never finished) and its ledger entry.
 pub fn discard(id: Int, key: String) -> Result[Unit, String] !Db !io = {
   let _t = require_tx("attachment discard")?
-  let _n = exec("delete from chat_attachments where id=? and state in ('pending','ready') and message_id is null", [PInt(id)])?
+  let _n = exec("delete from chat_attachments where id=? and state='pending' and message_id is null", [PInt(id)])?
   let _l = exec("delete from pending_uploads where key=?", [PStr(key)])?
   Ok(())
 }
