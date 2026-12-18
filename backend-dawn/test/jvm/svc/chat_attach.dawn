@@ -888,9 +888,9 @@ test "bytes whose content hash is banned are refused when the upload is finished
   let seen = test_support.log_new()
   let r = with_arrival(seen, 150, "banned-hash", () => complete(auth_of(c), "board", mkey(1), "", 1, T0 + 5))
   match r { Ok(Err(e)) -> {
-      assert e.status == 422
-      assert e.message == "该文件不允许发送"
-    }
+    assert e.status == 422
+    assert e.message == "该文件不允许发送"
+  }
     _ -> { assert false } }
   assert n(c, "select count(*) from chat_attachments") == 0
   assert n(c, "select count(*) from files") == 0
