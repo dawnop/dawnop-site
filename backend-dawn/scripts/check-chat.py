@@ -778,6 +778,33 @@ class Checks:
         assert self.with_token("GET", "/rooms/pw-only-room", token)[0] == 401
         again = self.join_pw(self.pw("pw-only-room"), "192.0.2.41")
         assert again[0] == 200 and again[1]["room_token"] != token, again
+        # a ban from this room is no oracle: the banned source's right password reads
+        # as a wrong one (same bytes, still charged), while another source gets in
+        code, posted, _ = self.with_token(
+            "POST",
+            "/rooms/pw-only-room/messages",
+            again[1]["room_token"],
+            {"nick": "路人", "body": "to be banned"},
+            source="192.0.2.45",
+            who=6,
+        )
+        assert code == 201, (code, posted)
+        banned = self.admin(
+            "POST",
+            "/bans",
+            {
+                "message_id": posted["message"]["id"],
+                "scope": "source",
+                "room": "this",
+            },
+        )
+        assert banned[0] == 201, banned
+        wrong = self.join_pw("never the password", "192.0.2.45")
+        right = self.join_pw(self.pw("pw-only-room"), "192.0.2.45")
+        assert right[0] == wrong[0] == 403 and right[1] == wrong[1], (right, wrong)
+        assert right[1]["detail"] == "密码错误或房间不存在", right
+        assert self.join_pw(self.pw("pw-only-room"), "192.0.2.46")[0] == 200
+        self.admin("POST", "/bans/delete", {"ids": [banned[1]["id"]]})
         # a second room cannot take the same password; a changed one frees the old
         dup = self.admin(
             "POST",
