@@ -7,8 +7,12 @@ use util/chat_hub_jvm.{new_hub}
 use site_core/application.{configure, app_routes_with_download}
 use site_core/maintenance
 use site_core/db/runtime.{DbConfig}
+use site_core/svc/qiniu_check.{check_qiniu, missing_config, passed}
 use site_core/svc/seed_admin.{seed_admin, choose_password, BCRYPT_COST, Created, Seeded}
 use site_core/util/jsonx.{fastapi_errors}
+use site_core/util/crypto.{uuid_hex}
+use site_core/util/http_runtime.{with_upstream}
+use site_core/qiniu/creds.{Qiniu}
 use web_jvm/server.{serve_app_with, ServerConfig}
 use web/types.{DEFAULT_MAX_BODY}
 use web/middleware.{with_logging_to_stderr, with_cors, with_body_limit}
@@ -40,6 +44,7 @@ pub fn main() -> Unit !io = {
     return ()
   }
   if mode == "--seed-admin" { return run_seed_admin(db) }
+  if mode == "--check-qiniu" { return run_check_qiniu(app.auth.qiniu) }
   required(maintenance.migrate(db))
   if mode == "--migrate" { io.eprintln("database migrations completed")
     return () }
@@ -87,4 +92,20 @@ fn run_seed_admin(db: DbConfig) -> Unit !io = {
 fn fail(code: Int, message: String) -> Unit !io = {
   io.eprintln(message)
   io.with_exit_real(() => io.exit(code))
+}
+
+# `--check-qiniu`: upload, stat, signed download and delete one temporary object
+# with the configured keys. Exit codes: 0 every step passed, 1 a step failed,
+# 2 the qiniu settings are incomplete. Credentials are never printed.
+fn run_check_qiniu(q: Qiniu) -> Unit !io = {
+  if len(args()) != 1 { return fail(2, "usage: --check-qiniu") }
+  let missing = missing_config(q)
+  if len(missing) > 0 { return fail(2, "check-qiniu: not configured: ${join(missing, ", ")}") }
+  io.eprintln("bucket = ${q.bucket}")
+  io.eprintln("domain = ${q.domain}")
+  let key = "__smoketest__/" ++ io.with_random_real(uuid_hex) ++ ".txt"
+  let steps = with_upstream(new_client(), () => check_qiniu(q, key, "dawnop qiniu connectivity check ${key}"))
+  for s in steps { io.eprintln("${if s.ok { "ok  " } else { "FAIL" }} ${s.name}: ${s.detail}") }
+  if passed(steps) { io.eprintln("PASS: qiniu configuration and connectivity are fine") }
+  else { fail(1, "FAIL: qiniu self-check did not pass") }
 }

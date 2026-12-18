@@ -1,0 +1,123 @@
+use test_support
+use util/http.{HttpResp, BytesResp, no_answer}
+
+const PAYLOAD: String = "dawnop qiniu connectivity check"
+
+fn creds() -> Qiniu = Qiniu {
+  ak = "test-access-key", sk = "test-secret-key", bucket = "b", domain = "http://cdn.test",
+  expires = 3600, rs_host = "http://rs.test", up_host = "http://up.test",
+}
+
+# How the stub bucket misbehaves. `served` is what the signed URL returns
+# (None serves the uploaded payload); `fail_download` is a transport error text.
+type Stub = {
+  upload_status: Int,
+  stat_size: Int,
+  served: Option[String],
+  fail_download: Option[String],
+  delete_leaves: Bool,
+}
+
+fn good() -> Stub = Stub {
+  upload_status = 200, stat_size = len(bytes.utf8(PAYLOAD)), served = None,
+  fail_download = None, delete_leaves = false,
+}
+
+# An in-memory bucket behind the Upstream effect: one object, with its history
+# kept in `seen` (put;stat;get;del;) so a test can say what was and was not sent.
+fn with_bucket[T](seen: String, s: Stub, body: fn() -> T !Upstream !io) -> T !io = {
+  with handle Upstream {
+    exchange_head(req) => Err(no_answer("exchange_head"))
+    exchange(req) => {
+      if str.starts_with(req.url, "http://up.test/") {
+        test_support.log_add(seen, "put")
+        Ok(HttpResp { status = s.upload_status, body = "{}" })
+      } else if str.contains(req.url, "/stat/") {
+        test_support.log_add(seen, "stat")
+        let log = test_support.log_read(seen)
+        if str.contains(log, "del;") && not s.delete_leaves {
+          Ok(HttpResp { status = 612, body = "{\"error\":\"no such file or directory\"}" })
+        } else if str.contains(log, "put;") {
+          Ok(HttpResp { status = 200, body = "{\"fsize\":${s.stat_size},\"mimeType\":\"text/plain\"}" })
+        } else {
+          Ok(HttpResp { status = 612, body = "{\"error\":\"no such file or directory\"}" })
+        }
+      } else if str.contains(req.url, "/delete/") {
+        test_support.log_add(seen, "del")
+        Ok(HttpResp { status = 200, body = "" })
+      } else {
+        Err(no_answer("exchange ${req.url}"))
+      }
+    }
+    exchange_bytes(req) => {
+      test_support.log_add(seen, "get")
+      match s.fail_download {
+        Some(m) -> Err(ForeignError { kind = "test.transport", message = "${m} ${req.url}", cause = None })
+        None -> Ok(BytesResp { status = 200, bytes = bytes.utf8(unwrap_or(s.served, PAYLOAD)) })
+      }
+    }
+    exchange_stream(req) => Err(no_answer("exchange_stream"))
+    exchange_start(req) => Err(no_answer("exchange_start"))
+  }
+  body()
+}
+
+fn names(steps: List[Step]) -> List[String] = map(steps, s => s.name)
+fn failed_names(steps: List[Step]) -> List[String] = map(filter(steps, s => not s.ok), s => s.name)
+
+test "a healthy bucket passes all four steps and leaves nothing behind" {
+  let seen = test_support.log_new()
+  let steps = with_bucket(seen, good(), () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
+  assert names(steps) == ["upload", "stat", "download", "delete"]
+  assert passed(steps)
+  assert test_support.log_read(seen) == "put;stat;get;del;stat;"
+}
+
+test "downloaded bytes that differ from the upload fail the check, and the object is still deleted" {
+  let seen = test_support.log_new()
+  let stub = Stub { ..good(), served = Some("something else entirely") }
+  let steps = with_bucket(seen, stub, () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
+  assert not passed(steps)
+  assert failed_names(steps) == ["download"]
+  assert str.contains(test_support.log_read(seen), "del;")
+}
+
+test "a stat size that disagrees with the upload fails the check, and the object is still deleted" {
+  let seen = test_support.log_new()
+  let steps = with_bucket(seen, Stub { ..good(), stat_size = 3 }, () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
+  assert failed_names(steps) == ["stat"]
+  assert not str.contains(test_support.log_read(seen), "get;")
+  assert str.contains(test_support.log_read(seen), "del;")
+}
+
+test "a refused upload stops at the first step and deletes nothing" {
+  let seen = test_support.log_new()
+  let steps = with_bucket(seen, Stub { ..good(), upload_status = 401 }, () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
+  assert names(steps) == ["upload"]
+  assert not passed(steps)
+  assert test_support.log_read(seen) == "put;"
+}
+
+test "an object that survives its delete fails the check" {
+  let seen = test_support.log_new()
+  let steps = with_bucket(seen, Stub { ..good(), delete_leaves = true }, () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
+  assert failed_names(steps) == ["delete"]
+}
+
+test "a transport error never carries the signed URL or either key into the report" {
+  let seen = test_support.log_new()
+  let stub = Stub { ..good(), fail_download = Some("connect failed to ${creds().sk} and ${creds().ak}") }
+  let steps = with_bucket(seen, stub, () => check_qiniu(creds(), "__smoketest__/k.txt", PAYLOAD))
+  let report = join(map(steps, s => s.detail), "|")
+  assert failed_names(steps) == ["download"]
+  assert not str.contains(report, "token=")
+  assert not str.contains(report, "test-secret-key")
+  assert not str.contains(report, "test-access-key")
+  assert str.contains(report, "<signed-url>")
+}
+
+test "an incomplete configuration is named, not guessed at" {
+  assert missing_config(creds()) == []
+  assert missing_config(Qiniu { ..creds(), sk = "", domain = "" }) == ["QINIU_SECRET_KEY", "QINIU_DOMAIN"]
+  assert not passed([])
+}

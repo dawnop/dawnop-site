@@ -53,6 +53,30 @@ MUTANTS = [
         '"update users set password_hash = ? where id = ? and 0"',
         "seed-admin resets the password from the environment",
     ),
+    (
+        "check-leaves-temp-object",
+        "check",
+        "core/src/svc/qiniu_check.dawn",
+        "let gone = cleanup(q, key)",
+        "let gone: List[Step] = []",
+        "check-qiniu walks upload, stat, download, delete, stat",
+    ),
+    (
+        "check-prints-secret-key",
+        "check",
+        "app/jvm/src/main.dawn",
+        'io.eprintln("bucket = ${q.bucket}")',
+        'io.eprintln("bucket = ${q.bucket} ${q.sk}")',
+        "check-qiniu prints neither key",
+    ),
+    (
+        "check-ignores-missing-config",
+        "check",
+        "app/jvm/src/main.dawn",
+        "if len(missing) > 0 {",
+        "if len(missing) > 99 {",
+        "check-qiniu exits 2 naming the missing settings",
+    ),
 ]
 
 

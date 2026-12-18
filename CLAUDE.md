@@ -118,8 +118,9 @@ dawnop-site/
 > 建/重置管理员用 Dawn 的 `--seed-admin`（密码走 `DAWNOP_ADMIN_PASSWORD` 或 stdin，见 `deploy/README.md`）；
 > 本地要整库 fixture 用 `backend-dawn/scripts/contract_fixture.py`。
 >
-> 七牛的连通性自检（原 `check_qiniu.py`）与孤儿清理（原 `sweep_qiniu_orphans.py`）依赖 FastAPI
-> 的七牛客户端，已随之退役，Dawn 侧尚无等价物。
+> 七牛的连通性自检是 `--check-qiniu`（**要求配置里是真密钥**：上传 → stat → 签名下载比对字节 → 删除一个
+> 临时对象，退出码 0 通过 / 1 某步失败 / 2 七牛配置不全，不打印密钥），不进 CI；CI 只在假桶上跑它的逻辑。
+> 配错密钥或换了空间时在服务器上跑。孤儿清理（原 `sweep_qiniu_orphans.py`）的 Dawn 版尚未落地。
 
 ## 5. 关键 API 草图
 
@@ -312,6 +313,9 @@ python3 backend-dawn/scripts/native-package/package.py build <release> --work <n
 backend-dawn/scripts/native-sqlite/run.sh # native handler、SQL 双臂、真实 FTS、BUSY、ASan/LSan
 java -jar backend-dawn/backend-dawn.jar # 跑起来（lib/ 须在 jar 旁边）
 printf '%s\n' "$PW" | java -jar backend-dawn/backend-dawn.jar --seed-admin [username] # 建/重置管理员，密码不进 argv
+java -jar backend-dawn/backend-dawn.jar --check-qiniu # 七牛真密钥自检（临时对象，退出码 0/1/2）
+python3 backend-dawn/scripts/ops-cli/run.py --jar backend-dawn/backend-dawn.jar # 三个运维子命令对假七牛的端到端
+python3 backend-dawn/scripts/ops-cli/mutants.py --jar backend-dawn/backend-dawn.jar # 它们的先红负控（每个变异体建一个 jar，约 10 s）
 python3 backend-dawn/scripts/test_project.py # 独立运行全量白盒单测
 python3 backend-dawn/scripts/test_project.py --check-only # 几秒跑白盒镜像的 dawn check（含未用 import），报错已映射回仓库路径与行号；--self-test 校验映射
 python3 scripts/backup_db_mutants.py --work /tmp/site-backup-controls # 备份两臂先红负控，目录须为空
