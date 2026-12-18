@@ -4,7 +4,9 @@
 What the golden contract cannot own, because it needs real time or real
 concurrency: a posted message wakes a parked reader promptly, no wake-up is lost
 between a reader's first look and its wait, waiter caps bite and release, and
-every budget tier lets through exactly its limit when many requests race.
+every budget tier lets through exactly its limit when many requests race; and for
+attachments, the slot budget and the stored-bytes ceiling hold under concurrency,
+and the cleanup run is idempotent and finishes after being killed half way.
 """
 
 import argparse
@@ -24,6 +26,8 @@ import urllib.error
 import urllib.request
 
 import contract_fixture
+import contract_qiniu
+import contract_qiniu_fake
 import contract_run
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -62,7 +66,14 @@ def main():
         work = pathlib.Path(directory)
         db = work / "test.db"
         contract_fixture.build(str(db))
-        contract_run.env_file(work / "test.env", db, port)
+        # The fake bucket stands in for the object store: slots only sign locally, but the
+        # cleanup check has objects to delete.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            fake_port = sock.getsockname()[1]
+        fake_base = f"http://127.0.0.1:{fake_port}"
+        fake = contract_qiniu_fake.serve(fake_port)
+        contract_run.env_file(work / "test.env", db, port, fake_qiniu=fake_base)
         env = {
             k: v
             for k, v in os.environ.items()
@@ -83,8 +94,10 @@ def main():
         proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
             contract_run.wait_health(base, proc)
-            Checks(base, db, contract_run.login(base)).run()
+            Checks(base, db, contract_run.login(base), fake_base, command, env).run()
         finally:
+            fake.shutdown()
+            fake.server_close()
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=10)
@@ -92,10 +105,13 @@ def main():
 
 
 class Checks:
-    def __init__(self, base, db, token):
+    def __init__(self, base, db, token, fake_base, command, env):
         self.base = base
         self.db = db
         self.token = token
+        self.fake_base = fake_base
+        self.command = command
+        self.env = env
         self.seq = 0
         self.lock = threading.Lock()
 
@@ -202,8 +218,11 @@ class Checks:
         self.admin_wakes()
         self.budget_tiers()
         self.password_rooms()
+        self.attachment_slot_budget()
+        self.attachment_stored_ceiling()
+        self.attachment_cleanup_survives_a_kill()
         print(
-            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, exactly-N admission per budget tier, and password rooms (join tiers, eviction wake-ups and the eviction race)"
+            "PASS: long-poll wake latency and lost-wakeup race, waiter caps, admin changes waking readers, exactly-N admission per budget tier, password rooms (join tiers, eviction wake-ups and the eviction race), and attachments (slot budget, stored ceiling, idempotent and kill-safe cleanup)"
         )
 
     def wake_latency(self):
@@ -900,6 +919,179 @@ class Checks:
         limit = max(0.03, 0.5 * max(median(took["pw"]), median(hit)))
         assert gap < limit, f"unknown and right passwords differ by {gap * 1000:.0f} ms"
         print(f"password join miss/hit timing gap: {gap * 1000:.1f} ms")
+
+    # ---- attachments ----
+
+    def fresh_attachments(self, **settings):
+        """Budgets reset, attachments on in the board, no slots or stored bytes left over."""
+        self.fresh(att_enabled=1, **settings)
+        self.sql("update chat_rooms set attachments=2 where slug='board'")
+        self.sql("delete from chat_attachments")
+        self.sql("delete from pending_uploads")
+        self.sql("delete from files where key like 'chat/%'")
+        self.sql("delete from chat_budgets where source='att-stored'")
+
+    def slot(self, source, who, size=1000, name="a.txt"):
+        return self.call(
+            "POST",
+            "/rooms/board/attachments",
+            {"name": name, "size": size},
+            source=source,
+            key=member(who),
+        )
+
+    @staticmethod
+    def granted(counts):
+        return sum(n for code, n in counts.items() if code < 300)
+
+    def attachment_slot_budget(self):
+        """20 requests racing the per-minute budget of one address: exactly the limit gets in."""
+        n = 20
+        within(60, 6)
+        self.fresh_attachments(att_source_minute=6)
+        counts, _ = self.race(n, lambda i: self.slot("192.0.2.160", 700 + i))
+        assert self.granted(counts) == 6, ("attachment source minute", counts)
+        assert set(counts) <= {200, 201, 429}, counts
+        rows = self.sql("select count(*) from chat_attachments")[0][0]
+        assert rows == 6, ("one pending row per granted slot", rows)
+        ledger = self.sql(
+            "select count(*) from pending_uploads where key like 'chat/%'"
+        )[0][0]
+        assert ledger == 6, ("one ledger entry per granted slot", ledger)
+
+    def attachment_stored_ceiling(self):
+        """Stored bytes near the ceiling: slots are granted while the promise fits, exactly."""
+        n = 20
+        self.fresh_attachments()
+        self.sql(
+            "insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,2000,0,0)"
+        )
+        self.setting(att_stored_bytes=2000 + 3 * 1000)
+        counts, _ = self.race(
+            n, lambda i: self.slot(f"192.0.2.{170 + i}", 800 + i, size=1000)
+        )
+        assert self.granted(counts) == 3, ("attachment stored bytes", counts)
+        assert set(counts) <= {200, 201, 429, 503}, counts
+        promised = self.sql(
+            "select coalesce(sum(declared_size),0) from chat_attachments"
+        )[0][0]
+        assert promised == 3000, promised
+
+    def finished_attachment(self, who, source, text):
+        """A finished upload of `text`, linked to a message; returns (id, key)."""
+        code, slot, _ = self.slot(source, who, size=len(text), name=f"k{who}.txt")
+        assert code < 300, slot
+        status, out = contract_qiniu.spend_upload_token(
+            self.fake_base, slot["token"], slot["key"], text.encode()
+        )
+        assert status == 200, out
+        code, done, _ = self.call(
+            "POST",
+            f"/rooms/board/attachments/{slot['attachment_id']}/complete",
+            source=source,
+            key=member(who),
+        )
+        assert code < 300, done
+        code, posted, _ = self.call(
+            "POST",
+            "/rooms/board/messages",
+            {
+                "nick": "t",
+                "body": self.unique("with a file"),
+                "attachments": [slot["attachment_id"]],
+            },
+            source=source,
+            key=member(who),
+        )
+        assert code == 201, posted
+        return slot["attachment_id"], slot["key"]
+
+    def cleanup(self, timeout=60):
+        return subprocess.run(
+            self.command + ["--cleanup-chat"],
+            env=self.env,
+            capture_output=True,
+            timeout=timeout,
+        )
+
+    def snapshot(self):
+        return (
+            self.sql(
+                "select id,state,removed_by,purge_after from chat_attachments order by id"
+            ),
+            self.sql("select path from files where key like 'chat/%' order by path"),
+            self.sql(
+                "select bytes from chat_budgets where day=0 and source='att-stored'"
+            ),
+        )
+
+    def fake_get(self, path):
+        with OPENER.open(self.fake_base + "/__fake/" + path, timeout=10) as r:
+            return json.loads(r.read())
+
+    def fake_post(self, path, body):
+        req = urllib.request.Request(
+            self.fake_base + "/__fake/" + path,
+            data=json.dumps(body).encode(),
+            method="POST",
+        )
+        with OPENER.open(req, timeout=10) as r:
+            return r.read()
+
+    def attachment_cleanup_survives_a_kill(self):
+        """The delete queue is the table itself: a run killed in the middle loses nothing, a
+        rerun finishes, and a run after that changes nothing."""
+        self.fresh_attachments()
+        made = [
+            self.finished_attachment(900 + i, f"192.0.2.{190 + i}", f"file number {i}")
+            for i in range(4)
+        ]
+        keys = [k for _id, k in made]
+        assert set(keys) <= set(self.fake_get("objects")["keys"]), "uploads landed"
+        self.sql("update chat_attachments set state='purging',removed_by='purge'")
+        self.sql(
+            "insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,999999,0,0) "
+            "on conflict(day,source) do update set bytes=999999"
+        )
+        # the first delete never answers; the run is killed while it waits
+        self.fake_post("pause", {"op": "delete"})
+        proc = subprocess.Popen(
+            self.command + ["--cleanup-chat"],
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if self.fake_get("pauses")["pauses"].get("delete", {}).get("entered", 0):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the cleanup never reached the object store")
+        proc.kill()
+        proc.wait(timeout=10)
+        self.fake_post("release", {"op": "delete"})
+        time.sleep(0.5)
+        left = self.sql("select count(*) from chat_attachments where state='purging'")[
+            0
+        ][0]
+        assert left == 4, ("nothing is lost by the kill", left)
+        # a rerun finishes the queue
+        done = self.cleanup()
+        assert done.returncode == 0, done.stderr[-400:]
+        states = self.sql("select state from chat_attachments order by id")
+        assert states == [("gone",)] * 4, states
+        assert not (set(keys) & set(self.fake_get("objects")["keys"])), "objects stay"
+        assert self.sql("select count(*) from files where key like 'chat/%'")[0][0] == 0
+        stored = self.sql(
+            "select bytes from chat_budgets where day=0 and source='att-stored'"
+        )[0][0]
+        assert stored == 0, ("the counter is recounted from the rows", stored)
+        # and another run is a no-op
+        before = self.snapshot()
+        again = self.cleanup()
+        assert again.returncode == 0, again.stderr[-400:]
+        assert self.snapshot() == before, "a second run changed something"
 
 
 if __name__ == "__main__":

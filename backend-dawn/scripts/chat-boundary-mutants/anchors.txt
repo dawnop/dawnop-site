@@ -13,3 +13,4 @@ backend-dawn/test/jvm/api/api_chat_admin.dawn
 backend-dawn/test/jvm/repo/repo_chat.dawn
 backend-dawn/test/jvm/svc/chat.dawn
 backend-dawn/test/jvm/svc/chat_admin.dawn
+backend-dawn/test/jvm/svc/chat_attach.dawn
