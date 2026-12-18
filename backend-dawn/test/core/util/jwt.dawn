@@ -15,23 +15,23 @@ test "the issued token is byte-for-byte the RFC 7515 construction" {
   with handle io.Clock { clock_wall_ns() => (FROZEN_MS) * 1000000
     clock_mono() => io.instant_at_ns(0)
     clock_sleep_ns(_ns) => () }
-  assert sign("s3cret", "admin", 60) ==
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsImV4cCI6MTU1MTExNjY2NX0.IPjHcjqGI7K-Bs98EqK9q7-oD29AjBX2ulMcyn051NA"
+  assert sign("s3cret", "admin", "abc123", 60) ==
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsImV4cCI6MTU1MTExNjY2NSwidiI6ImFiYzEyMyJ9.26kMesHrqcDroibAHaT4JDyGJj8Ph20kY_4fSIZqe2g"
 }
 
 test "sign then verify round-trips the subject" {
   with handle io.Clock { clock_wall_ns() => (FROZEN_MS) * 1000000
     clock_mono() => io.instant_at_ns(0)
     clock_sleep_ns(_ns) => () }
-  let tok = sign("secret", "admin", 60)
-  assert verify("secret", tok) == Ok("admin")
+  let tok = sign("secret", "admin", "abc123", 60)
+  assert verify("secret", tok) == Ok(Claims { sub = "admin", ver = "abc123" })
 }
 
 test "a tampered signature is rejected" {
   with handle io.Clock { clock_wall_ns() => (FROZEN_MS) * 1000000
     clock_mono() => io.instant_at_ns(0)
     clock_sleep_ns(_ns) => () }
-  let tok = sign("secret", "admin", 60)
+  let tok = sign("secret", "admin", "abc123", 60)
   assert verify("wrong-secret", tok) == Err("bad signature")
 }
 
@@ -43,7 +43,7 @@ test "expiry is decided by the verifier's clock, not the issuer's" {
     with handle io.Clock { clock_wall_ns() => (FROZEN_MS) * 1000000
       clock_mono() => io.instant_at_ns(0)
       clock_sleep_ns(_ns) => () }
-    sign("secret", "admin", 60)
+    sign("secret", "admin", "abc123", 60)
   }
   let at = (ms: Int) => {
     with handle io.Clock { clock_wall_ns() => (ms) * 1000000
@@ -51,21 +51,21 @@ test "expiry is decided by the verifier's clock, not the issuer's" {
       clock_sleep_ns(_ns) => () }
     verify("secret", tok)
   }
-  assert at(FROZEN_MS) == Ok("admin")
+  assert at(FROZEN_MS) == Ok(Claims { sub = "admin", ver = "abc123" })
   # exp is FROZEN + 3600s; the comparison is `now < exp`, so the last good
   # second is exp-1 and exp itself is already expired
-  assert at(FROZEN_MS + 3599000) == Ok("admin")
+  assert at(FROZEN_MS + 3599000) == Ok(Claims { sub = "admin", ver = "abc123" })
   assert at(FROZEN_MS + 3600000) == Err("token expired")
   assert at(FROZEN_MS + 86400000) == Err("token expired")
   # a clock behind the issuer's still accepts: only `now < exp` is checked
-  assert at(FROZEN_MS - 86400000) == Ok("admin")
+  assert at(FROZEN_MS - 86400000) == Ok(Claims { sub = "admin", ver = "abc123" })
 }
 
 test "an expired token is rejected" {
   with handle io.Clock { clock_wall_ns() => (FROZEN_MS) * 1000000
     clock_mono() => io.instant_at_ns(0)
     clock_sleep_ns(_ns) => () }
-  let tok = sign("secret", "admin", -1)
+  let tok = sign("secret", "admin", "abc123", -1)
   assert verify("secret", tok) == Err("token expired")
 }
 
@@ -74,4 +74,14 @@ test "malformed tokens are rejected" {
     clock_mono() => io.instant_at_ns(0)
     clock_sleep_ns(_ns) => () }
   assert verify("secret", "not-a-jwt") == Err("malformed token")
+}
+
+test "a token without a v claim verifies with an empty version" {
+  with handle io.Clock { clock_wall_ns() => (FROZEN_MS) * 1000000
+    clock_mono() => io.instant_at_ns(0)
+    clock_sleep_ns(_ns) => () }
+  # Minted by Python with the pre-claim payload {"sub":"admin","exp":1551116665}.
+  # verify still accepts it; svc/auth refuses an empty version.
+  let legacy = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsImV4cCI6MTU1MTExNjY2NX0.YppGzy5cO59nqJHiaIdMaqbuzTcNuQVqCv3Dd0SFkqc"
+  assert verify("secret", legacy) == Ok(Claims { sub = "admin", ver = "" })
 }

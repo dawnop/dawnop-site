@@ -8,7 +8,7 @@
 
 轮换 SECRET_KEY 后，新进程计算的新键立即不认可旧条目，JWT 也按原规则失效；轮换必须同时替换全部服务臂，结束仍持旧密钥的进程。缓存无法撤销尚未退出的旧密钥进程。过期条目在 miss 写入时有界清理。旧 dav.v1 槽在初始化时删除。
 
-users 没有停用字段；新增可选 auth_account_state(user_id, enabled)，缺行按 enabled=1，写 enabled=0 即停用 WebDAV。账号删除、改名、改密码和停用都由每次命中的 users 联查即时识别。停用不改变既有 JWT 语义，不扩展后台 UI。账号版本使用当前 hash 派生，直接 SQL 改密码也生效，不依赖写者记得增加计数。
+users 没有停用字段；新增可选 auth_account_state(user_id, enabled)，缺行按 enabled=1，写 enabled=0 即停用 WebDAV。账号删除、改名、改密码和停用都由每次命中的 users 联查即时识别。停用不扩展后台 UI。账号版本使用当前 hash 派生，直接 SQL 改密码也生效，不依赖写者记得增加计数。
 
 命中用单次 SELECT 联查缓存、users 和状态表，验证 300000ms 严格边界及版本。只读，不续期、不写计数。缺新增表为 miss，其他 SQL 错误传播并拒绝认证。恢复旧库后在下一次 claim 的短事务中重建新增表。
 
@@ -26,4 +26,4 @@ auth_verify_leases 的主键为 HMAC 凭据键；随机 owner token 防止过期
 
 ## 不做的（理由）
 
-不调 TTL 或 bcrypt 成本；不增加 native HTTP 入口；不改 JWT/业务输出；不部署或访问服务器；不改 SQLite 引擎；不提供常驻锁或进程内互斥，因为不能跨一连接一进程生效。
+不调 TTL 或 bcrypt 成本；不增加 native HTTP 入口；JWT 的账号绑定另见 README 鉴权段（#100：令牌携带账号版本，每次请求单次主键联查，不经本缓存）；不改业务输出；不部署或访问服务器；不改 SQLite 引擎；不提供常驻锁或进程内互斥，因为不能跨一连接一进程生效。

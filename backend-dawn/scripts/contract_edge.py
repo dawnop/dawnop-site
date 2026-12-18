@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -322,6 +323,28 @@ def stamp_cases(g, base, auth):
     )
 
 
+def forge_token(claims):
+    """An HS256 token signed with the contract key, with exactly these claims."""
+    import base64
+    import hashlib
+    import hmac
+    import json
+
+    import contract_run
+
+    def enc(raw):
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    head = enc(b'{"alg":"HS256","typ":"JWT"}')
+    body = enc(json.dumps(claims, separators=(",", ":")).encode())
+    sig = hmac.new(
+        contract_run.CONTRACT_JWT_PHRASE.encode(),
+        f"{head}.{body}".encode(),
+        hashlib.sha256,
+    ).digest()
+    return f"{head}.{body}.{enc(sig)}"
+
+
 def build_cases(token, content_page_id):
     AUTH = {"Authorization": f"Bearer {token}"}
     # A structurally-valid JWT with a corrupted signature -> must fail verify.
@@ -393,6 +416,30 @@ def build_cases(token, content_page_id):
     add("me.garbage", "GET", "/api/auth/me", GARBAGE)
     add("me.badsig", "GET", "/api/auth/me", BADSIG)
     add("me.ok", "GET", "/api/auth/me", AUTH)
+    # ---- tokens are bound to the account (#100) ----
+    # Correctly signed and unexpired, but carrying no `v` claim (what the code
+    # issued before the claim existed), a version the account does not have
+    # (what a token minted before a password change or reset looks like), or a
+    # non-string one. The change, reset and disable transitions are driven in
+    # scripts/auth-cache and the white-box tests; these pin the wire answer.
+    exp = int(time.time()) + 3600
+
+    def forged(claims):
+        return {"Authorization": "Bearer " + forge_token(claims)}
+
+    add("me.noVersion", "GET", "/api/auth/me", forged({"sub": "admin", "exp": exp}))
+    add(
+        "me.staleVersion",
+        "GET",
+        "/api/auth/me",
+        forged({"sub": "admin", "exp": exp, "v": "0" * 64}),
+    )
+    add(
+        "me.nonStringVersion",
+        "GET",
+        "/api/auth/me",
+        forged({"sub": "admin", "exp": exp, "v": 1}),
+    )
     # ---- Authorization header shape (#270) ----
     # The rule is FastAPI's: split at the first space, compare scheme.lower() to
     # "bearer", take the rest verbatim. Pinned at the wire because the unit tests

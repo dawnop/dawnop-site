@@ -13,18 +13,22 @@ use util/jsonread.{parse_text}
 
 const HEADER_JSON: String = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
 
-## Sign a token for `sub` valid for `exp_minutes`.
-pub fn sign(secret: String, sub: String, exp_minutes: Int) -> String !io.Clock = {
+## The verified claims. `ver` is "" when the token carries no `v` claim.
+pub type Claims = { sub: String, ver: String }
+
+## Sign a token for `sub` bound to account version `ver` (hex, so it needs no
+## JSON escaping; see svc/auth.token_version), valid for `exp_minutes`.
+pub fn sign(secret: String, sub: String, ver: String, exp_minutes: Int) -> String !io.Clock = {
   let head = b64url_encode_nopad(HEADER_JSON)
   let exp = now_s() + exp_minutes * 60
-  let payload = b64url_encode_nopad("{\"sub\":\"${sub}\",\"exp\":${exp}}")
+  let payload = b64url_encode_nopad("{\"sub\":\"${sub}\",\"exp\":${exp},\"v\":\"${ver}\"}")
   let signing_input = "${head}.${payload}"
   let sig = hmac_sha256_b64url_nopad(secret, signing_input)
   "${signing_input}.${sig}"
 }
 
-## Verify a token's signature and expiry; Ok carries the subject.
-pub fn verify(secret: String, token: String) -> Result[String, String] !io.Clock = {
+## Verify a token's signature and expiry; Ok carries the claims.
+pub fn verify(secret: String, token: String) -> Result[Claims, String] !io.Clock = {
   let parts = str.split(token, ".")
   if len(parts) != 3 {
     Err("malformed token")
@@ -40,7 +44,7 @@ pub fn verify(secret: String, token: String) -> Result[String, String] !io.Clock
   }
 }
 
-fn claims_of(payload_json: String) -> Result[String, String] !io.Clock = {
+fn claims_of(payload_json: String) -> Result[Claims, String] !io.Clock = {
   let j = parse_text(payload_json)?
   match j {
     JObj(m) -> {
@@ -52,11 +56,15 @@ fn claims_of(payload_json: String) -> Result[String, String] !io.Clock = {
         _ -> Err("no exp claim")
       }
       let _e = exp_ok?
-      let sub: Result[String, String] = match map.get(m, "sub") {
-        Some(JStr(s)) -> Ok(s)
-        _ -> Err("no sub claim")
+      let sub = match map.get(m, "sub") {
+        Some(JStr(s)) -> s
+        _ -> return Err("no sub claim")
       }
-      sub
+      let ver = match map.get(m, "v") {
+        Some(JStr(v)) -> v
+        _ -> ""
+      }
+      Ok(Claims { sub = sub, ver = ver })
     }
     _ -> Err("payload is not an object")
   }
