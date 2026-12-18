@@ -93,6 +93,11 @@ MUTANTS = {
         "now - at < room.slowmode_s",
         "now - at <= room.slowmode_s",
     ),
+    "duplicate-window-ignored": (
+        "src/svc/chat.dawn",
+        "if dup_window > 0 && repo_chat.posted_since(room.id, digest, text, now - dup_window)?",
+        "if repo_chat.posted_since(room.id, digest, text, now - 60)?",
+    ),
     "source-minute-off-by-one": (
         "src/svc/chat.dawn",
         "m == minute && mc >= limit",

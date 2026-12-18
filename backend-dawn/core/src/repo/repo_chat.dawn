@@ -44,6 +44,9 @@ pub const LIMITS: List[(String, Int, Int, Int)] = [
   ("max_waiters_per_source", 6, 1, 50),
   ("max_wait_s", 25, 0, 60),
   ("self_delete_minutes", 10, 0, 1440),
+  # Seconds an identical message from the same member in the same room is refused,
+  # counted from the earlier post and inclusive of the last second; 0 = no check.
+  ("duplicate_window_s", 60, 0, 86400),
   # 0/1: may visitors create rooms. Reserved; creating is admin-only until the feature exists.
   ("guest_create", 0, 0, 1),
   # 0/1: does a newly created password room appear in the public list.

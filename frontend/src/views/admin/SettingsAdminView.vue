@@ -131,6 +131,14 @@ const sections = [
         tip: '0 表示不可自删。',
       },
       {
+        key: 'chat_duplicate_window_s',
+        label: '重复消息间隔',
+        min: 0,
+        max: 86400,
+        unit: '秒',
+        tip: '0 表示不拦截。',
+      },
+      {
         key: 'chat_retention_days',
         label: '默认保留天数',
         min: 0,

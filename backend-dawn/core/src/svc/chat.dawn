@@ -25,8 +25,6 @@ pub const MAX_BODY_BYTES: Int = 8192
 pub const MAX_LINES: Int = 20
 pub const MAX_NICK: Int = 24
 pub const MAX_CLIENT_ID: Int = 64
-## How long an identical message from the same member is refused.
-pub const DUPLICATE_WINDOW_S: Int = 60
 
 ## The one answer for an unknown room and a room that needs a password the
 ## caller has not proved, so the endpoint does not say which rooms exist.
@@ -185,7 +183,10 @@ pub fn post_gapped(secret: String, source: String, slug: String, key: String, ni
       }
       None -> { }
     }
-    if repo_chat.posted_since(room.id, digest, text, now - DUPLICATE_WINDOW_S)? { return Ok(Err(no(429, "请勿重复发送相同内容", 0))) }
+    # An identical message is refused while the earlier one is at most `duplicate_window_s`
+    # seconds old (window N refuses through age N, allows at N + 1); 0 turns the check off.
+    let dup_window = setting(conf, "duplicate_window_s")
+    if dup_window > 0 && repo_chat.posted_since(room.id, digest, text, now - dup_window)? { return Ok(Err(no(429, "请勿重复发送相同内容", 0))) }
     let room_key = "room:${room.id}"
     let srow = budget(day, source_key)?
     let rrow = budget(day, room_key)?
