@@ -52,37 +52,43 @@ async function destroy(a, block) {
 <template>
   <div v-if="atts?.length" class="cm-atts">
     <div v-for="a in atts" :key="a.id" class="cm-att">
-      <button
-        v-if="a.kind === 'image' && safe(a.thumb_url)"
-        type="button"
-        class="cm-thumb"
-        :aria-label="`查看 ${a.name}`"
-        @click="viewImage(a)"
-      >
-        <img :src="safe(a.thumb_url)" :alt="a.name" referrerpolicy="no-referrer" />
-      </button>
-      <span v-else class="cm-thumb cm-thumb-file">{{ a.kind === 'image' ? '图' : '文件' }}</span>
-      <div class="cm-att-info">
-        <span class="cm-att-name" :title="a.name">{{ a.name }}</span>
-        <span class="muted"
-          >{{ fmtBytes(a.size) }} · {{ ATT_STATE[a.state] || a.state || '—'
-          }}<template v-if="a.removed_by"> · {{ a.removed_by }}</template></span
+      <!-- 后端对已销毁或对象已不在的附件只回 {id, removed:true}，没有名字和状态 -->
+      <span v-if="a.removed && !a.state" class="muted cm-att-info">附件已销毁或不可用</span>
+      <template v-else>
+        <button
+          v-if="a.kind === 'image' && safe(a.thumb_url)"
+          type="button"
+          class="cm-thumb"
+          :aria-label="`查看 ${a.name}`"
+          @click="viewImage(a)"
         >
-        <span class="cm-att-ops">
-          <a
-            v-if="safe(a.download_url)"
-            :href="safe(a.download_url)"
-            rel="noopener noreferrer"
-            referrerpolicy="no-referrer"
-            >下载</a
+          <img :src="safe(a.thumb_url)" :alt="a.name" referrerpolicy="no-referrer" />
+        </button>
+        <span v-else class="cm-thumb cm-thumb-file">{{ a.kind === 'image' ? '图' : '文件' }}</span>
+        <div class="cm-att-info">
+          <span class="cm-att-name" :title="a.name">{{ a.name }}</span>
+          <span class="muted"
+            >{{ fmtBytes(a.size) }} · {{ ATT_STATE[a.state] || a.state || '—'
+            }}<template v-if="a.removed_by"> · {{ a.removed_by }}</template></span
           >
-          <RouterLink v-if="fmDir(a)" :to="fmLink(a)" target="_blank">在文件管理中打开</RouterLink>
-          <template v-if="a.state !== 'gone'">
-            <button type="button" @click="destroy(a, false)">销毁</button>
-            <button type="button" @click="destroy(a, true)">销毁并封禁</button>
-          </template>
-        </span>
-      </div>
+          <span class="cm-att-ops">
+            <a
+              v-if="safe(a.download_url)"
+              :href="safe(a.download_url)"
+              rel="noopener noreferrer"
+              referrerpolicy="no-referrer"
+              >下载</a
+            >
+            <RouterLink v-if="fmDir(a)" :to="fmLink(a)" target="_blank"
+              >在文件管理中打开</RouterLink
+            >
+            <template v-if="a.state !== 'gone'">
+              <button type="button" @click="destroy(a, false)">销毁</button>
+              <button type="button" @click="destroy(a, true)">销毁并封禁</button>
+            </template>
+          </span>
+        </div>
+      </template>
     </div>
   </div>
   <el-image-viewer
