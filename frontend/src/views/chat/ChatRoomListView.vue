@@ -16,7 +16,7 @@ async function load() {
   failed.value = false
   try {
     // 列表只放公开房间；密码房凭密码从顶栏「密码房」进入，分享链接 /chat/<slug> 照旧
-    const items = (await listRooms()).items.filter((r) => r.kind !== 'password')
+    const items = (await listRooms()).items
     // 只有一个公开房间时不必先看列表
     if (items.length === 1) {
       router.replace({ name: 'chat-room', params: { slug: items[0].slug } })
