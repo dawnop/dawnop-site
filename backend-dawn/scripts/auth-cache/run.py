@@ -206,8 +206,41 @@ def crash_recovery(command, path):
         holder.communicate()
 
 
+def token_cross_process(work, commands, fixture):
+    """A token issued by one process and checked by another, on every arm pair."""
+    for writer, command in commands.items():
+        for reader, other in commands.items():
+            path = initialized(work, "tok-" + writer + "-" + reader, fixture, command)
+            issued = run([*command, "token-issue", path, "unused"])[0].stdout.strip()
+            with sqlite3.connect(path, isolation_level=None) as c:
+                user = c.execute(
+                    "select id,username,password_hash,created_at from users"
+                ).fetchone()
+                reference = hmac.new(
+                    b"auth-fixture-secret",
+                    ("dawnop.jwt.account.v1\0" + "\0".join(map(str, user))).encode(),
+                    "sha256",
+                ).hexdigest()
+                assert issued == reference, "token version differs from reference"
+
+                def check(version, other=other, path=path):
+                    out = run([*other, "token-check", path, version])[0].stdout
+                    return out.strip()
+
+                assert check(issued) == "accepted", "fresh token refused"
+                assert check("") == "denied", "version-less token accepted"
+                c.execute("update users set password_hash='reset-by-cli'")
+                assert check(issued) == "denied", "token survived a password reset"
+                renewed = run([*command, "token-issue", path, "unused"])[0].stdout
+                assert check(renewed.strip()) == "accepted", "new token refused"
+                c.execute("insert into auth_account_state select id,0 from users")
+                assert check(renewed.strip()) == "denied", "token survived disable"
+            ok(f"token cross {writer}-to-{reader}: reset and disable revoke")
+
+
 def controls(work, dawnc, dawn, fixture):
     source = "core/src/svc/dav_auth.dawn"
+    auth_source = "core/src/svc/auth.dawn"
     cases = [
         (
             "plaintext-key",
@@ -238,6 +271,30 @@ def controls(work, dawnc, dawn, fixture):
             "auth-exact-expiry",
         ),
         (
+            "token-version-unchecked",
+            "Some(acct) -> eq_const(ver, token_version(secret, acct.id, sub, acct.hash, acct.created))",
+            "Some(acct) -> eq_const(ver, ver)",
+            "auth-token",
+            "token-other-secret",
+            auth_source,
+        ),
+        (
+            "token-version-ignores-hash",
+            'hmac_sha256_hex(secret, "dawnop.jwt.account.v1\\u{0}${id}\\u{0}${username}\\u{0}${hash}\\u{0}${created}")',
+            'hmac_sha256_hex(secret, "dawnop.jwt.account.v1\\u{0}${id}\\u{0}${username}\\u{0}${created}")',
+            "auth-token",
+            "token-password-change",
+            auth_source,
+        ),
+        (
+            "token-ignores-disabled",
+            ' where u.username=? and coalesce(s.enabled,1)=1"\n',
+            ' where u.username=?"\n',
+            "auth-token",
+            "token-disabled",
+            auth_source,
+        ),
+        (
             "no-mutex",
             "return Ok(if int_at(r, 3) == -1 { AuthDenied } else { AuthWait })",
             "return Ok(AuthOwner(a))",
@@ -252,8 +309,8 @@ def controls(work, dawnc, dawn, fixture):
             "crash-recovery",
         ),
     ]
-    for name, before, after, mode, reason in cases:
-        changes = [(source, before, after)]
+    for name, before, after, mode, reason, *own in cases:
+        changes = [(own[0] if own else source, before, after)]
         if name == "bare-sha-key":
             changes.append(
                 (
@@ -320,9 +377,9 @@ def main():
             (work / f"{arm}.log").write_text(result.stdout + result.stderr)
             observations.append(result.stdout.splitlines())
             ok(f"auth {arm}: {len(observations[-1])} groups; wall_s={elapsed:.3f}")
-        assert observations[0] == observations[1] and len(observations[0]) == 7
+        assert observations[0] == observations[1] and len(observations[0]) == 8
         ok(
-            "auth dual arm: seven shared account HMAC TTL transaction fencing failure and schema groups identical"
+            "auth dual arm: eight shared account HMAC TTL transaction fencing failure schema and token groups identical"
         )
         for arm in ("native", "jdbc", "mixed"):
             group = (
@@ -380,6 +437,7 @@ def main():
                 ok(
                     f"cross {writer}-to-{reader}: readonly hit under writer lock; bcrypt=1; wall_s={elapsed:.3f}"
                 )
+        token_cross_process(work, commands, fixture)
         ok(f"auth cache acceptance wall_s={time.monotonic() - started:.3f}")
     return 0
 

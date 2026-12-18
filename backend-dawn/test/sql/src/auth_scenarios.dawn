@@ -2,6 +2,7 @@
 use std/io
 use std/io.{Clock, with_random_real}
 use site_core/svc/dav_auth
+use site_core/svc/auth as token_auth
 use site_core/db/sql.{Db, execute, query, scalar_int, in_transaction, PStr, ColStr, str_at}
 use scenarios.{demand, check}
 
@@ -169,12 +170,50 @@ pub fn auth_suite(mode: String) -> Result[Unit, String] !Db !io = {
       Ok(_) -> false }, "auth-db-errors-propagate")
     println("auth\trestored-database-and-errors")
   }
+  if mode == "auth" || mode == "auth-token" {
+    reset()?
+    let v0 = match token_auth.current_version(SECRET, USER)? { Some(v) -> v
+      None -> panic("assertion: fixture-account") }
+    check(token_auth.token_current(SECRET, USER, v0)?, "token-fresh")
+    check(not token_auth.token_current(SECRET, USER, "")?, "token-no-version")
+    check(not token_auth.token_current(SECRET, "someone-else", v0)?, "token-other-user")
+    check(not token_auth.token_current("rotated-secret", USER, v0)?, "token-other-secret")
+    execute("update users set password_hash='changed' where username=?", [PStr(USER)])?
+    check(not token_auth.token_current(SECRET, USER, v0)?, "token-password-change")
+    let v1 = match token_auth.current_version(SECRET, USER)? { Some(v) -> v
+      None -> panic("assertion: changed-account") }
+    check(v1 != v0, "token-version-moves-with-hash")
+    check(token_auth.token_current(SECRET, USER, v1)?, "token-new-version")
+    execute("insert into auth_account_state select id,0 from users where username=?", [PStr(USER)])?
+    check(not token_auth.token_current(SECRET, USER, v1)?, "token-disabled")
+    check(token_auth.current_version(SECRET, USER)? == None, "token-disabled-no-version")
+    execute("update auth_account_state set enabled=1", [])?
+    execute("update users set password_hash=? where username=?", [PStr(FIXTURE_HASH), PStr(USER)])?
+    check(not token_auth.token_current(SECRET, USER, v1)?, "token-reset")
+    check(token_auth.token_current(SECRET, USER, v0)?, "token-version-is-a-function-of-the-hash")
+    execute("drop table auth_account_state", [])?
+    check(token_auth.token_current(SECRET, USER, v0)?, "token-missing-state-enabled")
+    execute("update users set username='renamed' where username=?", [PStr(USER)])?
+    check(not token_auth.token_current(SECRET, USER, v0)?, "token-renamed")
+    reset()?
+    println("auth\ttoken-account-binding")
+  }
   Ok(())
 }
 
 ## Each child waits at a real barrier after opening its own database connection.
 pub fn auth_process(mode: String, password: String) -> Result[Unit, String] !Db !io = {
   if mode == "auth-init" { return reset() }
+  # Cross-process token checks: `password` carries the version under test.
+  if mode == "token-issue" {
+    match token_auth.current_version(SECRET, USER)? { Some(v) -> println(v)
+      None -> println("none") }
+    return Ok(())
+  }
+  if mode == "token-check" {
+    println(if token_auth.token_current(SECRET, USER, password)? { "accepted" } else { "denied" })
+    return Ok(())
+  }
   if mode == "auth-barrier" {
     println("ready")
     io.flush_stdout()

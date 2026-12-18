@@ -312,7 +312,11 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
   随机 owner token 与 5s 到期共同约束发布，bcrypt 在事务外；失败仅在短租约内合并，等待上限 15s。
   详见根目录 `docs/auth-cache-design.md`；`scripts/auth-cache/run.sh` 用同源 JDBC/native 场景、
   40 进程真实 cost12 bcrypt、跨臂命中、崩溃恢复与六个先红负控验收。
-- `svc/auth.dawn` — `Auth` 配置类型、`current_user`（Bearer + `?token=`）、login/me；bcrypt 校验走 `util/bcrypt`（`$2b$→$2a$` 归一）。
+- `svc/auth.dawn` — `Auth` 配置类型、`current_user`（Bearer + `?token=`）、login/me；
+  **令牌绑定账号版本（#100）**：JWT 带 `v` 声明 = HMAC(SECRET_KEY, id/用户名/当前 password_hash/created_at)，每次请求
+  按主键联查 users 与 `auth_account_state` 各读一次（不开扩展、无进程内缓存，所以跨进程的改密/`--seed-admin` 重置立即生效），
+  版本不符、账号停用或删除、或令牌根本没有 `v`（旧版签发）都回 401。改密码、重置、停用都使旧令牌失效，无需写者记得递增计数；
+  登录同样拒绝停用账号。上线时所有旧令牌作废一次，管理员重新登录即可。bcrypt 校验走 `util/bcrypt`（`$2b$→$2a$` 归一）。
   **Authorization 头的形状由 `scheme_param` 一处说了算**（Bearer 与 WebDAV 的 Basic 共用它）：
   在**第一个空格**处切开，scheme 大小写不敏感地比，其余部分**原样**取走。三条推论都与 FastAPI
   的 `get_authorization_scheme_param` 一致：没有空格就是「全是 scheme、没有凭据」，所以裸 token

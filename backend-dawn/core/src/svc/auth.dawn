@@ -11,9 +11,11 @@ use web/router.{Route, route_get, route_post}
 use web/wire.{parse_form, form_value}
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jdatetime}
-use db/runtime.{DbConfig, with_db}
-use db/sql.{Db, PStr, ColInt, ColStr, query, int_at, str_at, first_str, first_map}
+use db/runtime.{DbConfig, with_db, without_extension}
+use db/sql.{Db, PStr, ColInt, ColStr, query, int_at, str_at, first_map}
 use util/jwt.{sign, verify}
+use util/crypto.{hmac_sha256_hex}
+use util/hmac.{eq_const}
 use qiniu/creds.{Qiniu}
 
 ## Authentication and application configuration, without transport resources.
@@ -27,10 +29,32 @@ pub type Auth = {
 
 # ---- user lookup ----
 
-fn hash_of(username: String) -> Result[Option[String], String] !Db !io = {
-  let rows = query("select password_hash from users where username = ?", [PStr(username)], [ColStr])?
-  Ok(first_str(rows))
+type Account = { id: Int, hash: String, created: String }
+
+const ACCOUNT_SQL: String = "select u.id,u.password_hash,u.created_at from users u left join auth_account_state s on s.user_id=u.id where u.username=? and coalesce(s.enabled,1)=1"
+const ACCOUNT_SQL_NO_STATE: String = "select u.id,u.password_hash,u.created_at from users u where u.username=?"
+
+## The enabled account named `username`. A database without `auth_account_state`
+## (restored from before the table existed) reads every account as enabled.
+fn account_of(username: String) -> Result[Option[Account], String] !Db !io = {
+  let rows = match query(ACCOUNT_SQL, [PStr(username)], [ColInt, ColStr, ColStr]) {
+    Ok(r) -> r
+    Err(m) -> if str.contains(m, "no such table: auth_account_state") {
+      query(ACCOUNT_SQL_NO_STATE, [PStr(username)], [ColInt, ColStr, ColStr])?
+    } else { return Err(m) }
+  }
+  Ok(match get(rows, 0) {
+    None -> None
+    Some(r) -> Some(Account { id = int_at(r, 0), hash = str_at(r, 1), created = str_at(r, 2) })
+  })
 }
+
+## The `v` claim: an HMAC over the account identity and its current password
+## hash. It changes with any password change or `--seed-admin` reset, including
+## a direct SQL update, with no counter for a writer to forget to bump. A
+## disabled account has no row in `account_of`, so it is refused on its own.
+pub fn token_version(secret: String, id: Int, username: String, hash: String, created: String) -> String =
+  hmac_sha256_hex(secret, "dawnop.jwt.account.v1\u{0}${id}\u{0}${username}\u{0}${hash}\u{0}${created}")
 
 fn user_json(username: String) -> Result[Option[Json], String] !Db !io = {
   let rows = query("select id, username, created_at from users where username = ?", [PStr(username)], [ColInt, ColStr, ColStr])?
@@ -56,11 +80,12 @@ pub fn login(a: Auth) -> Handler =
       } else {
         let username = get_or_blank(form, "username")
         let password = get_or_blank(form, "password")
-        match as_http(with_db(a.db, () => hash_of(username)), 500)? {
-          Some(hashed) ->
-            if verify_password(password, hashed) {
+        match as_http(with_db(without_extension(a.db), () => account_of(username)), 500)? {
+          Some(acct) ->
+            if verify_password(password, acct.hash) {
+              let ver = token_version(a.secret, acct.id, username, acct.hash, acct.created)
               Ok(json_ok(obj([
-                ("access_token", jstr(sign(a.secret, username, a.expire_min))),
+                ("access_token", jstr(sign(a.secret, username, ver, a.expire_min))),
                 ("token_type", jstr("bearer")),
               ])))
             } else {
@@ -166,12 +191,40 @@ fn auth_with(a: Auth, tok: String) -> Result[String, HttpError] !io = {
       Err(http_error(401, "无效或过期的凭证"))
     } else {
       match verify(a.secret, tok) {
-        Ok(sub) -> Ok(sub)
+        Ok(c) -> bound_to_account(a, c.sub, c.ver)
         Err(_e) -> Err(http_error(401, "无效或过期的凭证"))
       }
     }
   })
 }
+
+# One indexed read per request: the token's `v` must equal the version of the
+# account as it is now. A token with no `v` (issued before the claim existed),
+# a disabled or deleted account, and a changed password all answer 401.
+fn bound_to_account(a: Auth, sub: String, ver: String) -> Result[String, HttpError] !io =
+  if as_http(with_db(without_extension(a.db), () => token_current(a.secret, sub, ver)), 500)? {
+    Ok(sub)
+  } else {
+    Err(http_error(401, "无效或过期的凭证"))
+  }
+
+## Whether `ver` is the version of the enabled account `sub` as stored now.
+pub fn token_current(secret: String, sub: String, ver: String) -> Result[Bool, String] !Db !io =
+  if ver == "" {
+    Ok(false)
+  } else {
+    Ok(match account_of(sub)? {
+      Some(acct) -> eq_const(ver, token_version(secret, acct.id, sub, acct.hash, acct.created))
+      None -> false
+    })
+  }
+
+## The version a token issued for `username` would carry right now.
+pub fn current_version(secret: String, username: String) -> Result[Option[String], String] !Db !io =
+  Ok(match account_of(username)? {
+    Some(acct) -> Some(token_version(secret, acct.id, username, acct.hash, acct.created))
+    None -> None
+  })
 
 fn query_token(req: Request) -> Option[String] = wtypes.query(req, "token")
 

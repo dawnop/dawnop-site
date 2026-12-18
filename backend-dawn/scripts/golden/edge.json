@@ -542,6 +542,30 @@
     "created_at": "2026-01-01T00:00:00"
    }
   },
+  "me.noVersion": {
+   "method": "GET",
+   "path": "/api/auth/me",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "me.staleVersion": {
+   "method": "GET",
+   "path": "/api/auth/me",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
+  "me.nonStringVersion": {
+   "method": "GET",
+   "path": "/api/auth/me",
+   "status": 401,
+   "body": {
+    "detail": "无效或过期的凭证"
+   }
+  },
   "me.schemeless": {
    "method": "GET",
    "path": "/api/auth/me",

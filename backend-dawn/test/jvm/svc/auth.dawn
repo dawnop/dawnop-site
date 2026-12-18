@@ -1,3 +1,9 @@
+use std/io
+use site_core/util/jwt.{sign as jwt_sign}
+use db/jdbc.{DbConn, open, with_jdbc, db_connection}
+use db/runtime.{DbConfig, DbOps}
+use qiniu/creds.{Qiniu}
+use db/sql.{exec, query, ColInt, ColStr, int_at, str_at}
 use site_core/util/bcrypt.{checkpw}
 
 test "verify_password accepts the \$2b hashes the shared users table holds" {
@@ -59,4 +65,101 @@ test "the credential after the scheme is taken verbatim" {
   assert scheme_param("bearer  abc", "bearer") == " abc"
   assert scheme_param("bearer abc ", "bearer") == "abc "
   assert scheme_param("bearer a b", "bearer") == "a b"
+}
+
+# ---- tokens are bound to the account (#100) ----
+
+const TV_SECRET: String = "token-version-secret"
+
+fn tv_db() -> DbConn !io = {
+  let c = open("jdbc:sqlite::memory:")
+  tv_run(c, "create table users (id integer not null primary key, username varchar(64) not null, password_hash varchar(255) not null, created_at datetime default current_timestamp not null)")
+  tv_run(c, "create table auth_account_state(user_id integer primary key, enabled integer not null check(enabled in (0,1)))")
+  tv_run(c, "insert into users (username, password_hash) values ('admin', 'hash-one')")
+  c
+}
+
+fn tv_auth(c: DbConn) -> Auth = Auth {
+  db = DbConfig { path = "", ext = "", connect = (_p, _e) => DbOps { ..db_connection(c), close = () => () } },
+  secret = TV_SECRET,
+  expire_min = 60,
+  storage_quota = 1,
+  qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 1, rs_host = "", up_host = "" },
+}
+
+fn tv_run(c: DbConn, sql: String) -> Unit !io = {
+  match with_jdbc(c, () => exec(sql, [])) {
+    Ok(_) -> ()
+    Err(e) -> panic(e)
+  }
+}
+
+# The token the login handler would issue for the account as it is right now.
+fn tv_token(c: DbConn, ver_of: fn(Int, String, String) -> String) -> String !io =
+  match with_jdbc(c, () => query("select id,password_hash,created_at from users where username='admin'", [], [ColInt, ColStr, ColStr])) {
+    Ok(rows) -> {
+      let r = rows[0]
+      io.with_clock_real(() => jwt_sign(TV_SECRET, "admin", ver_of(int_at(r, 0), str_at(r, 1), str_at(r, 2)), 60))
+    }
+    Err(e) -> panic(e)
+  }
+
+fn tv_issue(c: DbConn) -> String !io =
+  tv_token(c, (id, hash, created) => token_version(TV_SECRET, id, "admin", hash, created))
+
+# auth_with takes the raw token, so these stay independent of the header-shape
+# rules that scripts/auth-header-mutants owns.
+fn tv_ok(c: DbConn, token: String) -> Bool !io = auth_with(tv_auth(c), token) == Ok("admin")
+
+test "a token is accepted until the password hash changes" {
+  let c = tv_db()
+  let t = tv_issue(c)
+  assert tv_ok(c, t)
+  tv_run(c, "update users set password_hash='hash-two' where username='admin'")
+  assert not tv_ok(c, t)
+  # a token minted for the new hash works, the old one stays dead
+  let t2 = tv_issue(c)
+  assert tv_ok(c, t2)
+  assert not tv_ok(c, t)
+}
+
+test "a disabled account refuses its token and a reset hash keeps it dead" {
+  let c = tv_db()
+  let t = tv_issue(c)
+  tv_run(c, "insert into auth_account_state select id,0 from users")
+  assert not tv_ok(c, t)
+  # re-enabling alone restores the same hash and therefore the same version
+  tv_run(c, "update auth_account_state set enabled=1")
+  assert tv_ok(c, t)
+  # the reset that re-enables an account also replaces its hash
+  tv_run(c, "update users set password_hash='reset-hash'")
+  assert not tv_ok(c, t)
+}
+
+test "a deleted or renamed account, a foreign version and a version-less token are refused" {
+  let c = tv_db()
+  let t = tv_issue(c)
+  assert not tv_ok(c, tv_token(c, (_i, _h, _c) => "0123456789abcdef"))
+  assert not tv_ok(c, tv_token(c, (_i, _h, _c) => ""))
+  tv_run(c, "update users set username='renamed'")
+  assert not tv_ok(c, t)
+  tv_run(c, "delete from users")
+  assert not tv_ok(c, t)
+}
+
+test "a database without the account state table reads every account as enabled" {
+  let c = tv_db()
+  let t = tv_issue(c)
+  tv_run(c, "drop table auth_account_state")
+  assert tv_ok(c, t)
+}
+
+test "the token version binds the hash, the id, the name and the secret" {
+  let v = token_version("s", 1, "admin", "h", "t")
+  assert v == token_version("s", 1, "admin", "h", "t")
+  assert v != token_version("s", 1, "admin", "h2", "t")
+  assert v != token_version("s", 2, "admin", "h", "t")
+  assert v != token_version("s", 1, "other", "h", "t")
+  assert v != token_version("s2", 1, "admin", "h", "t")
+  assert len(v) == 64
 }
