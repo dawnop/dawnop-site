@@ -13,6 +13,7 @@ const SRC_B: String = "v4:0a000002"
 fn db() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
   let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  let _l = with_jdbc(c, () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('lobby','大厅','','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))", []))
   let _z = with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", []))
   c
 }
@@ -25,7 +26,7 @@ fn key(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
 fn n(c: DbConn, sql: String) -> Int !io = must(with_jdbc(c, () => scalar_int(sql, [])))
 
 fn say(c: DbConn, source: String, member: Int, text: String, now: Int) -> Int !io =
-  match must(with_jdbc(c, () => chat.post(SECRET, source, "board", key(member), "路人", text, "", "", now))) { Ok(p) -> p.message.id
+  match must(with_jdbc(c, () => chat.post(SECRET, source, "lobby", key(member), "路人", text, "", "", now))) { Ok(p) -> p.message.id
     Err(e) -> panic("post refused ${e.status}") }
 
 fn refused[T](r: Result[T, Refusal]) -> Int = match r { Ok(_) -> 0
@@ -106,15 +107,14 @@ test "locking and unlocking go through the edit and gate posting" {
   let locked = must(with_jdbc(c, () => update_room(1, RoomEdit { ..no_edit(), state = Some("locked") }, T0 + 1)))
   assert match locked { Ok(r) -> r.state == "locked"
     Err(_) -> false }
-  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_A, "board", key(1), "路人", "after", "", "", T0 + 2)))) == 423
+  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_A, "lobby", key(1), "路人", "after", "", "", T0 + 2)))) == 423
   let _u = must(with_jdbc(c, () => update_room(1, RoomEdit { ..no_edit(), state = Some("open") }, T0 + 3)))
   let _b = say(c, SRC_A, 1, "again", T0 + 4)
   assert n(c, "select count(*) from chat_messages") == 2
 }
 
-test "the default room cannot be deleted but any other room goes with its messages; bans and counters" {
+test "a room goes with its messages; bans and counters" {
   let c = db()
-  assert refused(must(with_jdbc(c, () => delete_room(1, T0)))) == 409
   assert refused(must(with_jdbc(c, () => delete_room(9999, T0)))) == 404
   let r = match made(c, "doomed") { Ok(r) -> r
     Err(_) -> panic("create") }
@@ -211,15 +211,15 @@ test "a ban from a message targets the source or the member; in the room or ever
   assert match ban("member", false, 24) { Ok(b) -> b.deleted == 0
     Err(_) -> false }
   assert n(c, "select count(*) from chat_bans where scope='member' and room_id=1 and reason='why' and expires_at=" ++ to_string(T0 + 1 + 86400)) == 1
-  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_B, "board", key(1), "路人", "again", "", "", T0 + 2)))) == 403
+  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_B, "lobby", key(1), "路人", "again", "", "", T0 + 2)))) == 403
   # another member from the same source is not touched by a member ban
   let _ok = say(c, SRC_A, 2, "fine", T0 + 3)
   assert match ban("source", true, 0) { Ok(_) -> true
     Err(_) -> false }
   assert n(c, "select count(*) from chat_bans where scope='source' and room_id is null and expires_at is null") == 1
-  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_A, "board", key(2), "路人", "blocked", "", "", T0 + 4)))) == 403
+  assert refused(must(with_jdbc(c, () => chat.post(SECRET, SRC_A, "lobby", key(2), "路人", "blocked", "", "", T0 + 4)))) == 403
   # a lapsed ban no longer applies
-  assert match must(with_jdbc(c, () => chat.post(SECRET, SRC_B, "board", key(9), "路人", "hello", "", "", T0 + 5))) { Ok(_) -> true
+  assert match must(with_jdbc(c, () => chat.post(SECRET, SRC_B, "lobby", key(9), "路人", "hello", "", "", T0 + 5))) { Ok(_) -> true
     Err(_) -> false }
   assert refused(ban("nobody", false, 0)) == 422
   assert refused(ban("source", false, -1)) == 422
@@ -278,7 +278,7 @@ test "the admin message list filters by room, text, digest prefix and deletion, 
   assert found == 1
   let (hm, hs) = hit[0]
   assert hm.removed_body == Some("alpha text")
-  assert hs == "board"
+  assert hs == "lobby"
   # a percent sign is text, not a wildcard
   let (pct, _y) = page(0, "50%", "", "", -1)
   assert pct == 1
@@ -425,7 +425,7 @@ test "removing the password returns the room to public semantics and a later pas
   }
 }
 
-test "a public room gains a password and the default room cannot" {
+test "a public room gains a password" {
   let c = db()
   match made(c, "open-room") {
     Ok(r) -> {
@@ -440,8 +440,6 @@ test "a public room gains a password and the default room cannot" {
     }
     Err(_) -> { assert false }
   }
-  # a password no other room has, so that only the default-room rule can refuse
-  assert refused(must(with_jdbc(c, () => set_password(1, pw("hunter23", 1), lk("hunter23"), T0)))) == 409
   assert refused(must(with_jdbc(c, () => set_password(999, pw("hunter23", 1), lk("hunter23"), T0)))) == 404
   assert room_of(c, 1).kind == "public"
   assert room_of(c, 1).pw_hash == None

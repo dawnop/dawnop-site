@@ -498,7 +498,7 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
   `app/jvm/src/util/chat_hub_jvm.dawn` 是 JVM 实现：每房间一个 `CompletableFuture`，`notify` 摘除并完成它，
   `get(ms)` 的超时、中断、取消经 `catch_fault` 一律变成「无信号」；等待者名额用 `AtomicInteger`。
   Java 互操作未遇阻碍，没有启用「每秒查库」退路。
-- `repo/repo_chat.dawn` — `chat_rooms`、`chat_messages`、`chat_bans`、`chat_budgets`、`chat_settings` 与 `board` 种子行
+- `repo/repo_chat.dawn` — `chat_rooms`、`chat_messages`、`chat_bans`、`chat_budgets`、`chat_settings`（不预置房间）
   （`insert or ignore`，管理员改过的不被覆盖）；没有举报表。每次房间内容变化推进房间 `seq`（长轮询游标），
   撤回（`soft_delete`）把原文搬到 `removed_body`（`evidence_days` 为 0 则不留）并推进 `seq`，公开端是占位墓碑；删除（`hide`，列 `hidden_at`）同样推进 `seq` 且让行离开 `recent`/`before`/`has_older`，增量读（`changes_after`）对公开端只给 `{id,seq,gone:true}`，已撤回的消息也可再删除；物理删除（保留期、每房条数上限、清空旧消息）不推进。
   全部额度、保留、慢速默认值、等待名额都在 `LIMITS`（键、默认、下限、上限），房间可覆盖保留天数与条数（空 = 用全局，0 = 不限）。
@@ -512,7 +512,7 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
   契约 43 条在 edge 套末尾（`scripts/contract_chat.py`；慢速模式的等待秒数只记范围，因为它取决于上一条落库的整秒）。
 - `api/api_chat_admin.dawn`、`svc/chat_admin.dawn` — 管理端（JWT）。写操作各在一个即时事务里，返回受影响的房间，由 HTTP 层在提交之后 `notify`，
   于是长轮询里的读者在约 0.2 秒内看到删除墓碑、锁房、清空（`reset`）、改名、站长发言。站长发言 `kind=admin`、昵称「站长」、无标记、
-  不受锁房/慢速/额度限制；封禁从消息取摘要（管理员不接触原始地址），`delete_recent` 连带删除（`hide`）此人近 24 小时消息；`board` 不可删。
+  不受锁房/慢速/额度限制；封禁从消息取摘要（管理员不接触原始地址），`delete_recent` 连带删除（`hide`）此人近 24 小时消息。
   密码房留给后续，建房时带 `password` 回 422。`scripts/check-chat.py` 与 `scripts/chat-boundary-mutants/` 是对应的时序与变异体门禁。
 - `repo/repo_chat_att.dawn`、`svc/chat_attach.dawn` — 附件的表与规则。状态 `pending/ready/linked/removed/purging/gone`；`purging` 行即删除队列。
   `repo_chat.remove` 在撤回与删除消息时调 `remove_of_message`（`linked → removed`，写 `purge_after = now + att_evidence_days * 86400`）。

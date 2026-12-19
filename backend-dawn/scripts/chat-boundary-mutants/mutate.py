@@ -185,11 +185,6 @@ MUTANTS = {
         'if r.kind != "password" { Ok(Err(no(409, "公开房间没有入房凭证"))) }\n    else {\n      repo_chat.bump_epoch',
         'if false { Ok(Err(no(409, "公开房间没有入房凭证"))) }\n    else {\n      repo_chat.bump_epoch',
     ),
-    "default-room-takes-password": (
-        "src/svc/chat_admin.dawn",
-        'Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能设置密码"))) }',
-        'Some(r) -> if false { Ok(Err(no(409, "默认房间不能设置密码"))) }',
-    ),
     "clear-password-keeps-hash": (
         "src/repo/repo_chat.dawn",
         "set kind='public',pw_hash=null,pw_lookup=null,updated_at=?",
