@@ -1,7 +1,7 @@
 <script setup>
 // 入网码管理：签发 / 吊销 8 位入网码，查看远程会话并可强制关闭。
 // 入网码交给持有者，由客户端 dawnnet remote 公布本机；这里只管发码与管会话。
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { RefreshRight, Plus, MoreFilled } from '@element-plus/icons-vue'
 import { netApi } from '../../api'
@@ -9,7 +9,14 @@ import { adminSettings, loadAdminSettings } from '../../store/adminSettings'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { confirmDanger } from '../../utils/confirm'
 import { fmtDateTime } from '../../utils/format'
+import SettingsForm from '../../components/settings/SettingsForm.vue'
+import { net as schema } from '../../settings/schema'
+import { useTabQuery } from '../../composables/useTabQuery'
+import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 
+const tab = useTabQuery(['main', 'settings'])
+const settingsDirty = ref(false)
+useUnsavedGuard(() => (settingsDirty.value ? 'dirty' : ''))
 const isMobile = useIsMobile()
 
 const tokens = ref([])
@@ -135,176 +142,206 @@ function tokenCmd(cmd, row) {
   else if (cmd === 'revoke') revoke(row)
 }
 
-onMounted(load)
+// 授权公钥为空时，持码机器运行 remote 会被服务端拒绝（见 svc/net.remote_keys）。
+const noKeys = computed(
+  () =>
+    adminSettings.ready &&
+    !String(adminSettings.values.net_authorized_keys || '')
+      .split('\n')
+      .some((l) => l.trim() && !l.trim().startsWith('#')),
+)
+onMounted(() => {
+  load()
+  loadAdminSettings().catch(() => {})
+})
 </script>
 
 <template>
   <div class="net-page">
-    <el-alert
-      v-if="unavailable"
-      type="warning"
-      :closable="false"
-      title="远程控制未配置"
-      description="未配置中继（TAILCAT_DERP_HOST / TAILCAT_DERP_PORT）。"
-    />
-    <template v-else>
-      <el-card shadow="never">
-        <template #header>
-          <div class="toolbar">
-            <span class="title">入网码</span>
-            <span class="muted tip">持码者运行 dawnnet remote，管理员用 dawnnet connect 连接</span>
-            <router-link to="/admin/settings?section=net" class="defaults-link"
-              >默认值与授权公钥</router-link
-            >
-            <el-button class="tb-refresh" :icon="RefreshRight" @click="load">刷新</el-button>
-            <el-button type="primary" :icon="Plus" @click="openCreate">签发入网码</el-button>
-          </div>
-        </template>
-
-        <el-table
-          v-if="!isMobile"
-          v-loading="loading"
-          :data="tokens"
-          border
-          empty-text="还没有入网码"
-        >
-          <el-table-column label="入网码" width="140">
-            <template #default="{ row }"
-              ><code class="code">{{ row.token }}</code></template
-            >
-          </el-table-column>
-          <el-table-column label="备注" min-width="140" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span v-if="row.note">{{ row.note }}</span>
-              <span v-else class="muted">无</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="110">
-            <template #default="{ row }">
-              <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>{{
-                statusOf(row.status).text
-              }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="已用 / 次数" width="110">
-            <template #default="{ row }">{{ row.used }} / {{ row.max_uses }}</template>
-          </el-table-column>
-          <el-table-column label="过期时间" width="150">
-            <template #default="{ row }">{{ fmtDateTime(row.expires_at) }}</template>
-          </el-table-column>
-          <el-table-column label="创建时间" width="150">
-            <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="170" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="copy(row.token)">复制</el-button>
-              <el-button
-                link
-                type="danger"
-                :disabled="row.status === 'revoked'"
-                @click="revoke(row)"
-                >吊销</el-button
-              >
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <div v-else v-loading="loading" class="m-list">
-          <el-empty v-if="!tokens.length && !loading" description="还没有入网码" :image-size="80" />
-          <div v-for="row in tokens" :key="row.id" class="m-row">
-            <div class="m-info">
-              <div class="m-head">
-                <code class="code">{{ row.token }}</code>
-                <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>{{
-                  statusOf(row.status).text
-                }}</el-tag>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="入网码与会话" name="main">
+        <el-alert
+          v-if="unavailable"
+          type="warning"
+          :closable="false"
+          title="远程控制未配置"
+          description="未配置中继（TAILCAT_DERP_HOST / TAILCAT_DERP_PORT）。"
+        />
+        <template v-else>
+          <el-card shadow="never">
+            <template #header>
+              <div class="toolbar">
+                <span class="title">入网码</span>
+                <span class="muted tip"
+                  >持码者运行 dawnnet remote，管理员用 dawnnet connect 连接</span
+                >
+                <a href="#" class="defaults-link" @click.prevent="tab = 'settings'"
+                  >默认值与授权公钥</a
+                >
+                <el-button class="tb-refresh" :icon="RefreshRight" @click="load">刷新</el-button>
+                <el-button type="primary" :icon="Plus" @click="openCreate">签发入网码</el-button>
               </div>
-              <div v-if="row.note" class="muted m-line">{{ row.note }}</div>
-              <div class="muted m-line">
-                {{ row.used }} / {{ row.max_uses }} 次 · {{ fmtDateTime(row.expires_at) }} 过期
-              </div>
-            </div>
-            <el-dropdown trigger="click" @command="(c) => tokenCmd(c, row)">
-              <el-button size="small" :icon="MoreFilled" />
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="copy">复制</el-dropdown-item>
-                  <el-dropdown-item command="revoke" :disabled="row.status === 'revoked'"
-                    >吊销</el-dropdown-item
+            </template>
+
+            <el-alert v-if="noKeys" type="warning" show-icon :closable="false" class="keys-note">
+              还没有配置授权公钥，持码机器无法运行 remote。
+              <a href="#" @click.prevent="tab = 'settings'">去设置</a>
+            </el-alert>
+            <el-table
+              v-if="!isMobile"
+              v-loading="loading"
+              :data="tokens"
+              border
+              empty-text="还没有入网码"
+            >
+              <el-table-column label="入网码" width="140">
+                <template #default="{ row }"
+                  ><code class="code">{{ row.token }}</code></template
+                >
+              </el-table-column>
+              <el-table-column label="备注" min-width="140" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span v-if="row.note">{{ row.note }}</span>
+                  <span v-else class="muted">无</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="110">
+                <template #default="{ row }">
+                  <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>{{
+                    statusOf(row.status).text
+                  }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="已用 / 次数" width="110">
+                <template #default="{ row }">{{ row.used }} / {{ row.max_uses }}</template>
+              </el-table-column>
+              <el-table-column label="过期时间" width="150">
+                <template #default="{ row }">{{ fmtDateTime(row.expires_at) }}</template>
+              </el-table-column>
+              <el-table-column label="创建时间" width="150">
+                <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="170" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="copy(row.token)">复制</el-button>
+                  <el-button
+                    link
+                    type="danger"
+                    :disabled="row.status === 'revoked'"
+                    @click="revoke(row)"
+                    >吊销</el-button
                   >
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-          </div>
-        </div>
-      </el-card>
+                </template>
+              </el-table-column>
+            </el-table>
 
-      <el-card shadow="never" class="remotes">
-        <template #header>
-          <div class="toolbar">
-            <span class="title">远程会话</span>
-            <span class="muted tip">共 {{ remotes.length }} 个</span>
-          </div>
-        </template>
-        <el-table
-          v-if="!isMobile"
-          v-loading="loading"
-          :data="remotes"
-          border
-          empty-text="没有远程会话"
-        >
-          <el-table-column label="名称" min-width="160" show-overflow-tooltip prop="name" />
-          <el-table-column label="入网码" width="110">
-            <template #default="{ row }"
-              ><code class="code">{{ row.token_prefix }}…</code></template
-            >
-          </el-table-column>
-          <el-table-column label="创建时间" width="150">
-            <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="最后心跳" width="130">
-            <template #default="{ row }">{{ ago(row.last_seen) }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="90">
-            <template #default="{ row }">
-              <el-tag :type="remoteStatus(row.status).type" size="small" disable-transitions>{{
-                remoteStatus(row.status).text
-              }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="danger" @click="closeRemoteRow(row)">强制关闭</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <div v-else v-loading="loading" class="m-list">
-          <el-empty
-            v-if="!remotes.length && !loading"
-            description="没有远程会话"
-            :image-size="80"
-          />
-          <div v-for="row in remotes" :key="row.id" class="m-row">
-            <div class="m-info">
-              <div class="m-head">
-                <span class="m-label">{{ row.name }}</span>
-                <el-tag :type="remoteStatus(row.status).type" size="small" disable-transitions>{{
-                  remoteStatus(row.status).text
-                }}</el-tag>
-              </div>
-              <div class="muted m-line">
-                <code class="code">{{ row.token_prefix }}…</code> · {{ ago(row.last_seen) }}心跳
+            <div v-else v-loading="loading" class="m-list">
+              <el-empty
+                v-if="!tokens.length && !loading"
+                description="还没有入网码"
+                :image-size="80"
+              />
+              <div v-for="row in tokens" :key="row.id" class="m-row">
+                <div class="m-info">
+                  <div class="m-head">
+                    <code class="code">{{ row.token }}</code>
+                    <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>{{
+                      statusOf(row.status).text
+                    }}</el-tag>
+                  </div>
+                  <div v-if="row.note" class="muted m-line">{{ row.note }}</div>
+                  <div class="muted m-line">
+                    {{ row.used }} / {{ row.max_uses }} 次 · {{ fmtDateTime(row.expires_at) }} 过期
+                  </div>
+                </div>
+                <el-dropdown trigger="click" @command="(c) => tokenCmd(c, row)">
+                  <el-button size="small" :icon="MoreFilled" />
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="copy">复制</el-dropdown-item>
+                      <el-dropdown-item command="revoke" :disabled="row.status === 'revoked'"
+                        >吊销</el-dropdown-item
+                      >
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </div>
             </div>
-            <el-button size="small" type="danger" plain @click="closeRemoteRow(row)"
-              >强制关闭</el-button
-            >
-          </div>
-        </div>
-      </el-card>
-    </template>
+          </el-card>
 
+          <el-card shadow="never" class="remotes">
+            <template #header>
+              <div class="toolbar">
+                <span class="title">远程会话</span>
+                <span class="muted tip">共 {{ remotes.length }} 个</span>
+              </div>
+            </template>
+            <el-table
+              v-if="!isMobile"
+              v-loading="loading"
+              :data="remotes"
+              border
+              empty-text="没有远程会话"
+            >
+              <el-table-column label="名称" min-width="160" show-overflow-tooltip prop="name" />
+              <el-table-column label="入网码" width="110">
+                <template #default="{ row }"
+                  ><code class="code">{{ row.token_prefix }}…</code></template
+                >
+              </el-table-column>
+              <el-table-column label="创建时间" width="150">
+                <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+              </el-table-column>
+              <el-table-column label="最后心跳" width="130">
+                <template #default="{ row }">{{ ago(row.last_seen) }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="remoteStatus(row.status).type" size="small" disable-transitions>{{
+                    remoteStatus(row.status).text
+                  }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="110" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="danger" @click="closeRemoteRow(row)">强制关闭</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <div v-else v-loading="loading" class="m-list">
+              <el-empty
+                v-if="!remotes.length && !loading"
+                description="没有远程会话"
+                :image-size="80"
+              />
+              <div v-for="row in remotes" :key="row.id" class="m-row">
+                <div class="m-info">
+                  <div class="m-head">
+                    <span class="m-label">{{ row.name }}</span>
+                    <el-tag
+                      :type="remoteStatus(row.status).type"
+                      size="small"
+                      disable-transitions
+                      >{{ remoteStatus(row.status).text }}</el-tag
+                    >
+                  </div>
+                  <div class="muted m-line">
+                    <code class="code">{{ row.token_prefix }}…</code> · {{ ago(row.last_seen) }}心跳
+                  </div>
+                </div>
+                <el-button size="small" type="danger" plain @click="closeRemoteRow(row)"
+                  >强制关闭</el-button
+                >
+              </div>
+            </div>
+          </el-card>
+        </template>
+      </el-tab-pane>
+      <el-tab-pane label="设置" name="settings">
+        <SettingsForm bare :schema="schema" @dirty-change="(_id, v) => (settingsDirty = v)" />
+      </el-tab-pane>
+    </el-tabs>
     <el-dialog
       v-model="creating"
       title="签发入网码"
@@ -397,5 +434,8 @@ onMounted(load)
   .tip {
     display: none;
   }
+}
+.keys-note {
+  margin-bottom: 12px;
 }
 </style>

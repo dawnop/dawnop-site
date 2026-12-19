@@ -24,6 +24,13 @@ export default {
       key: 'quota',
       tier: 'advanced',
       title: '提交额度',
+      matrix: {
+        cols: ['每分钟条数', '每天条数', '每天正文'],
+        rows: [
+          { label: '单来源', keys: ['source_minute', 'source_day', 'source_day_bytes'] },
+          { label: '全站', keys: [null, 'global_day', 'global_day_bytes'] },
+        ],
+      },
       fields: [
         num('source_minute', '单来源 每分钟条数', '条', 1, 60),
         num('source_day', '单来源 每天条数', '条', 1, 10000),

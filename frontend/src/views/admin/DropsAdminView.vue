@@ -9,8 +9,15 @@ import { useColWidths } from '../../composables/useColWidths'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { confirmDanger } from '../../utils/confirm'
 import { fmtBytes, fmtDateTime } from '../../utils/format'
+import SettingsForm from '../../components/settings/SettingsForm.vue'
+import { drop as schema } from '../../settings/schema'
+import { useTabQuery } from '../../composables/useTabQuery'
+import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 
 const { colW, onHeaderDrag } = useColWidths('dawnop_colw_drops')
+const tab = useTabQuery(['main', 'settings'])
+const settingsDirty = ref(false)
+useUnsavedGuard(() => (settingsDirty.value ? 'dirty' : ''))
 const isMobile = useIsMobile()
 
 const items = ref([])
@@ -95,109 +102,124 @@ onMounted(load)
 
 <template>
   <div>
-    <el-card shadow="never">
-      <div class="toolbar">
-        <span class="muted total">共 {{ items.length }} 个上传链接</span>
-        <span class="muted tip">在「文件管理」里右键文件夹即可创建</span>
-        <router-link to="/admin/settings?section=drop" class="defaults-link">默认额度</router-link>
-        <el-button class="tb-refresh" :icon="RefreshRight" @click="load">刷新</el-button>
-      </div>
-
-      <el-table
-        v-if="!isMobile"
-        v-loading="loading"
-        :data="items"
-        border
-        empty-text="还没有上传链接"
-        @header-dragend="onHeaderDrag"
-      >
-        <el-table-column label="标签" :width="colW['标签'] || 160" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span v-if="row.label">{{ row.label }}</span>
-            <span v-else class="muted">未命名</span>
-          </template>
-        </el-table-column>
-        <!-- 目录列不定宽，吃掉剩余空间 -->
-        <el-table-column label="目录" :min-width="colW['目录'] || 140" show-overflow-tooltip>
-          <template #default="{ row }">{{ dirText(row.dir) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" :width="colW['状态'] || 110">
-          <template #default="{ row }">
-            <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>
-              {{ statusOf(row.status).text }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="已用 / 上限" :width="colW['已用 / 上限'] || 170">
-          <template #default="{ row }">
-            <div class="usage">
-              <span>{{ row.used_files }} / {{ row.max_files }} 个</span>
-              <span class="muted"
-                >{{ fmtBytes(row.used_bytes) }} / {{ fmtBytes(row.max_total_bytes) }}</span
-              >
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="过期时间" :width="colW['过期时间'] || 140">
-          <template #default="{ row }">{{ fmtDateTime(row.expires_at) }}</template>
-        </el-table-column>
-        <el-table-column label="创建时间" :width="colW['创建时间'] || 140">
-          <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" :width="colW['操作'] || 230" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="sharing = row">查看链接</el-button>
-            <el-button
-              link
-              type="primary"
-              :disabled="row.status !== 'active'"
-              @click="copyLink(row)"
-              >复制</el-button
-            >
-            <el-button link type="primary" :disabled="row.status === 'revoked'" @click="revoke(row)"
-              >吊销</el-button
-            >
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <!-- 移动端卡片列表 -->
-      <div v-else v-loading="loading" class="m-list">
-        <el-empty v-if="!items.length && !loading" description="还没有上传链接" :image-size="80" />
-        <div v-for="row in items" :key="row.id" class="m-row">
-          <div class="m-info">
-            <div class="m-head">
-              <span class="m-label">{{ row.label || '未命名' }}</span>
-              <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>
-                {{ statusOf(row.status).text }}
-              </el-tag>
-            </div>
-            <div class="muted m-line">{{ dirText(row.dir) }}</div>
-            <div class="muted m-line">
-              {{ row.used_files }} / {{ row.max_files }} 个 · {{ fmtBytes(row.used_bytes) }} /
-              {{ fmtBytes(row.max_total_bytes) }}
-            </div>
-            <div class="muted m-line">{{ fmtDateTime(row.expires_at) }} 过期</div>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="上传链接" name="main">
+        <el-card shadow="never">
+          <div class="toolbar">
+            <span class="muted total">共 {{ items.length }} 个上传链接</span>
+            <span class="muted tip">在「文件管理」里右键文件夹即可创建</span>
+            <a href="#" class="defaults-link" @click.prevent="tab = 'settings'">默认额度</a>
+            <el-button class="tb-refresh" :icon="RefreshRight" @click="load">刷新</el-button>
           </div>
-          <el-dropdown trigger="click" @command="(c) => rowCmd(c, row)">
-            <el-button size="small" :icon="MoreFilled" />
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="share">查看链接</el-dropdown-item>
-                <el-dropdown-item command="copy" :disabled="row.status !== 'active'"
-                  >复制链接</el-dropdown-item
+
+          <el-table
+            v-if="!isMobile"
+            v-loading="loading"
+            :data="items"
+            border
+            empty-text="还没有上传链接"
+            @header-dragend="onHeaderDrag"
+          >
+            <el-table-column label="标签" :width="colW['标签'] || 160" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span v-if="row.label">{{ row.label }}</span>
+                <span v-else class="muted">未命名</span>
+              </template>
+            </el-table-column>
+            <!-- 目录列不定宽，吃掉剩余空间 -->
+            <el-table-column label="目录" :min-width="colW['目录'] || 140" show-overflow-tooltip>
+              <template #default="{ row }">{{ dirText(row.dir) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" :width="colW['状态'] || 110">
+              <template #default="{ row }">
+                <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>
+                  {{ statusOf(row.status).text }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="已用 / 上限" :width="colW['已用 / 上限'] || 170">
+              <template #default="{ row }">
+                <div class="usage">
+                  <span>{{ row.used_files }} / {{ row.max_files }} 个</span>
+                  <span class="muted"
+                    >{{ fmtBytes(row.used_bytes) }} / {{ fmtBytes(row.max_total_bytes) }}</span
+                  >
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="过期时间" :width="colW['过期时间'] || 140">
+              <template #default="{ row }">{{ fmtDateTime(row.expires_at) }}</template>
+            </el-table-column>
+            <el-table-column label="创建时间" :width="colW['创建时间'] || 140">
+              <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" :width="colW['操作'] || 230" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="sharing = row">查看链接</el-button>
+                <el-button
+                  link
+                  type="primary"
+                  :disabled="row.status !== 'active'"
+                  @click="copyLink(row)"
+                  >复制</el-button
                 >
-                <el-dropdown-item command="revoke" :disabled="row.status === 'revoked'"
-                  >吊销</el-dropdown-item
+                <el-button
+                  link
+                  type="primary"
+                  :disabled="row.status === 'revoked'"
+                  @click="revoke(row)"
+                  >吊销</el-button
                 >
-                <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
-      </div>
-    </el-card>
+                <el-button link type="danger" @click="remove(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <!-- 移动端卡片列表 -->
+          <div v-else v-loading="loading" class="m-list">
+            <el-empty
+              v-if="!items.length && !loading"
+              description="还没有上传链接"
+              :image-size="80"
+            />
+            <div v-for="row in items" :key="row.id" class="m-row">
+              <div class="m-info">
+                <div class="m-head">
+                  <span class="m-label">{{ row.label || '未命名' }}</span>
+                  <el-tag :type="statusOf(row.status).type" size="small" disable-transitions>
+                    {{ statusOf(row.status).text }}
+                  </el-tag>
+                </div>
+                <div class="muted m-line">{{ dirText(row.dir) }}</div>
+                <div class="muted m-line">
+                  {{ row.used_files }} / {{ row.max_files }} 个 · {{ fmtBytes(row.used_bytes) }} /
+                  {{ fmtBytes(row.max_total_bytes) }}
+                </div>
+                <div class="muted m-line">{{ fmtDateTime(row.expires_at) }} 过期</div>
+              </div>
+              <el-dropdown trigger="click" @command="(c) => rowCmd(c, row)">
+                <el-button size="small" :icon="MoreFilled" />
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="share">查看链接</el-dropdown-item>
+                    <el-dropdown-item command="copy" :disabled="row.status !== 'active'"
+                      >复制链接</el-dropdown-item
+                    >
+                    <el-dropdown-item command="revoke" :disabled="row.status === 'revoked'"
+                      >吊销</el-dropdown-item
+                    >
+                    <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
+          </div>
+        </el-card>
+      </el-tab-pane>
+      <el-tab-pane label="设置" name="settings">
+        <SettingsForm bare :schema="schema" @dirty-change="(_id, v) => (settingsDirty = v)" />
+      </el-tab-pane>
+    </el-tabs>
     <el-dialog
       :model-value="!!sharing"
       title="分享上传链接"

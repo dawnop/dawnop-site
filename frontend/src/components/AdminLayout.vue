@@ -68,20 +68,25 @@ const groups = [
     ],
   },
   {
-    label: '存储',
+    label: '文件',
     items: [
       { to: '/admin/files', label: '文件管理', icon: FolderOpened },
       { to: '/admin/drops', label: '上传链接', icon: Link },
-      { to: '/admin/pastes', label: '剪贴板', icon: Document },
-      { to: '/admin/net', label: '远程控制', icon: Connection },
+    ],
+  },
+  {
+    label: '互动',
+    items: [
       { to: '/admin/chat', label: '聊天室', icon: ChatDotRound },
+      { to: '/admin/pastes', label: '剪贴板', icon: Document },
     ],
   },
   {
     label: '系统',
     items: [
+      { to: '/admin/net', label: '远程控制', icon: Connection },
       { to: '/admin/monitor', label: '监控', icon: Odometer },
-      { to: '/admin/settings', label: '全局设置', icon: Setting },
+      { to: '/admin/settings', label: '设置', icon: Setting },
     ],
   },
 ]
@@ -130,7 +135,7 @@ const crumbs = computed(() => {
     'admin-net': [home, { label: '远程控制' }],
     'admin-chat': [home, { label: '聊天室' }],
     'admin-monitor': [home, { label: '监控' }],
-    'admin-settings': [home, { label: '全局设置' }],
+    'admin-settings': [home, { label: '设置' }],
   }
   return map[route.name] || []
 })

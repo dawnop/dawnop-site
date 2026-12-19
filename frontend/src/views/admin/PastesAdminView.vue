@@ -10,6 +10,10 @@ import PasteCode from '../../components/PasteCode.vue'
 import { FORMATS, formatTag } from '../../utils/pasteMeta'
 import { pasteRowTitle } from '../../utils/pasteExcerpt'
 import { fmtBytes, fmtDateTime } from '../../utils/format'
+import SettingsForm from '../../components/settings/SettingsForm.vue'
+import { paste as schema } from '../../settings/schema'
+import { useTabQuery } from '../../composables/useTabQuery'
+import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 const items = ref([]),
   total = ref(0),
   page = ref(1),
@@ -26,6 +30,9 @@ const search = ref(''),
   counts = ref({ count: 0, bytes: 0, expired: 0 })
 const view = ref(null),
   mode = ref('预览')
+const tab = useTabQuery(['main', 'settings'])
+const settingsDirty = ref(false)
+useUnsavedGuard(() => (settingsDirty.value ? 'dirty' : ''))
 const isMobile = useIsMobile()
 const size = computed(() => adminSettings.values.admin_page_size)
 const mobileIds = computed({
@@ -128,190 +135,206 @@ onMounted(load)
 </script>
 <template>
   <div class="pastes-admin">
-    <el-card class="toolbar-card" shadow="never">
-      <div class="admin-toolbar">
-        <div class="search-controls">
-          <el-input
-            v-model="search"
-            placeholder="搜索"
-            aria-label="搜索剪贴板"
-            maxlength="120"
-            clearable
-            @keyup.enter="filter"
-          />
-          <el-select v-model="status" aria-label="记录状态" placeholder="全部" @change="filter">
-            <el-option label="全部" value="" />
-            <el-option label="未到期" value="active" />
-            <el-option label="已到期" value="expired" />
-            <el-option label="永久" value="permanent" />
-          </el-select>
-          <el-select
-            v-model="format"
-            aria-label="格式"
-            placeholder="全部格式"
-            clearable
-            @change="filter"
-          >
-            <el-option v-for="f in FORMATS" :key="f.value" :label="f.label" :value="f.value" />
-          </el-select>
-          <el-select
-            v-model="visibility"
-            aria-label="可见性"
-            placeholder="全部可见性"
-            clearable
-            @change="filter"
-          >
-            <el-option label="公开列表" value="public" />
-            <el-option label="仅链接" value="unlisted" />
-          </el-select>
-          <el-select
-            v-model="burn"
-            aria-label="阅后即焚"
-            placeholder="全部"
-            clearable
-            @change="filter"
-          >
-            <el-option label="阅后即焚" :value="1" />
-            <el-option label="非阅后即焚" :value="0" />
-          </el-select>
-          <el-date-picker
-            v-model="dates"
-            type="daterange"
-            start-placeholder="起日"
-            end-placeholder="止日"
-            range-separator="–"
-            format="YYYY-MM-DD"
-            @change="filter"
-          />
-          <el-button @click="filter">搜索</el-button>
-        </div>
-        <div class="bulk-actions">
-          <el-button
-            :disabled="!selection.length || busy"
-            @click="remove(selection.map((row) => row.id))"
-            >删除所选</el-button
-          >
-          <el-button
-            :disabled="!counts.expired || busy"
-            @click="action(api.cleanup, '清理所有到期记录？')"
-            >清理到期</el-button
-          >
-        </div>
-      </div>
-    </el-card>
-    <el-card class="list-card" shadow="never">
-      <p class="stats">
-        {{ counts.count }} 条 · {{ fmtBytes(counts.bytes) }} · {{ counts.expired }} 条到期
-      </p>
-      <p v-if="error" role="alert">加载失败 <el-button text @click="load">重试</el-button></p>
-      <el-table
-        v-else-if="!isMobile"
-        border
-        v-loading="loading"
-        :data="items"
-        row-key="id"
-        @selection-change="selection = $event"
-      >
-        <el-table-column type="selection" width="44" />
-        <el-table-column label="正文" min-width="220"
-          ><template #default="{ row }"
-            ><el-button link type="primary" class="paste-name" @click="show(row)">{{
-              title(row)
-            }}</el-button></template
-          ></el-table-column
-        >
-        <el-table-column label="类型" width="170"
-          ><template #default="{ row }"
-            ><el-tag size="small" effect="plain">{{ formatTag(row) }}</el-tag>
-            <el-tag v-if="row.visibility === 'unlisted'" size="small" type="info" class="row-tag"
-              >仅链接</el-tag
-            >
-            <el-tag v-if="row.burn_after_read" size="small" type="warning" class="row-tag"
-              >阅后即焚</el-tag
-            >
-            <el-tag v-if="row.has_password" size="small" type="danger" class="row-tag"
-              >密码</el-tag
-            ></template
-          ></el-table-column
-        >
-        <el-table-column label="创建" width="165"
-          ><template #default="{ row }">{{
-            fmtDateTime(row.created_at * 1000)
-          }}</template></el-table-column
-        >
-        <el-table-column label="到期" width="165"
-          ><template #default="{ row }">{{
-            row.expires_at ? fmtDateTime(row.expires_at * 1000) : '永久'
-          }}</template></el-table-column
-        >
-        <el-table-column label="大小" width="90"
-          ><template #default="{ row }">{{ fmtBytes(row.size_bytes) }}</template></el-table-column
-        >
-        <el-table-column label="操作" width="150"
-          ><template #default="{ row }"
-            ><el-button
-              v-if="row.expires_at"
-              link
-              type="primary"
-              :disabled="busy"
-              @click="action(() => api.retain(row.id), '永久保留此记录？')"
-              >保留</el-button
-            ><el-button link :disabled="busy" @click="remove([row.id])">删除</el-button></template
-          ></el-table-column
-        >
-      </el-table>
-      <div v-else v-loading="loading" class="mobile-pastes">
-        <el-checkbox
-          v-if="items.length"
-          v-model="allSelected"
-          :indeterminate="selection.length > 0 && !allSelected"
-          >全选本页</el-checkbox
-        >
-        <el-empty v-if="!items.length && !loading" description="没有记录" :image-size="64" />
-        <el-checkbox-group v-model="mobileIds">
-          <article v-for="row in items" :key="row.id" class="mobile-paste">
-            <div class="mobile-title">
-              <el-checkbox :value="row.id" :aria-label="`选择 ${title(row)}`" /><el-button
-                link
-                type="primary"
-                class="paste-name"
-                @click="show(row)"
-                >{{ title(row) }}</el-button
+    <el-tabs v-model="tab">
+      <el-tab-pane label="剪贴板" name="main">
+        <el-card class="toolbar-card" shadow="never">
+          <div class="admin-toolbar">
+            <div class="search-controls">
+              <el-input
+                v-model="search"
+                placeholder="搜索"
+                aria-label="搜索剪贴板"
+                maxlength="120"
+                clearable
+                @keyup.enter="filter"
+              />
+              <el-select v-model="status" aria-label="记录状态" placeholder="全部" @change="filter">
+                <el-option label="全部" value="" />
+                <el-option label="未到期" value="active" />
+                <el-option label="已到期" value="expired" />
+                <el-option label="永久" value="permanent" />
+              </el-select>
+              <el-select
+                v-model="format"
+                aria-label="格式"
+                placeholder="全部格式"
+                clearable
+                @change="filter"
+              >
+                <el-option v-for="f in FORMATS" :key="f.value" :label="f.label" :value="f.value" />
+              </el-select>
+              <el-select
+                v-model="visibility"
+                aria-label="可见性"
+                placeholder="全部可见性"
+                clearable
+                @change="filter"
+              >
+                <el-option label="公开列表" value="public" />
+                <el-option label="仅链接" value="unlisted" />
+              </el-select>
+              <el-select
+                v-model="burn"
+                aria-label="阅后即焚"
+                placeholder="全部"
+                clearable
+                @change="filter"
+              >
+                <el-option label="阅后即焚" :value="1" />
+                <el-option label="非阅后即焚" :value="0" />
+              </el-select>
+              <el-date-picker
+                v-model="dates"
+                type="daterange"
+                start-placeholder="起日"
+                end-placeholder="止日"
+                range-separator="–"
+                format="YYYY-MM-DD"
+                @change="filter"
+              />
+              <el-button @click="filter">搜索</el-button>
+            </div>
+            <div class="bulk-actions">
+              <el-button
+                :disabled="!selection.length || busy"
+                @click="remove(selection.map((row) => row.id))"
+                >删除所选</el-button
+              >
+              <el-button
+                :disabled="!counts.expired || busy"
+                @click="action(api.cleanup, '清理所有到期记录？')"
+                >清理到期</el-button
               >
             </div>
-            <p class="mobile-meta">
-              {{ formatTag(row) }}{{ row.visibility === 'unlisted' ? ' · 仅链接' : ''
-              }}{{ row.burn_after_read ? ' · 阅后即焚' : ''
-              }}{{ row.has_password ? ' · 密码' : '' }} · {{ fmtDateTime(row.created_at * 1000) }} ·
-              {{ fmtBytes(row.size_bytes) }}
-            </p>
-            <div class="mobile-bottom">
-              <span>{{
-                row.expires_at ? `到期 ${fmtDateTime(row.expires_at * 1000)}` : '永久'
-              }}</span>
-              <div>
-                <el-button
+          </div>
+        </el-card>
+        <el-card class="list-card" shadow="never">
+          <p class="stats">
+            {{ counts.count }} 条 · {{ fmtBytes(counts.bytes) }} · {{ counts.expired }} 条到期
+          </p>
+          <p v-if="error" role="alert">加载失败 <el-button text @click="load">重试</el-button></p>
+          <el-table
+            v-else-if="!isMobile"
+            border
+            v-loading="loading"
+            :data="items"
+            row-key="id"
+            @selection-change="selection = $event"
+          >
+            <el-table-column type="selection" width="44" />
+            <el-table-column label="正文" min-width="220"
+              ><template #default="{ row }"
+                ><el-button link type="primary" class="paste-name" @click="show(row)">{{
+                  title(row)
+                }}</el-button></template
+              ></el-table-column
+            >
+            <el-table-column label="类型" width="170"
+              ><template #default="{ row }"
+                ><el-tag size="small" effect="plain">{{ formatTag(row) }}</el-tag>
+                <el-tag
+                  v-if="row.visibility === 'unlisted'"
+                  size="small"
+                  type="info"
+                  class="row-tag"
+                  >仅链接</el-tag
+                >
+                <el-tag v-if="row.burn_after_read" size="small" type="warning" class="row-tag"
+                  >阅后即焚</el-tag
+                >
+                <el-tag v-if="row.has_password" size="small" type="danger" class="row-tag"
+                  >密码</el-tag
+                ></template
+              ></el-table-column
+            >
+            <el-table-column label="创建" width="165"
+              ><template #default="{ row }">{{
+                fmtDateTime(row.created_at * 1000)
+              }}</template></el-table-column
+            >
+            <el-table-column label="到期" width="165"
+              ><template #default="{ row }">{{
+                row.expires_at ? fmtDateTime(row.expires_at * 1000) : '永久'
+              }}</template></el-table-column
+            >
+            <el-table-column label="大小" width="90"
+              ><template #default="{ row }">{{
+                fmtBytes(row.size_bytes)
+              }}</template></el-table-column
+            >
+            <el-table-column label="操作" width="150"
+              ><template #default="{ row }"
+                ><el-button
                   v-if="row.expires_at"
                   link
                   type="primary"
                   :disabled="busy"
                   @click="action(() => api.retain(row.id), '永久保留此记录？')"
                   >保留</el-button
-                ><el-button link :disabled="busy" @click="remove([row.id])">删除</el-button>
-              </div>
-            </div>
-          </article>
-        </el-checkbox-group>
-      </div>
-      <ListPager
-        :current-page="page"
-        :page-size="size"
-        :total="total"
-        variant="admin"
-        :small="isMobile"
-        @change="goPage"
-      />
-    </el-card>
+                ><el-button link :disabled="busy" @click="remove([row.id])"
+                  >删除</el-button
+                ></template
+              ></el-table-column
+            >
+          </el-table>
+          <div v-else v-loading="loading" class="mobile-pastes">
+            <el-checkbox
+              v-if="items.length"
+              v-model="allSelected"
+              :indeterminate="selection.length > 0 && !allSelected"
+              >全选本页</el-checkbox
+            >
+            <el-empty v-if="!items.length && !loading" description="没有记录" :image-size="64" />
+            <el-checkbox-group v-model="mobileIds">
+              <article v-for="row in items" :key="row.id" class="mobile-paste">
+                <div class="mobile-title">
+                  <el-checkbox :value="row.id" :aria-label="`选择 ${title(row)}`" /><el-button
+                    link
+                    type="primary"
+                    class="paste-name"
+                    @click="show(row)"
+                    >{{ title(row) }}</el-button
+                  >
+                </div>
+                <p class="mobile-meta">
+                  {{ formatTag(row) }}{{ row.visibility === 'unlisted' ? ' · 仅链接' : ''
+                  }}{{ row.burn_after_read ? ' · 阅后即焚' : ''
+                  }}{{ row.has_password ? ' · 密码' : '' }} ·
+                  {{ fmtDateTime(row.created_at * 1000) }} ·
+                  {{ fmtBytes(row.size_bytes) }}
+                </p>
+                <div class="mobile-bottom">
+                  <span>{{
+                    row.expires_at ? `到期 ${fmtDateTime(row.expires_at * 1000)}` : '永久'
+                  }}</span>
+                  <div>
+                    <el-button
+                      v-if="row.expires_at"
+                      link
+                      type="primary"
+                      :disabled="busy"
+                      @click="action(() => api.retain(row.id), '永久保留此记录？')"
+                      >保留</el-button
+                    ><el-button link :disabled="busy" @click="remove([row.id])">删除</el-button>
+                  </div>
+                </div>
+              </article>
+            </el-checkbox-group>
+          </div>
+          <ListPager
+            :current-page="page"
+            :page-size="size"
+            :total="total"
+            variant="admin"
+            :small="isMobile"
+            @change="goPage"
+          />
+        </el-card>
+      </el-tab-pane>
+      <el-tab-pane label="设置" name="settings">
+        <SettingsForm bare :schema="schema" @dirty-change="(_id, v) => (settingsDirty = v)" />
+      </el-tab-pane>
+    </el-tabs>
     <el-dialog
       :model-value="!!view"
       :title="view?.title || '剪贴板'"
