@@ -35,7 +35,7 @@ export function usePreview({
     previewErr.value = ''
     if (isText(row)) {
       if (textTooLarge(row)) {
-        previewErr.value = `文件超过 ${conf.text_preview_max_kb} KB，请下载查看`
+        previewErr.value = `文件超过 ${conf.text_preview_max_kb} KiB，请下载查看`
         return
       }
       try {
@@ -82,7 +82,7 @@ export function usePreview({
     modal.show = true
     if (isText(row)) {
       if (textTooLarge(row)) {
-        modal.err = `文件超过 ${conf.text_preview_max_kb} KB，请下载查看`
+        modal.err = `文件超过 ${conf.text_preview_max_kb} KiB，请下载查看`
         return
       }
       try {

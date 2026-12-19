@@ -12,7 +12,7 @@ import ChatAdminBans from '../../components/chat/ChatAdminBans.vue'
 import AdminCardList from '../../components/AdminCardList.vue'
 import RowActions from '../../components/RowActions.vue'
 
-// 聊天室后台：房间 / 消息 / 封禁三个标签页，站长发言框，额度设置卡片。
+// 聊天室后台：房间 / 消息 / 封禁三个标签页，站长发言框。
 const isMobile = useIsMobile()
 const ATT_MODES = ['关闭', '仅图片', '图片与文件']
 const tab = ref('rooms')
@@ -89,8 +89,17 @@ function genPassword() {
   const s = randomB32(10)
   return `${s.slice(0, 5)}-${s.slice(5)}`
 }
+const gset = ref({})
+async function loadSettings() {
+  try {
+    gset.value = await api.settings()
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
 let listedPassword = false
-let slowPassword = 3
+let slowPublic = 3
+let slowPassword = 0
 let attPublic = 1
 let attPassword = 2
 async function openCreate() {
@@ -99,11 +108,14 @@ async function openCreate() {
   dialog.value = true
   try {
     const st = await api.settings()
+    gset.value = st
     listedPassword = !!st.listed_password
-    slowPassword = st.slowmode_password ?? 3
+    slowPublic = st.slowmode_public ?? 3
+    slowPassword = st.slowmode_password ?? 0
     attPublic = st.att_default_public ?? 1
     attPassword = st.att_default_password ?? 2
     form.value.attachments = attPublic
+    form.value.slowmode_s = slowPublic
   } catch {
     listedPassword = false
   }
@@ -118,12 +130,13 @@ function onKind(kind) {
     if (!f.password) f.password = genPassword()
   } else {
     f.listed = true
-    f.slowmode_s = 3
+    f.slowmode_s = slowPublic
     f.attachments = attPublic
   }
 }
 function openEdit(r) {
   editing.value = r
+  loadSettings()
   form.value = {
     slug: r.slug,
     name: r.name,
@@ -547,7 +560,9 @@ async function say() {
             <el-radio-button :value="1">仅图片</el-radio-button>
             <el-radio-button :value="2">图片与文件</el-radio-button>
           </el-radio-group>
-          <span class="field-hint">还需在设置里打开附件总开关</span>
+          <span v-if="gset.att_enabled === 0" class="field-hint">
+            附件总开关未开，<RouterLink to="/admin/settings?section=chat">去设置</RouterLink>
+          </span>
         </el-form-item>
         <el-form-item label="慢速（秒）">
           <el-input-number v-model="form.slowmode_s" :min="0" :max="3600" />
@@ -558,7 +573,7 @@ async function say() {
             :min="0"
             :max="3650"
             :value-on-clear="null"
-            placeholder="默认"
+            :placeholder="gset.retention_days != null ? `默认 ${gset.retention_days}` : '默认'"
           />
           <span class="field-hint">留空用全局默认，0 = 不限</span>
         </el-form-item>
@@ -568,12 +583,13 @@ async function say() {
             :min="0"
             :max="1000000"
             :value-on-clear="null"
-            placeholder="默认"
+            :placeholder="gset.max_messages != null ? `默认 ${gset.max_messages}` : '默认'"
           />
           <span class="field-hint">留空用全局默认，0 = 不限</span>
         </el-form-item>
         <el-form-item label="排序">
           <el-input-number v-model="form.sort_order" :min="-1000" :max="1000" />
+          <span class="field-hint">越小越靠前</span>
         </el-form-item>
       </el-form>
       <template #footer>
