@@ -26,12 +26,19 @@ fn temp_db() -> DbConfig !io = {
   config(path, "")
 }
 
+# One room, standing in for whatever the admin created (a fresh schema has none).
+fn add_room(db: DbConfig) -> Unit !io = {
+  match with_db(without_extension(db), () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('lobby','大厅','','public',1,'open',30,0,1,1)", [])) { Ok(_) -> ()
+    Err(m) -> panic(m) }
+}
+
 # `migrate` itself needs the site's base tables (created by the original
 # application), so these tests install only the chat schema it would add.
 test "cleanup_chat works through a backlog bigger than one batch and reports the total" {
   let db = temp_db()
   let made = with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema))
   assert made == Ok(())
+  add_room(db)
   let seeded = with_db(without_extension(db), () => exec("with recursive n(i) as (select 1 union all select i+1 from n where i<1200) insert into chat_messages(room_id,seq,kind,nick,tag,body,member_digest,source_digest,created_at) select 1,i,'msg','n','t','xy','m','s',100 from n", []))
   assert seeded == Ok(1200)
   assert with_none(() => cleanup_chat(db, creds())) == Ok(1200)
@@ -43,10 +50,11 @@ test "cleanup_chat works through a backlog bigger than one batch and reports the
   assert bytes == Ok(0)
 }
 
-test "cleanup_chat on an untouched board removes nothing and keeps the room" {
+test "cleanup_chat on an untouched room removes nothing and keeps the room" {
   let db = temp_db()
   let made = with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema))
   assert made == Ok(())
+  add_room(db)
   assert with_none(() => cleanup_chat(db, creds())) == Ok(0)
   let rooms = with_db(without_extension(db), () => scalar_int("select count(*) from chat_rooms", []))
   assert rooms == Ok(1)
@@ -94,8 +102,9 @@ fn with_expired() -> DbConfig !io = {
   sql(db, "create table pending_uploads (key text primary key, path text not null, created_at text not null)")
   match with_db(without_extension(db), () => with_immediate_tx(repo_chat.ensure_schema)) { Ok(_) -> ()
     Err(m) -> panic(m) }
-  for (id, path) in [(1, "chat/board/2020-01/1-a.png"), (2, "keep/b.png")] {
-    sql(db, "insert into chat_attachments(id,room_id,member_digest,source_digest,key,mirror_path,name,kind,declared_size,size,mime,hash,state,created_at,removed_at,removed_by,purge_after) values(${id},1,'m','s','chat/k${id}','chat/board/2020-01/${id}-a.png','a.png','image',10,10,'image/png','h${id}','removed',1,1,'admin',2)")
+  add_room(db)
+  for (id, path) in [(1, "chat/lobby/2020-01/1-a.png"), (2, "keep/b.png")] {
+    sql(db, "insert into chat_attachments(id,room_id,member_digest,source_digest,key,mirror_path,name,kind,declared_size,size,mime,hash,state,created_at,removed_at,removed_by,purge_after) values(${id},1,'m','s','chat/k${id}','chat/lobby/2020-01/${id}-a.png','a.png','image',10,10,'image/png','h${id}','removed',1,1,'admin',2)")
     sql(db, "insert into files(path,is_dir,key,content_type,size,created_at,updated_at) values('${path}',0,'chat/k${id}','image/png',10,'x','x')")
   }
   sql(db, "insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,20,0,0)")
@@ -110,7 +119,7 @@ test "cleanup_chat deletes the objects of expired attachments; keeps an adopted 
   # one object deleted and refreshed; the adopted one is left alone
   assert test_support.log_read(seen) == "del;refresh;"
   assert count(db, "select count(*) from chat_attachments") == 0
-  assert count(db, "select count(*) from files where path='chat/board/2020-01/1-a.png'") == 0
+  assert count(db, "select count(*) from files where path='chat/lobby/2020-01/1-a.png'") == 0
   assert count(db, "select count(*) from files where path='keep/b.png'") == 1
   assert count(db, "select bytes from chat_budgets where day=0 and source='att-stored'") == 0
   # nothing left: a second run touches nothing and asks the store for nothing

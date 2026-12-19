@@ -5,14 +5,15 @@ use std/map
 fn fresh() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
   let _s = with_jdbc(c, () => ensure_schema())
+  let _l = with_jdbc(c, () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('lobby','大厅','','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))", []))
   c
 }
 
 fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
   Err(e) -> panic(e) }
 
-fn board_id(c: DbConn) -> Int !io = match must(with_jdbc(c, () => room_by_slug("board"))) { Some(r) -> r.id
-  None -> panic("no board") }
+fn lobby_id(c: DbConn) -> Int !io = match must(with_jdbc(c, () => room_by_slug("lobby"))) { Some(r) -> r.id
+  None -> panic("no lobby") }
 
 fn post(c: DbConn, room: Int, member: String, body: String, now: Int) -> Message !io =
   must(with_jdbc(c, () => insert_message(room, "msg", "n", "tag" ++ member, body, member, "src", "", now)))
@@ -23,37 +24,16 @@ fn stored(c: DbConn) -> Int !io = must(with_jdbc(c, () => stored_bytes()))
 
 fn put_setting(c: DbConn, key: String, v: Int) -> Unit !io = must(with_jdbc(c, () => save_setting(key, v)))
 
-test "schema creation is idempotent and seeds the board exactly once" {
-  let c = fresh()
-  assert with_jdbc(c, () => ensure_schema()) == Ok(())
-  assert with_jdbc(c, () => ensure_schema()) == Ok(())
-  assert count(c, "select count(*) from chat_rooms") == 1
-  match must(with_jdbc(c, () => room_by_slug("board"))) {
-    Some(r) -> {
-      assert r.name == "留言板"
-      assert r.kind == "public"
-      assert r.listed
-      assert r.state == "open"
-      assert r.seq == 0
-      assert r.retention_days == None
-      assert r.max_messages == None
-      assert r.pw_hash == None
-    }
-    None -> { assert false }
-  }
-}
-
-test "an edited board survives a later migration" {
-  let c = fresh()
-  let _e = must(with_jdbc(c, () => exec("update chat_rooms set name='Guestbook',state='locked' where slug='board'", [])))
+test "schema creation is idempotent and creates no rooms, nor brings back a deleted one" {
+  let c = open("jdbc:sqlite::memory:")
   let _s = must(with_jdbc(c, () => ensure_schema()))
-  match must(with_jdbc(c, () => room_by_slug("board"))) {
-    Some(r) -> {
-      assert r.name == "Guestbook"
-      assert r.state == "locked"
-    }
-    None -> { assert false }
-  }
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert count(c, "select count(*) from chat_rooms") == 0
+  let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,created_at,updated_at) values('gone','g','public',1,1)", [])))
+  let _d = must(with_jdbc(c, () => exec("delete from chat_rooms where slug='gone'", [])))
+  assert with_jdbc(c, () => ensure_schema()) == Ok(())
+  assert count(c, "select count(*) from chat_rooms") == 0
+  assert must(with_jdbc(c, () => room_by_slug("lobby"))) == None
 }
 
 test "the schema has no reports table and keeps the dedupe index partial" {
@@ -92,7 +72,7 @@ test "settings fall back to the design defaults and saved values win" {
 
 test "posting advances the cursor and the stored-byte counter" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let m1 = post(c, b, "m1", "你好", 1000)
   let m2 = post(c, b, "m1", "abc", 1001)
   assert m1.seq == 1
@@ -110,7 +90,7 @@ test "posting advances the cursor and the stored-byte counter" {
 
 test "history comes oldest first, pages by id and reports whether more exist" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let ms = map(range(0, 7), i => post(c, b, "m", "t${i}", 1000 + i))
   let latest = must(with_jdbc(c, () => recent(b, 3)))
   assert map(latest, m => m.body) == ["t4", "t5", "t6"]
@@ -125,7 +105,7 @@ test "history comes oldest first, pages by id and reports whether more exist" {
 
 test "changes_after is exclusive of the cursor and orders by seq" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let _a = post(c, b, "m", "a", 1000)
   let m2 = post(c, b, "m", "b", 1001)
   let _c = post(c, b, "m", "c", 1002)
@@ -138,7 +118,7 @@ test "changes_after is exclusive of the cursor and orders by seq" {
 
 test "deleting moves the message to a tombstone; advances seq and is visible to a poller" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let m1 = post(c, b, "m", "secret words", 1000)
   let m2 = post(c, b, "m", "keep", 1001)
   let cursor = m2.seq
@@ -163,7 +143,7 @@ test "deleting moves the message to a tombstone; advances seq and is visible to 
 
 test "the public JSON never carries the removed text and the admin JSON does" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let m1 = post(c, b, "m", "private text", 1000)
   let t = match must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100))) { Some(x) -> x
     None -> panic("gone") }
@@ -193,7 +173,7 @@ test "the public JSON never carries the removed text and the admin JSON does" {
 
 test "with evidence_days 0 a deleted message keeps no original at all" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   put_setting(c, "evidence_days", 0)
   let m1 = post(c, b, "m", "gone for good", 1000)
   match must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100))) {
@@ -205,7 +185,7 @@ test "with evidence_days 0 a deleted message keeps no original at all" {
 
 test "a kept original is cleared once evidence_days have passed and not before" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   # keep the row itself forever so only the kept original ages out
   put_setting(c, "retention_days", 0)
   let m1 = post(c, b, "m", "old news", 1000)
@@ -220,7 +200,7 @@ test "a kept original is cleared once evidence_days have passed and not before" 
 
 test "purging everything moves reset_seq, purging before an id keeps the newer rows" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let _a = post(c, b, "m", "a", 1000)
   let m2 = post(c, b, "m", "b", 1001)
   let _c = post(c, b, "m", "c", 1002)
@@ -242,7 +222,7 @@ test "purging everything moves reset_seq, purging before an id keeps the newer r
 
 test "the same client_id from the same member cannot be stored twice but is findable" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let first = must(with_jdbc(c, () => insert_message(b, "msg", "n", "t", "hello", "m1", "s", "cid-1", 1000)))
   assert with_jdbc(c, () => insert_message(b, "msg", "n", "t", "hello", "m1", "s", "cid-1", 1001)) != Ok(first)
   assert count(c, "select count(*) from chat_messages") == 1
@@ -259,7 +239,7 @@ test "the same client_id from the same member cannot be stored twice but is find
 
 test "last_post sees the member's newest message even after it was deleted" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let _a = post(c, b, "m", "first", 1000)
   let second = post(c, b, "m", "second", 1010)
   assert must(with_jdbc(c, () => last_post(b, "m"))) == Some((1010, "second"))
@@ -270,7 +250,7 @@ test "last_post sees the member's newest message even after it was deleted" {
 
 test "retention deletes only rows older than the room's days and never moves seq" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let day = 86400
   let now = 100 * day
   let _old = post(c, b, "m", "old", now - 40 * day)
@@ -287,7 +267,7 @@ test "retention deletes only rows older than the room's days and never moves seq
 
 test "a room can override retention and the cap, and 0 means unlimited" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let day = 86400
   let now = 100 * day
   let _a = post(c, b, "m", "a", now - 40 * day)
@@ -308,7 +288,7 @@ test "a room can override retention and the cap, and 0 means unlimited" {
 
 test "the message cap keeps the newest rows and a cleanup step is bounded" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   put_setting(c, "max_messages", 3)
   let _ms = map(range(0, 10), i => post(c, b, "m", "t${i}", 1000 + i))
   # at most 4 rows per step
@@ -322,7 +302,7 @@ test "the message cap keeps the newest rows and a cleanup step is bounded" {
 
 test "cleanup_finish drops expired bans and spent counters and recounts stored bytes" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let day = 86400
   let now = 50 * day
   let _m = post(c, b, "m", "12345", now)
@@ -341,7 +321,7 @@ test "cleanup_finish drops expired bans and spent counters and recounts stored b
 
 test "hide removes a message from history and older pages and leaves a gone marker for pollers" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let m1 = post(c, b, "m", "first", 1000)
   let m2 = post(c, b, "m", "secret words", 1001)
   let m3 = post(c, b, "m", "third", 1002)
@@ -386,7 +366,7 @@ test "hide removes a message from history and older pages and leaves a gone mark
 
 test "a recalled message stays in history; deleting it afterwards hides it and moves the cursor again" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let m1 = post(c, b, "m", "words", 1000)
   let _r = must(with_jdbc(c, () => soft_delete(m1.id, "admin", 1100)))
   let shown = must(with_jdbc(c, () => recent(b, 10)))
@@ -418,7 +398,7 @@ test "a recalled message stays in history; deleting it afterwards hides it and m
 
 test "hiding with evidence_days 0 keeps no original" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   put_setting(c, "evidence_days", 0)
   let m1 = post(c, b, "m", "gone for good", 1000)
   match must(with_jdbc(c, () => hide(m1.id, "admin", 1100))) {
@@ -437,7 +417,7 @@ test "schema upgrade adds hidden_at to an older chat_messages table once" {
 
 test "deleting the newest message moves the public last_msg_at back; recalling does not" {
   let c = fresh()
-  let b = board_id(c)
+  let b = lobby_id(c)
   let _m1 = post(c, b, "m", "old", 1000)
   let m2 = post(c, b, "m", "new", 2000)
   assert count(c, "select last_msg_at from chat_rooms where id=1") == 2000
@@ -479,16 +459,16 @@ test "attachment settings ship dark with the design defaults" {
   assert setting(conf, "att_evidence_days") == 7
   assert setting(conf, "att_upload_ttl_s") == 600
   assert setting(conf, "att_url_ttl_hours") == 2
-  # the board is not opted in
-  match must(with_jdbc(c, () => room_by_slug("board"))) { Some(r) -> { assert r.attachments == 0 }
+  # the lobby is not opted in
+  match must(with_jdbc(c, () => room_by_slug("lobby"))) { Some(r) -> { assert r.attachments == 0 }
     None -> { assert false } }
 }
 
 test "the public room JSON shows the effective attachment mode and limits only while it is on" {
   let c = fresh()
-  let board = match must(with_jdbc(c, () => room_by_slug("board"))) { Some(r) -> r
-    None -> panic("no board") }
-  let on = Room { ..board, attachments = 2 }
+  let lobby = match must(with_jdbc(c, () => room_by_slug("lobby"))) { Some(r) -> r
+    None -> panic("no lobby") }
+  let on = Room { ..lobby, attachments = 2 }
   # master switch off: whatever the room says, nothing is offered
   assert field(room_json(on, must(with_jdbc(c, () => settings())), None), "attachment_limits") == None
   assert field(room_json(on, must(with_jdbc(c, () => settings())), None), "attachments") == Some(JInt(0))
@@ -496,8 +476,8 @@ test "the public room JSON shows the effective attachment mode and limits only w
   let conf = must(with_jdbc(c, () => settings()))
   assert field(room_json(on, conf, None), "attachments") == Some(JInt(2))
   assert field(room_json(on, conf, None), "attachment_limits") != None
-  assert field(room_json(Room { ..board, attachments = 0 }, conf, None), "attachments") == Some(JInt(0))
-  assert field(room_json(Room { ..board, attachments = 0 }, conf, None), "attachment_limits") == None
+  assert field(room_json(Room { ..lobby, attachments = 0 }, conf, None), "attachments") == Some(JInt(0))
+  assert field(room_json(Room { ..lobby, attachments = 0 }, conf, None), "attachment_limits") == None
 }
 
 fn field(j: Json, k: String) -> Option[Json] = match j { JObj(m) -> map.get(m, k)

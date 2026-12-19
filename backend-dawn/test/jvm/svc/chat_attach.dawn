@@ -18,12 +18,13 @@ fn must[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
 fn mkey(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
 
 # A chat database with the file manager's two tables, attachments switched on and the
-# seeded board taking images and files.
+# seeded lobby taking images and files.
 fn db() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
   let _t = with_jdbc(c, () => exec("create table files (id integer primary key, path text not null unique, is_dir integer not null, key text, content_type text not null, size integer not null, created_at text not null, updated_at text not null, representation_kind text, representation_key text, representation_profile text, representation_etag text, representation_last_modified_s integer)", []))
   let _p = with_jdbc(c, () => exec("create table pending_uploads (key text primary key, path text not null, created_at text not null)", []))
   let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  let _l = with_jdbc(c, () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('lobby','大厅','','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))", []))
   let _z = with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0, attachments=2", []))
   let _e = with_jdbc(c, () => repo_chat.save_setting("att_enabled", 1))
   c
@@ -36,7 +37,7 @@ fn set(c: DbConn, k: String, v: Int) -> Unit !io = must(with_jdbc(c, () => repo_
 fn ask_in(c: DbConn, source: String, slug: String, member: Int, name: String, size: Int, hint: String, k: String, configured: Bool, now: Int) -> Result[Slot, Refusal] !io =
   must(with_jdbc(c, () => grant_tx(SECRET, source, slug, mkey(member), "", name, size, hint, k, configured, now)))
 
-fn ask(c: DbConn, member: Int, size: Int, now: Int) -> Result[Slot, Refusal] !io = ask_in(c, SRC, "board", member, "pic.png", size, "", "chat/k-${member}-${size}-${now}", true, now)
+fn ask(c: DbConn, member: Int, size: Int, now: Int) -> Result[Slot, Refusal] !io = ask_in(c, SRC, "lobby", member, "pic.png", size, "", "chat/k-${member}-${size}-${now}", true, now)
 
 fn code[T](r: Result[T, Refusal]) -> Int = match r { Ok(_) -> 201
   Err(e) -> e.status }
@@ -127,14 +128,14 @@ test "a read URL deadline is the hour boundary ahead, so one hour of reads signs
 }
 
 test "the mirror path is room, month and id first, in UTC" {
-  assert mirror_rel("board", 1800000000, 812, "a.png") == "chat/board/2027-01/812-a.png"
-  assert mirror_dir("board", 1798761599) == "chat/board/2026-12"
-  assert mirror_dir("board", 1798761600) == "chat/board/2027-01"
+  assert mirror_rel("lobby", 1800000000, 812, "a.png") == "chat/lobby/2027-01/812-a.png"
+  assert mirror_dir("lobby", 1798761599) == "chat/lobby/2026-12"
+  assert mirror_dir("lobby", 1798761600) == "chat/lobby/2027-01"
 }
 
 test "a slot is a pending row, a ledger entry and three budget charges, written together" {
   let c = db()
-  match ask_in(c, SRC, "board", 1, "pic.png", 1000, "image", "chat/abc.png", true, T0) {
+  match ask_in(c, SRC, "lobby", 1, "pic.png", 1000, "image", "chat/abc.png", true, T0) {
     Ok(s) -> {
       assert s.key == "chat/abc.png"
       assert s.size == 1000
@@ -143,8 +144,8 @@ test "a slot is a pending row, a ledger entry and three budget charges, written 
     Err(_) -> { assert false }
   }
   assert n(c, "select count(*) from chat_attachments where state='pending' and key='chat/abc.png' and declared_size=1000 and kind=''") == 1
-  assert n(c, "select count(*) from chat_attachments where mirror_path='chat/board/2027-01/' || id || '-pic.png'") == 1
-  assert n(c, "select count(*) from pending_uploads where key='chat/abc.png' and path='qiniu://chat/board/2027-01/1-pic.png'") == 1
+  assert n(c, "select count(*) from chat_attachments where mirror_path='chat/lobby/2027-01/' || id || '-pic.png'") == 1
+  assert n(c, "select count(*) from pending_uploads where key='chat/abc.png' and path='qiniu://chat/lobby/2027-01/1-pic.png'") == 1
   assert n(c, "select count(*) from chat_budgets where source like 'att-%'") == 3
   assert n(c, "select coalesce(sum(bytes),0) from chat_budgets where source like 'att-%'") == 3000
   # nothing in the file manager yet, and the stored counter has not moved
@@ -155,7 +156,7 @@ test "a slot is a pending row, a ledger entry and three budget charges, written 
 test "an image-only room signs its credential for pictures only" {
   let c = db()
   let _m = must(with_jdbc(c, () => exec("update chat_rooms set attachments=1", [])))
-  match ask_in(c, SRC, "board", 1, "pic.png", 10, "", "chat/k1", true, T0) { Ok(s) -> { assert s.images_only }
+  match ask_in(c, SRC, "lobby", 1, "pic.png", 10, "", "chat/k1", true, T0) { Ok(s) -> { assert s.images_only }
     Err(_) -> { assert false } }
 }
 
@@ -167,29 +168,29 @@ test "every refusal before the budgets writes nothing at all" {
   # an unknown room and a password room without a token are one answer
   assert go("no-such-room", "a.png", 10, "", true) == 401
   assert go("vault", "a.png", 10, "", true) == 401
-  assert go("board", "a.png", 10, "", false) == 503
-  assert go("board", "../a.png", 10, "", true) == 422
-  assert go("board", "a.svg", 10, "", true) == 422
-  assert go("board", "a.png", 0, "", true) == 422
-  assert go("board", "a.png", -5, "", true) == 422
-  assert go("board", "a.png", 10, "video", true) == 422
+  assert go("lobby", "a.png", 10, "", false) == 503
+  assert go("lobby", "../a.png", 10, "", true) == 422
+  assert go("lobby", "a.svg", 10, "", true) == 422
+  assert go("lobby", "a.png", 0, "", true) == 422
+  assert go("lobby", "a.png", -5, "", true) == 422
+  assert go("lobby", "a.png", 10, "video", true) == 422
   # a file hint needs an allowed extension
-  assert go("board", "a.png", 10, "file", true) == 422
-  assert go("board", "a.pdf", 10, "file", true) == 201
+  assert go("lobby", "a.png", 10, "file", true) == 422
+  assert go("lobby", "a.pdf", 10, "file", true) == 201
   assert n(c, "select count(*) from chat_attachments") == 1
   # a malformed member key is a 400 before anything else
-  assert code(must(with_jdbc(c, () => grant_tx(SECRET, SRC, "board", "short", "", "a.png", 10, "", "chat/y", true, T0)))) == 400
+  assert code(must(with_jdbc(c, () => grant_tx(SECRET, SRC, "lobby", "short", "", "a.png", 10, "", "chat/y", true, T0)))) == 400
   # over the size cap of its kind
   set(c, "att_max_image_bytes", 1000)
-  assert code(ask_in(c, SRC, "board", 2, "a.png", 1001, "image", "chat/z", true, T0)) == 413
-  assert code(ask_in(c, SRC, "board", 2, "a.png", 1000, "image", "chat/z", true, T0)) == 201
+  assert code(ask_in(c, SRC, "lobby", 2, "a.png", 1001, "image", "chat/z", true, T0)) == 413
+  assert code(ask_in(c, SRC, "lobby", 2, "a.png", 1000, "image", "chat/z", true, T0)) == 201
   assert n(c, "select count(*) from chat_attachments") == 2
   assert n(c, "select count(*) from pending_uploads") == 2
 }
 
 test "attachments are off while the master switch or the room's mode says so" {
   let c = db()
-  let go = (hint: String, t: Int) => code(ask_in(c, SRC, "board", 1, "a.pdf", 10, hint, "chat/g${t}", true, T0))
+  let go = (hint: String, t: Int) => code(ask_in(c, SRC, "lobby", 1, "a.pdf", 10, hint, "chat/g${t}", true, T0))
   assert go("", 1) == 201
   let _m = must(with_jdbc(c, () => exec("update chat_rooms set attachments=1", [])))
   assert go("", 2) == 201
@@ -246,27 +247,27 @@ test "the per-day source budgets refuse past N slots and past N declared bytes, 
 test "the room and global day budgets are shared by every source" {
   let c = db()
   set(c, "att_room_day_bytes", 100)
-  assert code(ask_in(c, "v4:0a000001", "board", 1, "a.png", 50, "", "chat/r1", true, T0)) == 201
-  assert code(ask_in(c, "v4:0a000002", "board", 2, "a.png", 50, "", "chat/r2", true, T0)) == 201
-  assert code(ask_in(c, "v4:0a000003", "board", 3, "a.png", 1, "", "chat/r3", true, T0)) == 429
+  assert code(ask_in(c, "v4:0a000001", "lobby", 1, "a.png", 50, "", "chat/r1", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000002", "lobby", 2, "a.png", 50, "", "chat/r2", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000003", "lobby", 3, "a.png", 1, "", "chat/r3", true, T0)) == 429
   let d = db()
   set(d, "att_global_day", 2)
-  assert code(ask_in(d, "v4:0a000001", "board", 1, "a.png", 5, "", "chat/g1", true, T0)) == 201
-  assert code(ask_in(d, "v4:0a000002", "board", 2, "a.png", 5, "", "chat/g2", true, T0)) == 201
-  assert code(ask_in(d, "v4:0a000003", "board", 3, "a.png", 5, "", "chat/g3", true, T0)) == 503
+  assert code(ask_in(d, "v4:0a000001", "lobby", 1, "a.png", 5, "", "chat/g1", true, T0)) == 201
+  assert code(ask_in(d, "v4:0a000002", "lobby", 2, "a.png", 5, "", "chat/g2", true, T0)) == 201
+  assert code(ask_in(d, "v4:0a000003", "lobby", 3, "a.png", 5, "", "chat/g3", true, T0)) == 503
   let e = db()
   set(e, "att_global_day_bytes", 100)
-  assert code(ask_in(e, "v4:0a000001", "board", 1, "a.png", 100, "", "chat/b1", true, T0)) == 201
-  assert code(ask_in(e, "v4:0a000002", "board", 2, "a.png", 1, "", "chat/b2", true, T0)) == 503
+  assert code(ask_in(e, "v4:0a000001", "lobby", 1, "a.png", 100, "", "chat/b1", true, T0)) == 201
+  assert code(ask_in(e, "v4:0a000002", "lobby", 2, "a.png", 1, "", "chat/b2", true, T0)) == 503
 }
 
 test "the stored ceiling counts promised bytes too, so concurrent slots cannot overshoot it" {
   let c = db()
   set(c, "att_stored_bytes", 100)
-  assert code(ask_in(c, "v4:0a000001", "board", 1, "a.png", 60, "", "chat/s1", true, T0)) == 201
-  assert code(ask_in(c, "v4:0a000002", "board", 2, "a.png", 41, "", "chat/s2", true, T0)) == 503
-  assert code(ask_in(c, "v4:0a000002", "board", 2, "a.png", 40, "", "chat/s2", true, T0)) == 201
-  assert code(ask_in(c, "v4:0a000003", "board", 3, "a.png", 1, "", "chat/s3", true, T0)) == 503
+  assert code(ask_in(c, "v4:0a000001", "lobby", 1, "a.png", 60, "", "chat/s1", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000002", "lobby", 2, "a.png", 41, "", "chat/s2", true, T0)) == 503
+  assert code(ask_in(c, "v4:0a000002", "lobby", 2, "a.png", 40, "", "chat/s2", true, T0)) == 201
+  assert code(ask_in(c, "v4:0a000003", "lobby", 3, "a.png", 1, "", "chat/s3", true, T0)) == 503
 }
 
 test "a member holds at most N unbound attachments per room" {
@@ -297,7 +298,7 @@ test "finishing an upload publishes it: mirror row, settled ledger, state, size,
   let c = db()
   let _a = ask(c, 1, 2048, T0)
   assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
-  assert n(c, "select count(*) from files where path='chat/board/2027-01/1-pic.png' and size=2048 and content_type='image/png'") == 1
+  assert n(c, "select count(*) from files where path='chat/lobby/2027-01/1-pic.png' and size=2048 and content_type='image/png'") == 1
   assert n(c, "select count(*) from files where is_dir=0 and key=(select key from chat_attachments where id=1)") == 1
   assert n(c, "select count(*) from pending_uploads") == 0
   assert n(c, "select count(*) from chat_attachments where id=1 and state='ready' and kind='image' and size=2048 and width=640 and height=480 and hash='h1' and ready_at=${T0 + 5}") == 1
@@ -382,7 +383,7 @@ test "the credential policy names one key; insert-only; the exact size and a sho
 
 test "a picture's read URLs are re-encoded and stripped, a file's is an attachment, and nothing hands out the original" {
   let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test/", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
-  let img = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/board/2027-01/5-a.png", name = "截图 1.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(640), height = Some(480), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
+  let img = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/lobby/2027-01/5-a.png", name = "截图 1.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(640), height = Some(480), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
   let shown = "${attachment_json(q, img, true, false, T0, 2)}"
   assert str.contains(shown, "imageView2/2/w/480/h/480/format/webp/q/80/strip")
   assert str.contains(shown, "imageView2/2/w/2048/h/2048/format/webp/q/85/strip")
@@ -403,7 +404,7 @@ test "a picture's read URLs are re-encoded and stripped, a file's is an attachme
 
 test "an attachment that cannot be shown is a bare marker; the admin shape adds bookkeeping and still signs" {
   let q = Qiniu { ak = "ak", sk = "sk", bucket = "bk", domain = "https://cdn.test", expires = 3600, rs_host = "", up_host = "", fusion_host = "" }
-  let a = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/board/2027-01/5-a.png", name = "a.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(1), height = Some(1), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
+  let a = Att { id = 5, room_id = 1, message_id = Some(9), member_digest = "m", source_digest = "s", key = "chat/0123456789abcdef.png", mirror_path = "chat/lobby/2027-01/5-a.png", name = "a.png", kind = "image", declared_size = 10, size = Some(10), mime = "image/png", width = Some(1), height = Some(1), hash = Some("feedface"), state = "linked", created_at = T0, ready_at = Some(T0), removed_at = None, removed_by = None, purge_after = None }
   assert attachment_json(q, a, false, false, T0, 2) == obj([("id", jint(5)), ("removed", jbool(true))])
   let gone = Att { ..a, state = "removed", removed_by = Some("admin") }
   assert attachment_json(q, gone, true, false, T0, 2) == obj([("id", jint(5)), ("removed", jbool(true))])
@@ -418,7 +419,7 @@ test "an attachment that cannot be shown is a bare marker; the admin shape adds 
 # ---- binding attachments to messages ----
 
 fn say(c: DbConn, member: Int, body: String, ids: List[Int], now: Int) -> Result[Result[chat.Posted, Refusal], String] !io =
-  with_jdbc(c, () => chat.post_with(SECRET, SRC, "board", mkey(member), "nick", body, "", "", ids, now, () => Ok(())))
+  with_jdbc(c, () => chat.post_with(SECRET, SRC, "lobby", mkey(member), "nick", body, "", "", ids, now, () => Ok(())))
 
 fn said(r: Result[Result[chat.Posted, Refusal], String]) -> Int = match r { Ok(Ok(_)) -> 201
   Ok(Err(e)) -> e.status
@@ -535,7 +536,7 @@ test "re-signing only covers live attachments of the asked room" {
   ready(c, 1, 1, "image", T0)
   ready(c, 1, 2, "image", T0 + 1)
   let _s = said(say(c, 1, "x", [1], T0 + 10))
-  let room = match must(with_jdbc(c, () => repo_chat.room_by_slug("board"))) { Some(r) -> r
+  let room = match must(with_jdbc(c, () => repo_chat.room_by_slug("lobby"))) { Some(r) -> r
     None -> panic("no room") }
   let removed = (i: Int) => obj([("id", jint(i)), ("removed", jbool(true))])
   let got = must(with_jdbc(c, () => resign(qiniu(), room, [1, 2, 77], T0 + 20, 2)))
@@ -911,7 +912,7 @@ test "bytes whose content hash is banned are refused when the upload is finished
   let key = att(c, 1).key
   let _b = must(with_jdbc(c, () => with_immediate_tx(() => repo_chat_att.block_hash("banned-hash", "r", T0))))
   let seen = test_support.log_new()
-  let r = with_arrival(seen, 150, "banned-hash", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 5))
+  let r = with_arrival(seen, 150, "banned-hash", () => complete(auth_of(c), SRC, "lobby", mkey(1), "", 1, T0 + 5))
   match r { Ok(Err(e)) -> {
     assert e.status == 422
     assert e.message == "该文件不允许发送"
@@ -1008,13 +1009,13 @@ test "only the member who asked can finish an upload; and a size other than the 
   let _a = ask(c, 1, 150, T0)
   let key = att(c, 1).key
   let seen = test_support.log_new()
-  let other = with_arrival(seen, 150, "x", () => complete(auth_of(c), SRC, "board", mkey(2), "", 1, T0 + 5))
+  let other = with_arrival(seen, 150, "x", () => complete(auth_of(c), SRC, "lobby", mkey(2), "", 1, T0 + 5))
   match other { Ok(Err(e)) -> { assert e.status == 404 }
     _ -> { assert false } }
   # refused before the bucket was asked anything, and the owner's slot is untouched
   assert test_support.log_read(seen) == ""
   assert state(c, 1) == "pending"
-  let short = with_arrival(seen, 149, "x", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 6))
+  let short = with_arrival(seen, 149, "x", () => complete(auth_of(c), SRC, "lobby", mkey(1), "", 1, T0 + 6))
   match short { Ok(Err(e)) -> { assert e.status == 422 }
     _ -> { assert false } }
   assert n(c, "select count(*) from chat_attachments") == 0
@@ -1038,7 +1039,7 @@ test "finishing an upload that is already finished answers with the finished row
   let _a = ask(c, 1, 150, T0)
   assert state_of(publish(c, 1, 1, "image", T0 + 5)) == "ready"
   let seen = test_support.log_new()
-  let r = with_arrival(seen, 999, "other-bytes", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 9))
+  let r = with_arrival(seen, 999, "other-bytes", () => complete(auth_of(c), SRC, "lobby", mkey(1), "", 1, T0 + 9))
   match r { Ok(Ok(a)) -> {
     assert a.id == 1
     assert a.state == "ready"
@@ -1056,7 +1057,7 @@ test "a source or member banned after it got a slot cannot finish the upload; th
   let _a = ask(c, 1, 150, T0)
   let _b = must(with_jdbc(c, () => repo_chat.insert_ban("source", chat_token.source_digest(SECRET, SRC), None, "x", T0 + 1, None)))
   let seen = test_support.log_new()
-  match with_arrival(seen, 150, "fresh-hash", () => complete(auth_of(c), SRC, "board", mkey(1), "", 1, T0 + 5)) {
+  match with_arrival(seen, 150, "fresh-hash", () => complete(auth_of(c), SRC, "lobby", mkey(1), "", 1, T0 + 5)) {
     Ok(Err(e)) -> { assert e.status == 403 }
     _ -> { assert false }
   }
@@ -1065,7 +1066,7 @@ test "a source or member banned after it got a slot cannot finish the upload; th
   let c2 = db()
   let _a2 = ask(c2, 1, 150, T0)
   let _m = must(with_jdbc(c2, () => repo_chat.insert_ban("member", chat_token.member_digest(SECRET, mkey(1)), None, "x", T0 + 1, None)))
-  match with_arrival(seen, 150, "fresh-hash", () => complete(auth_of(c2), "v4:0a000002", "board", mkey(1), "", 1, T0 + 5)) {
+  match with_arrival(seen, 150, "fresh-hash", () => complete(auth_of(c2), "v4:0a000002", "lobby", mkey(1), "", 1, T0 + 5)) {
     Ok(Err(e)) -> { assert e.status == 403 }
     _ -> { assert false }
   }

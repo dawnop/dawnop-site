@@ -12,8 +12,6 @@ use util/chat_token
 
 fn no(status: Int, message: String) -> Refusal = Refusal { status = status, message = message, retry = 0 }
 
-## The default room cannot be deleted, only locked or emptied.
-pub const DEFAULT_SLUG: String = "board"
 pub const MAX_NAME: Int = 40
 pub const MAX_TOPIC: Int = 200
 pub const MAX_REASON: Int = 200
@@ -106,8 +104,7 @@ pub fn create_room(slug: String, name: String, topic: String, pw_hash: Option[St
 pub fn set_password(id: Int, pw_hash: Option[String], pw_lookup: Option[String], now: Int) -> Result[Result[Room, Refusal], String] !Db !io =
   with_immediate_tx(() => match repo_chat.room_by_id(id)? {
     None -> Ok(Err(no(404, "房间不存在")))
-    Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能设置密码"))) }
-    else if password_taken(pw_lookup, id)? { Ok(Err(password_in_use())) }
+    Some(_r) -> if password_taken(pw_lookup, id)? { Ok(Err(password_in_use())) }
     else {
       repo_chat.set_password(id, pw_hash, pw_lookup, now)?
       match repo_chat.room_by_id(id)? {
@@ -191,8 +188,7 @@ pub fn purge(id: Int, before_id: Option[Int], now: Int) -> Result[Result[Int, Re
 pub fn delete_room(id: Int, now: Int) -> Result[Result[Unit, Refusal], String] !Db !io =
   with_immediate_tx(() => match repo_chat.room_by_id(id)? {
     None -> Ok(Err(no(404, "房间不存在")))
-    Some(r) -> if r.slug == DEFAULT_SLUG { Ok(Err(no(409, "默认房间不能删除，可以锁定或清空"))) }
-    else {
+    Some(_r) -> {
       repo_chat.delete_room(id, now)?
       Ok(Ok(()))
     }

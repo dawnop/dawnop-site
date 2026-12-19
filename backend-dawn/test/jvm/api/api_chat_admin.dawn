@@ -106,8 +106,7 @@ test "refused changes do not notify" {
   let id = mk(c, "open-room")
   let a = auth_of(c)
   let hub = recording_hub(c, log)
-  # the default room, an unknown room, evicting a public room
-  assert status_of(change_password(a, hub, 1, Some(chat_token.hash_password("hunter22", salt())), Some(chat_token.pw_lookup(SECRET, "hunter22")), NOW)) == 409
+  # an unknown room, evicting a public room
   assert status_of(change_password(a, hub, 999, None, None, NOW)) == 404
   assert status_of(evict_room(a, hub, id, NOW)) == 409
   assert status_of(evict_room(a, hub, 999, NOW)) == 404

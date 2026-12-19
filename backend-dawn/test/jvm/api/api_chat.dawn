@@ -8,6 +8,7 @@ use util/jsonx.{obj, jint, jbool}
 fn mem() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
   let _s = with_jdbc(c, () => repo_chat.ensure_schema())
+  let _l = with_jdbc(c, () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('lobby','大厅','','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))", []))
   c
 }
 
@@ -299,7 +300,7 @@ const SECRET: String = "unit-test-secret"
 const NOW: Int = 1800000000
 const FAR: Int = 9000000000
 
-# Room 2: a password room (room 1 is the seeded public board).
+# Room 2: a password room (room 1 is the seeded public lobby).
 fn pw_room(c: DbConn) -> Room !io = {
   let _r = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,pw_hash,pw_changed_at,created_at,updated_at) values('secret','S','password','stub-hash',1,1000,1000)", [])))
   match must(with_jdbc(c, () => repo_chat.room_by_id(2))) { Some(r) -> r
@@ -404,8 +405,8 @@ test "opening a room and every re-read of it agree on who holds a valid token" {
     assert chat.admitted_to(SECRET, r, token, NOW) == want
   }
   # a public room and an unknown one: tokens are beside the point
-  assert opens(a, "board", "")
-  assert opens(a, "board", "garbage")
+  assert opens(a, "lobby", "")
+  assert opens(a, "lobby", "garbage")
   assert not opens(a, "no-such-room", token_of(r, FAR))
   # the refusal is one and the same
   match (open_room(a, "secret", ""), open_room(a, "no-such-room", "")) {
@@ -424,7 +425,7 @@ test "a password room is never in the public listing; whatever else is set" {
   match must(with_jdbc(c, () => listing())) {
     (rooms, _conf) -> {
       assert len(rooms) == 1
-      assert rooms[0].slug == "board"
+      assert rooms[0].slug == "lobby"
     }
   }
 }

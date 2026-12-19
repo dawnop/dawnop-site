@@ -8,7 +8,8 @@ const SRC: String = "v4:0a000001"
 fn db() -> DbConn !io = {
   let c = open("jdbc:sqlite::memory:")
   let _s = with_jdbc(c, () => repo_chat.ensure_schema())
-  # the seeded board's 30 s slow mode would only get in the way of most tests
+  let _l = with_jdbc(c, () => exec("insert into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('lobby','大厅','','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))", []))
+  # the seeded lobby's 30 s slow mode would only get in the way of most tests
   let _z = with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", []))
   c
 }
@@ -21,7 +22,7 @@ fn key(n: Int) -> String = str.slice(str.repeat("k${n}x", 43), 0, 43)
 fn say_as(c: DbConn, source: String, room: String, member: Int, text: String, cid: String, now: Int) -> Result[Posted, Refusal] !io =
   must(with_jdbc(c, () => post(SECRET, source, room, key(member), "小明", text, cid, "", now)))
 
-fn say(c: DbConn, member: Int, text: String, now: Int) -> Result[Posted, Refusal] !io = say_as(c, SRC, "board", member, text, "", now)
+fn say(c: DbConn, member: Int, text: String, now: Int) -> Result[Posted, Refusal] !io = say_as(c, SRC, "lobby", member, text, "", now)
 
 fn status_of(r: Result[Posted, Refusal]) -> Int = match r { Ok(p) -> if p.replay { 200 } else { 201 }
   Err(e) -> e.status }
@@ -135,8 +136,8 @@ test "a post is stored trimmed with its tag, and the member key is not stored" {
 
 test "a retry with the same client id returns the stored message and writes nothing" {
   let c = db()
-  let first = say_as(c, SRC, "board", 1, "hi", "cid-1", T0)
-  let again = say_as(c, SRC, "board", 1, "hi", "cid-1", T0 + 1)
+  let first = say_as(c, SRC, "lobby", 1, "hi", "cid-1", T0)
+  let again = say_as(c, SRC, "lobby", 1, "hi", "cid-1", T0 + 1)
   match (first, again) {
     (Ok(a), Ok(b)) -> {
       assert not a.replay
@@ -147,7 +148,7 @@ test "a retry with the same client id returns the stored message and writes noth
   }
   assert rows(c) == 1
   # another member's identical client id is a different message
-  assert status_of(say_as(c, SRC, "board", 2, "hi", "cid-1", T0 + 2)) == 201
+  assert status_of(say_as(c, SRC, "lobby", 2, "hi", "cid-1", T0 + 2)) == 201
   assert rows(c) == 2
 }
 
@@ -164,9 +165,9 @@ test "an unknown room and a password room answer the same 401" {
 test "a malformed member key is a 400 before anything else" {
   let c = db()
   for bad in ["", "short", str.repeat("a", 42), str.repeat("a", 44), str.repeat("a", 42) ++ "+", str.repeat("a", 42) ++ " "] {
-    assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", bad, "n", "hi", "", "", T0)))) == 400
+    assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "lobby", bad, "n", "hi", "", "", T0)))) == 400
   }
-  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", str.repeat("a", 43), "n", "hi", "", "", T0)))) == 201
+  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "lobby", str.repeat("a", 43), "n", "hi", "", "", T0)))) == 201
 }
 
 test "a locked room refuses posts with 423 and a reopened one accepts them" {
@@ -184,7 +185,7 @@ test "bans: by member or source; per room or everywhere; and they lapse" {
   let _b = must(with_jdbc(c, () => exec("update chat_rooms set slowmode_s=0", [])))
   let mine = chat_token.member_digest(SECRET, key(1))
   let src = chat_token.source_digest(SECRET, "v4:0a0000ff")
-  let room1 = n(c, "select id from chat_rooms where slug='board'")
+  let room1 = n(c, "select id from chat_rooms where slug='lobby'")
   let _m = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('member',?,?,1,?)", [PStr(mine), PInt(room1), PInt(T0 + 600)])))
   let banned = say(c, 1, "hi", T0)
   assert status_of(banned) == 403
@@ -255,7 +256,7 @@ test "the source per-minute ceiling refuses exactly past the limit and resets ne
   assert rows(c) == 3
   assert status_of(say(c, 4, "d", base + 60)) == 201
   # a different source has its own allowance
-  assert status_of(say_as(c, "v4:0a000002", "board", 5, "e", "", base + 61)) == 201
+  assert status_of(say_as(c, "v4:0a000002", "lobby", 5, "e", "", base + 61)) == 201
 }
 
 test "the source per-day and per-day-bytes ceilings" {
@@ -279,29 +280,29 @@ test "the room per-minute ceiling is shared by every source" {
   let c = db()
   set(c, "room_minute", 2)
   let base = T0 - T0 % 60
-  assert status_of(say_as(c, "v4:0a000001", "board", 1, "a", "", base)) == 201
-  assert status_of(say_as(c, "v4:0a000002", "board", 2, "b", "", base + 1)) == 201
-  assert status_of(say_as(c, "v4:0a000003", "board", 3, "c", "", base + 2)) == 429
-  assert status_of(say_as(c, "v4:0a000003", "board", 3, "c", "", base + 60)) == 201
+  assert status_of(say_as(c, "v4:0a000001", "lobby", 1, "a", "", base)) == 201
+  assert status_of(say_as(c, "v4:0a000002", "lobby", 2, "b", "", base + 1)) == 201
+  assert status_of(say_as(c, "v4:0a000003", "lobby", 3, "c", "", base + 2)) == 429
+  assert status_of(say_as(c, "v4:0a000003", "lobby", 3, "c", "", base + 60)) == 201
 }
 
 test "the global per-minute and per-day ceilings answer 503" {
   let c = db()
   set(c, "global_minute", 2)
   let base = T0 - T0 % 60
-  assert status_of(say_as(c, "v4:0a000001", "board", 1, "a", "", base)) == 201
-  assert status_of(say_as(c, "v4:0a000002", "board", 2, "b", "", base + 1)) == 201
-  let over = say_as(c, "v4:0a000003", "board", 3, "c", "", base + 2)
+  assert status_of(say_as(c, "v4:0a000001", "lobby", 1, "a", "", base)) == 201
+  assert status_of(say_as(c, "v4:0a000002", "lobby", 2, "b", "", base + 1)) == 201
+  let over = say_as(c, "v4:0a000003", "lobby", 3, "c", "", base + 2)
   assert status_of(over) == 503
   assert retry_of(over) == 58
   let d = db()
   set(d, "global_day", 1)
   assert status_of(say(d, 1, "a", T0)) == 201
-  assert status_of(say_as(d, "v4:0a000002", "board", 2, "b", "", T0 + 61)) == 503
+  assert status_of(say_as(d, "v4:0a000002", "lobby", 2, "b", "", T0 + 61)) == 503
   let e = db()
   set(e, "global_day_bytes", 4)
   assert status_of(say(e, 1, "abc", T0)) == 201
-  assert status_of(say_as(e, "v4:0a000002", "board", 2, "de", "", T0 + 61)) == 503
+  assert status_of(say_as(e, "v4:0a000002", "lobby", 2, "de", "", T0 + 61)) == 503
 }
 
 test "the stored-bytes ceiling refuses with 503 and a retry hint" {
@@ -319,12 +320,12 @@ test "a refused post leaves messages; budgets and the stored counter exactly as 
   set(c, "source_minute", 1)
   assert status_of(say(c, 1, "ok", T0)) == 201
   let budgets = n(c, "select sum(count)*1000 + sum(bytes) from chat_budgets")
-  let seq = n(c, "select seq from chat_rooms where slug='board'")
+  let seq = n(c, "select seq from chat_rooms where slug='lobby'")
   assert status_of(say(c, 2, "refused", T0 + 1)) == 429
   assert status_of(say(c, 2, "x\u{0}", T0 + 1)) == 422
   assert status_of(say(c, 2, "https://a https://b https://c https://d", T0 + 1)) == 422
   assert n(c, "select sum(count)*1000 + sum(bytes) from chat_budgets") == budgets
-  assert n(c, "select seq from chat_rooms where slug='board'") == seq
+  assert n(c, "select seq from chat_rooms where slug='lobby'") == seq
   assert rows(c) == 1
 }
 
@@ -440,7 +441,7 @@ test "an unknown room, a public room and a wrong password get the very same 403"
   let _s = must(with_jdbc(c, () => exec("insert into chat_rooms(slug,name,kind,pw_hash,created_at,updated_at) values('stale','s','public','stub-hash',1,1)", [])))
   assert try_join(c, log, src(6), "stale", PW, T0) == Err(join_denied())
   let unknown = try_join(c, log, src(1), "no-such-room", PW, T0)
-  let public = try_join(c, log, src(2), "board", PW, T0)
+  let public = try_join(c, log, src(2), "lobby", PW, T0)
   let wrong = try_join(c, log, src(3), "secret", "wrong password", T0)
   let nohash = try_join(c, log, src(4), "nohash", PW, T0)
   assert unknown == Err(join_denied())
@@ -449,7 +450,7 @@ test "an unknown room, a public room and a wrong password get the very same 403"
   assert nohash == unknown
   assert jstatus(unknown) == 403
   # even the right password gets nothing from a public room
-  assert try_join(c, log, src(5), "board", PW, T0) == unknown
+  assert try_join(c, log, src(5), "lobby", PW, T0) == unknown
 }
 
 test "a password of impossible length is a 422 before anything is counted" {
@@ -571,7 +572,7 @@ test "the global bcrypt ceiling answers 503 to every room alike; before any hash
   let before = tallies(c)
   let a = try_join(c, log, src(4), "ghost", PW, T0 + 20)
   let b = try_join(c, log, src(5), "secret", PW, T0 + 20)
-  let d = try_join(c, log, src(6), "board", PW, T0 + 20)
+  let d = try_join(c, log, src(6), "lobby", PW, T0 + 20)
   assert jstatus(a) == 503
   assert a == b
   assert a == d
@@ -617,7 +618,7 @@ test "per slug: an unknown slug reaches 429 at the same attempt as a real passwo
   assert map(ghost, jstatus) == map(real, jstatus)
   # the same words and the same delay, and the 403 causes stay one answer
   assert real == ghost
-  assert try_join(c, log, src(9), "board", "no", T0 + 30) == try_join(c, log, src(9), "other-ghost", "no", T0 + 30)
+  assert try_join(c, log, src(9), "lobby", "no", T0 + 30) == try_join(c, log, src(9), "other-ghost", "no", T0 + 30)
   # three charged guesses at each of the two slugs, plus one at each of two more
   assert tally(c, "join-f:") == 8
   # a right guess gives back only its own slug's charge
@@ -648,7 +649,7 @@ test "a banned source is refused with 403 and Retry-After before anything is cou
   assert jretry(inside) == 0
   assert inside != Err(join_denied())
   # a room ban says nothing about any other room: the answer there is the uniform one
-  assert try_join(c, log, src(2), "board", PW, T0) == Err(join_denied())
+  assert try_join(c, log, src(2), "lobby", PW, T0) == Err(join_denied())
   assert try_join(c, log, src(2), "ghost", PW, T0) == Err(join_denied())
   # a member-scoped ban cannot match a join, which has no member key
   let digest = chat_token.member_digest(SECRET, key(1))
@@ -719,7 +720,7 @@ test "a stranger learns nothing of a password room from a validation error or a 
   assert silly == ghost
   assert status_of(silly) == 401
   # the same invalid nick in a public room is a 422
-  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "board", key(1), "站长", "hi", "", "", T0)))) == 422
+  assert status_of(must(with_jdbc(c, () => post(SECRET, SRC, "lobby", key(1), "站长", "hi", "", "", T0)))) == 422
   # banned and without a token is a 401; with a token it is a 403
   let digest = chat_token.member_digest(SECRET, key(1))
   let _b = must(with_jdbc(c, () => exec("insert into chat_bans(scope,digest,room_id,created_at,expires_at) values('member',?,?,1,null)", [PStr(digest), PInt(r.id)])))
@@ -729,8 +730,8 @@ test "a stranger learns nothing of a password room from a validation error or a 
 
 test "a public room ignores whatever token comes with the post" {
   let c = db()
-  assert status_of(say_tok(c, SRC, "board", 1, "hi", "garbage", T0)) == 201
-  assert status_of(say_tok(c, SRC, "board", 2, "hi", "", T0)) == 201
+  assert status_of(say_tok(c, SRC, "lobby", 1, "hi", "garbage", T0)) == 201
+  assert status_of(say_tok(c, SRC, "lobby", 2, "hi", "", T0)) == 201
 }
 
 fn evict_now() -> Result[Unit, String] !Db !io = {

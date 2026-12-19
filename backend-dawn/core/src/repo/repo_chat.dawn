@@ -118,10 +118,6 @@ const TABLES: List[String] = [
   "create table if not exists chat_blocked_hashes (hash text primary key, reason text not null default '', created_at integer not null) without rowid",
 ]
 
-# The one row every installation starts with. `or ignore` keeps an admin's edits
-# to it across restarts; the board can be locked or emptied but not deleted.
-const BOARD: String = "insert or ignore into chat_rooms(slug,name,topic,kind,listed,state,slowmode_s,sort_order,created_at,updated_at) values('board','留言板','留下你想说的话','public',1,'open',30,0,cast(strftime('%s','now') as integer),cast(strftime('%s','now') as integer))"
-
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   for ddl in TABLES { execute(ddl, [])? }
   # Additive upgrade: databases created before "delete" was split from "recall" lack hidden_at.
@@ -135,7 +131,6 @@ pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   # Same for the per-room attachment mode (0 off, 1 images, 2 images and files).
   let has_att = scalar_int("select count(*) from pragma_table_info('chat_rooms') where name='attachments'", [])?
   if has_att == 0 { execute("alter table chat_rooms add column attachments integer not null default 0", [])? }
-  execute(BOARD, [])?
   Ok(())
 }
 
