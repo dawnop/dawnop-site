@@ -4970,18 +4970,6 @@
     "detail": "房间不存在"
    }
   },
-  "chat.admin.room.delete_default": {
-   "method": "POST",
-   "path": "/api/chat/admin/rooms/1/delete",
-   "status": 409,
-   "headers": {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store"
-   },
-   "body": {
-    "detail": "默认房间不能删除，可以锁定或清空"
-   }
-  },
   "chat.admin.room.delete": {
    "method": "POST",
    "path": "/api/chat/admin/rooms/2/delete",
@@ -6377,18 +6365,6 @@
    },
    "body": {
     "detail": "公开房间没有入房凭证"
-   }
-  },
-  "chat.admin.pw.board_password": {
-   "method": "POST",
-   "path": "/api/chat/admin/rooms/1/password",
-   "status": 409,
-   "headers": {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store"
-   },
-   "body": {
-    "detail": "默认房间不能设置密码"
    }
   },
   "chat.admin.pw.unknown_room": {
