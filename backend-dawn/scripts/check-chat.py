@@ -210,6 +210,11 @@ class Checks:
     # ---- scenarios ----
 
     def run(self):
+        # No room is built in: every check below works in the one created here.
+        code, body, _ = self.admin(
+            "POST", "/rooms", {"slug": "board", "name": "board", "listed": True}
+        )
+        assert code == 201, body
         self.fresh()
         self.wake_latency()
         self.no_lost_wakeup()

@@ -114,6 +114,7 @@ def put_policy(token):
 
 
 def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case list
+    contract_chat.seed_board(base, token)
     board = "/api/chat/rooms/board"
     vault = "/api/chat/rooms/vault"
     made = {}

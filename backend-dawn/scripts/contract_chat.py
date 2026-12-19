@@ -100,7 +100,27 @@ def post_headers(key=KEY_A, ip=IP_A):
     return {"X-Chat-Key": key, "X-Real-IP": ip}
 
 
+def seed_board(base, token):
+    """The site has no built-in room, so the case list starts by creating the one it reads."""
+    status, _, text = raw(
+        base,
+        "POST",
+        "/api/chat/admin/rooms",
+        {"Authorization": f"Bearer {token}"},
+        {
+            "slug": "board",
+            "name": "留言板",
+            "topic": "留下你想说的话",
+            "slowmode_s": 30,
+            "listed": True,
+            "attachments": 0,
+        },
+    )
+    assert status == 201, text
+
+
 def chat_cases(g, base, token):
+    seed_board(base, token)
     issued = []  # every room token a recorded answer carried, newest last
     drawn = []  # every server-drawn room slug a recorded answer carried, newest last
 
@@ -366,7 +386,7 @@ def chat_cases(g, base, token):
             {} if method != "GET" else None,
         )
 
-    # Board's 30 s slow mode would only get in the way below.
+    # The 30 s slow mode of the room made above would only get in the way below.
     record(
         "chat.admin.board.update", "PUT", admin + "/rooms/1", auth, {"slowmode_s": 0}
     )
@@ -630,9 +650,6 @@ def chat_cases(g, base, token):
     record("chat.messages.after_purge", "GET", dl + "?after=1&wait=0")
     record(
         "chat.admin.room.purge_unknown", "POST", admin + "/rooms/9999/purge", auth, {}
-    )
-    record(
-        "chat.admin.room.delete_default", "POST", admin + "/rooms/1/delete", auth, {}
     )
     record("chat.admin.room.delete", "POST", room + "/delete", auth, {})
     record("chat.admin.room.delete_again", "POST", room + "/delete", auth, {})
@@ -974,13 +991,6 @@ def chat_cases(g, base, token):
     token3 = issued[-1] if issued else "<none>"
     record("chat.pw.room_after_rejoin", "GET", room_path, seen(token3))
     record("chat.admin.pw.evict_public", "POST", admin + "/rooms/1/evict", auth, {})
-    record(
-        "chat.admin.pw.board_password",
-        "POST",
-        admin + "/rooms/1/password",
-        auth,
-        {"password": "board-secret"},
-    )
     record(
         "chat.admin.pw.unknown_room",
         "POST",
