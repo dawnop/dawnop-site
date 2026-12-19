@@ -303,7 +303,7 @@ async function remove(r) {
     ElMessage.success('已删除')
     reload()
   } catch {
-    /* 默认房间 409 等，拦截器已提示 */
+    /* 失败时拦截器已提示 */
   }
 }
 
@@ -316,7 +316,6 @@ function roomActions(r) {
     { label: '清空', onClick: () => purge(r) },
     {
       label: pw ? '修改密码' : '设置密码',
-      hidden: r.slug === 'board' && !pw,
       onClick: () => pwdAction('password', r),
     },
     { label: '全员请出', hidden: !pw, onClick: () => pwdAction('evict', r) },
@@ -325,8 +324,6 @@ function roomActions(r) {
       label: '删除',
       type: 'danger',
       divided: true,
-      disabled: r.slug === 'board',
-      title: r.slug === 'board' ? '默认房间不能删除，可以锁定或清空' : '',
       onClick: () => remove(r),
     },
   ]
@@ -434,12 +431,7 @@ async function say() {
                   {{ row.state === 'locked' ? '解锁' : '锁定' }}
                 </el-button>
                 <el-button link type="primary" @click="purge(row)">清空</el-button>
-                <el-dropdown
-                  class="ca-dd"
-                  v-if="row.slug !== 'board' || row.kind === 'password'"
-                  trigger="click"
-                  @command="(c) => pwdAction(c, row)"
-                >
+                <el-dropdown class="ca-dd" trigger="click" @command="(c) => pwdAction(c, row)">
                   <el-button link type="primary">密码</el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
@@ -455,14 +447,7 @@ async function say() {
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
-                <el-button
-                  link
-                  type="danger"
-                  :disabled="row.slug === 'board'"
-                  :title="row.slug === 'board' ? '默认房间不能删除，可以锁定或清空' : ''"
-                  @click="remove(row)"
-                  >删除</el-button
-                >
+                <el-button link type="danger" @click="remove(row)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
