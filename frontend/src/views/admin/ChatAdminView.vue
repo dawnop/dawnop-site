@@ -11,11 +11,17 @@ import ChatAdminMessages from '../../components/chat/ChatAdminMessages.vue'
 import ChatAdminBans from '../../components/chat/ChatAdminBans.vue'
 import AdminCardList from '../../components/AdminCardList.vue'
 import RowActions from '../../components/RowActions.vue'
+import SettingsForm from '../../components/settings/SettingsForm.vue'
+import { chat as chatSchema } from '../../settings/schema'
+import { useTabQuery } from '../../composables/useTabQuery'
+import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 
 // 聊天室后台：房间 / 消息 / 封禁三个标签页，站长发言框。
 const isMobile = useIsMobile()
 const ATT_MODES = ['关闭', '仅图片', '图片与文件']
-const tab = ref('rooms')
+const tab = useTabQuery(['rooms', 'messages', 'bans', 'settings'])
+const settingsDirty = ref(false)
+useUnsavedGuard(() => (settingsDirty.value ? 'dirty' : ''))
 const stats = ref(null)
 const rooms = ref([])
 const loading = ref(false)
@@ -90,6 +96,10 @@ function genPassword() {
   return `${s.slice(0, 5)}-${s.slice(5)}`
 }
 const gset = ref({})
+function goSettings() {
+  dialog.value = false
+  tab.value = 'settings'
+}
 async function loadSettings() {
   try {
     gset.value = await api.settings()
@@ -356,6 +366,16 @@ async function say() {
       </div>
       <el-tabs v-model="tab" @tab-change="loadStats">
         <el-tab-pane label="房间" name="rooms">
+          <el-alert
+            v-if="gset.att_enabled === 0"
+            type="info"
+            :closable="false"
+            show-icon
+            class="ca-att-note"
+          >
+            附件总开关未开，房间的附件设置暂不生效。
+            <a href="#" @click.prevent="tab = 'settings'">去设置</a>
+          </el-alert>
           <div class="ca-tools">
             <el-button type="primary" @click="openCreate">新建房间</el-button>
           </div>
@@ -484,6 +504,15 @@ async function say() {
         >
           <ChatAdminBans @changed="loadStats" />
         </el-tab-pane>
+
+        <el-tab-pane label="设置" name="settings">
+          <SettingsForm
+            bare
+            :schema="chatSchema"
+            @dirty-change="(_id, v) => (settingsDirty = v)"
+            @saved="loadSettings"
+          />
+        </el-tab-pane>
       </el-tabs>
     </el-card>
 
@@ -561,7 +590,7 @@ async function say() {
             <el-radio-button :value="2">图片与文件</el-radio-button>
           </el-radio-group>
           <span v-if="gset.att_enabled === 0" class="field-hint">
-            附件总开关未开，<RouterLink to="/admin/settings?section=chat">去设置</RouterLink>
+            附件总开关未开，<a href="#" @click.prevent="goSettings">去设置</a>
           </span>
         </el-form-item>
         <el-form-item label="慢速（秒）">
@@ -696,6 +725,9 @@ async function say() {
 }
 .chat-admin .muted {
   color: var(--muted);
+}
+.ca-att-note {
+  margin-bottom: 12px;
 }
 .ca-bar {
   display: flex;

@@ -8,13 +8,20 @@ import * as pasteApi from '../../api/pasteAdminApi'
 import { chatAdmin as chatApi } from '../../api/chatApi'
 import { loadAdminSettings, applyAdminSettings } from '../../store/adminSettings'
 import { fieldsOf } from '../../settings/schema/helpers'
+import SettingsNumber from './SettingsNumber.vue'
+import SettingsMatrix from './SettingsMatrix.vue'
 
-const props = defineProps({ schema: { type: Object, required: true } })
-const emit = defineEmits(['dirty-change'])
+// bare：嵌在功能页标签里时去掉卡片外框与标题。
+const props = defineProps({
+  schema: { type: Object, required: true },
+  bare: { type: Boolean, default: false },
+})
+const emit = defineEmits(['dirty-change', 'saved'])
 
 const fields = fieldsOf(props.schema)
-const common = props.schema.groups.filter((g) => g.tier === 'common')
-const advanced = props.schema.groups.filter((g) => g.tier === 'advanced')
+const byKey = Object.fromEntries(fields.map((f) => [f.key, f]))
+const matrixKeys = (g) => new Set((g.matrix?.rows ?? []).flatMap((r) => r.keys.filter(Boolean)))
+const plain = (g) => g.fields.filter((f) => !matrixKeys(g).has(f.key))
 const form = reactive({})
 const open = reactive({})
 const ready = ref(false)
@@ -54,11 +61,8 @@ function revert() {
   hydrate(JSON.parse(baseline.value))
 }
 
-const unitOf = (f) => f.factor || 1
-const shown = (f) => (form[f.key] == null ? undefined : form[f.key] / unitOf(f))
-const minOf = (f) => Math.max(f.min / unitOf(f), f.precision ? 10 ** -f.precision : 0)
-function update(f, value) {
-  form[f.key] = value == null ? null : Math.round(value * unitOf(f))
+const setField = (key, value) => {
+  form[key] = value
 }
 
 async function save() {
@@ -86,6 +90,7 @@ async function save() {
     raw = { ...raw, ...values }
     baseline.value = JSON.stringify(values)
     ElMessage.success('已保存')
+    emit('saved')
   } catch {
     // 请求失败保留输入与未保存状态。
   } finally {
@@ -98,16 +103,17 @@ defineExpose({ dirty, save, load })
 </script>
 
 <template>
-  <section
+  <component
+    :is="bare ? 'div' : 'section'"
     :id="`settings-${schema.id}`"
-    class="settings-panel card"
-    :aria-labelledby="`settings-${schema.id}-title`"
+    :class="bare ? 'settings-bare' : 'settings-panel card'"
     :data-settings="schema.id"
   >
-    <header class="section-head">
-      <h2 :id="`settings-${schema.id}-title`">{{ schema.title }}</h2>
+    <header v-if="!bare" class="section-head">
+      <h2>{{ schema.title }}</h2>
       <p>{{ schema.hint }}</p>
     </header>
+    <p v-else class="bare-hint">{{ schema.hint }}</p>
     <div v-if="failed" class="load-error" role="alert">
       加载失败，重试后可编辑。<el-button @click="load">重试</el-button>
     </div>
@@ -119,61 +125,13 @@ defineExpose({ dirty, save, load })
       :disabled="saving"
       @submit.prevent="save"
     >
-      <template v-for="(group, gi) in common" :key="group.key">
-        <h3 v-if="group.title" class="group-title" :class="{ 'is-first': gi === 0 }">
-          {{ group.title }}
-        </h3>
-        <div class="settings-fields">
-          <el-form-item
-            v-for="f in group.fields"
-            :key="f.key"
-            :label="f.label"
-            :class="{ 'is-wide': f.kind === 'text' }"
-            :data-key="f.key"
-          >
-            <el-switch
-              v-if="f.kind === 'switch'"
-              v-model="form[f.key]"
-              :active-value="1"
-              :inactive-value="0"
-              :aria-label="f.label"
-            />
-            <el-radio-group
-              v-else-if="f.kind === 'radio'"
-              v-model="form[f.key]"
-              :aria-label="f.label"
-            >
-              <el-radio-button v-for="o in f.options" :key="o.value" :value="o.value">{{
-                o.label
-              }}</el-radio-button>
-            </el-radio-group>
-            <el-input
-              v-else-if="f.kind === 'text'"
-              v-model="form[f.key]"
-              type="textarea"
-              :rows="5"
-              :aria-label="f.label"
-              placeholder="ssh-ed25519 AAAA... name"
-              spellcheck="false"
-            />
-            <div v-else class="number-field">
-              <el-input-number
-                :model-value="shown(f)"
-                :min="minOf(f)"
-                :max="f.max / unitOf(f)"
-                :precision="f.precision"
-                :aria-label="f.label"
-                controls-position="right"
-                @update:model-value="update(f, $event)"
-              />
-              <span class="unit">{{ f.unit }}</span>
-            </div>
-            <p v-if="f.tip" class="field-note">{{ f.tip }}</p>
-          </el-form-item>
-        </div>
-      </template>
-      <div v-for="group in advanced" :key="group.key" class="advanced-group">
+      <div
+        v-for="(group, gi) in schema.groups"
+        :key="group.key"
+        :class="group.tier === 'advanced' ? 'advanced-group' : 'common-group'"
+      >
         <el-button
+          v-if="group.tier === 'advanced'"
           link
           type="primary"
           class="settings-advanced"
@@ -181,22 +139,59 @@ defineExpose({ dirty, save, load })
           @click="open[group.key] = !open[group.key]"
           >{{ open[group.key] ? '收起' : '高级' }}：{{ group.title }}</el-button
         >
-        <div v-show="open[group.key]" class="settings-fields">
-          <el-form-item v-for="f in group.fields" :key="f.key" :label="f.label" :data-key="f.key">
-            <div class="number-field">
-              <el-input-number
-                :model-value="shown(f)"
-                :min="minOf(f)"
-                :max="f.max / unitOf(f)"
-                :precision="f.precision"
+        <h3 v-else-if="group.title" class="group-title" :class="{ 'is-first': gi === 0 }">
+          {{ group.title }}
+        </h3>
+        <div v-show="group.tier !== 'advanced' || open[group.key]">
+          <div v-if="plain(group).length" class="settings-fields">
+            <el-form-item
+              v-for="f in plain(group)"
+              :key="f.key"
+              :label="f.label"
+              :class="{ 'is-wide': f.kind === 'text' }"
+              :data-key="f.key"
+            >
+              <el-switch
+                v-if="f.kind === 'switch'"
+                v-model="form[f.key]"
+                :active-value="1"
+                :inactive-value="0"
                 :aria-label="f.label"
-                controls-position="right"
-                @update:model-value="update(f, $event)"
               />
-              <span class="unit">{{ f.unit }}</span>
-            </div>
-            <p v-if="f.tip" class="field-note">{{ f.tip }}</p>
-          </el-form-item>
+              <el-radio-group
+                v-else-if="f.kind === 'radio'"
+                v-model="form[f.key]"
+                :aria-label="f.label"
+              >
+                <el-radio-button v-for="o in f.options" :key="o.value" :value="o.value">{{
+                  o.label
+                }}</el-radio-button>
+              </el-radio-group>
+              <el-input
+                v-else-if="f.kind === 'text'"
+                v-model="form[f.key]"
+                type="textarea"
+                :rows="5"
+                :aria-label="f.label"
+                placeholder="ssh-ed25519 AAAA... name"
+                spellcheck="false"
+              />
+              <SettingsNumber
+                v-else
+                :field="f"
+                :model-value="form[f.key]"
+                @update:model-value="setField(f.key, $event)"
+              />
+              <p v-if="f.tip" class="field-note">{{ f.tip }}</p>
+            </el-form-item>
+          </div>
+          <SettingsMatrix
+            v-if="group.matrix"
+            :matrix="group.matrix"
+            :fields="byKey"
+            :form="form"
+            @update="setField"
+          />
         </div>
       </div>
       <footer class="settings-footer">
@@ -216,7 +211,7 @@ defineExpose({ dirty, save, load })
     <div v-else class="settings-loading" role="status" aria-label="加载设置">
       <el-skeleton :rows="4" animated />
     </div>
-  </section>
+  </component>
 </template>
 
 <style scoped>
@@ -236,6 +231,12 @@ defineExpose({ dirty, save, load })
 }
 .section-head p {
   margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.bare-hint {
+  margin: 0 0 16px;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.7;
@@ -269,20 +270,6 @@ defineExpose({ dirty, save, load })
 }
 .settings-fields :deep(.el-form-item__label) {
   font-size: 13px;
-}
-.number-field {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.number-field .el-input-number {
-  width: 156px;
-  max-width: 100%;
-}
-.unit {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
 }
 .field-note {
   margin: 6px 0 0;
@@ -341,6 +328,10 @@ defineExpose({ dirty, save, load })
     padding: 12px 20px;
     background: var(--bg, #fff);
     box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
+  }
+  .settings-bare .settings-footer {
+    margin: 8px -4px 0;
+    padding: 12px 4px;
   }
 }
 </style>

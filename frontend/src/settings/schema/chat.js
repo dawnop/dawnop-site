@@ -84,6 +84,14 @@ export default {
       key: 'quota',
       tier: 'advanced',
       title: '发言额度',
+      matrix: {
+        cols: ['每分钟条数', '每天条数', '每天正文'],
+        rows: [
+          { label: '单来源', keys: ['source_minute', 'source_day', 'source_day_bytes'] },
+          { label: '单房间', keys: ['room_minute', null, null] },
+          { label: '全站', keys: ['global_minute', 'global_day', 'global_day_bytes'] },
+        ],
+      },
       fields: [
         bytes('stored_bytes', '消息正文总量上限', 'MiB', 1, 1073741824),
         num('source_minute', '单来源 每分钟条数', '条', 1, 120),
@@ -99,6 +107,17 @@ export default {
       key: 'attquota',
       tier: 'advanced',
       title: '附件额度',
+      matrix: {
+        cols: ['每分钟附件数', '每天附件数', '每天附件体积'],
+        rows: [
+          {
+            label: '单来源',
+            keys: ['att_source_minute', 'att_source_day', 'att_source_day_bytes'],
+          },
+          { label: '单房间', keys: [null, null, 'att_room_day_bytes'] },
+          { label: '全站', keys: [null, 'att_global_day', 'att_global_day_bytes'] },
+        ],
+      },
       fields: [
         num('att_pending_per_member', '每人未发送附件数', '个', 1, 50),
         num('att_source_minute', '单来源 每分钟附件数', '个', 1, 60),
@@ -113,6 +132,16 @@ export default {
       key: 'join',
       tier: 'advanced',
       title: '入房防猜',
+      matrix: {
+        cols: ['每分钟尝试', '每天尝试'],
+        rows: [
+          {
+            label: '同一来源对同一房间',
+            keys: ['join_room_source_minute', 'join_room_source_day'],
+          },
+          { label: '同一来源', keys: ['join_source_minute', 'join_source_day'] },
+        ],
+      },
       fields: [
         num('room_token_days', '入房凭证有效期', '天', 1, 30, {
           tip: '输对密码进入密码房后，该浏览器免输密码的天数；改密码或清退全员会提前失效。',

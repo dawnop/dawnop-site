@@ -22,10 +22,10 @@ const { chromium } = createRequire(import.meta.url)(PW)
 const LOCATION = {
   admin: '/admin/settings',
   files: '/admin/settings',
-  drop: '/admin/settings',
-  net: '/admin/settings',
-  paste: '/admin/settings',
-  chat: '/admin/settings',
+  drop: '/admin/drops?tab=settings',
+  net: '/admin/net?tab=settings',
+  paste: '/admin/pastes?tab=settings',
+  chat: '/admin/chat?tab=settings',
 }
 const GET_PATH = {
   admin: '/settings',

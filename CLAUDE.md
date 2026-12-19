@@ -75,7 +75,8 @@ dawnop-site/
 ├── tests/                      # pytest：native 部署代理、库备份（真引擎）、服务器漂移（CI 的 python job）
 ├── frontend/                   # Vue 3 + Vite
 │   ├── src/
-│   │   ├── views/              # Home, Article, Page(内容/列表), Drop(公开上传链接页), paste/{Layout,List,New,Detail}, NotFound(404 提示页); admin/{Login,Dashboard,Articles,Pages,Tags,Viz,FilesLab,Drops,Net,Pastes,Settings,Monitor}
+│   │   ├── views/              # Home, Article, Page(内容/列表), Drop(公开上传链接页), paste/{Layout,List,New,Detail}, NotFound(404 提示页); admin/{Login,Dashboard,Articles,Pages,Tags,Viz,FilesLab,Drops,Net,Pastes,Chat,Settings,Monitor}
+│   │   ├── settings/schema/    # 后台设置字段定义(键/标签/单位/层)，components/settings/SettingsForm 渲染
 │   │   ├── components/         # PublicLayout, AdminLayout, ToolLayout(Drop/Paste 共用), SiteHeader, MarkdownView(md+katex), SearchModal, MarkdownDocument(安全预览); monitor/
 │   │   ├── composables/        # useFileManager / useUnsavedGuard / useIsMobile
 │   │   ├── viz/                # 文章内嵌 Vue 可视化组件的 SFC 编译 + island 运行时
@@ -138,7 +139,7 @@ dawnop-site/
 
 > **上传 = 前端直传七牛**（省后端流量）：`/upload-token` 下发**限定到具体 key、短时效**的上传凭证
 > （SecretKey 不出后端），前端用官方 `qiniu-js` 直传（≤4MB 表单直传、>4MB 自动分片 v2 +
-> 断点续传），成功后 `/register` 登记 path↔key。同时上传多文件的并发数走后台「全局设置」。
+> 断点续传），成功后 `/register` 登记 path↔key。同时上传多文件的并发数走后台「设置」页。
 > `/register` 会先 `stat` 校验对象确已落到七牛、并以七牛 fsize/mimeType 为准（不轻信前端上报），
 > 校验不过则拒绝，故「已登记 ⟺ 七牛真实存在」。
 >
@@ -212,7 +213,7 @@ dawnop-site/
   表 `net_tokens` 由 Dawn 的 `--migrate` 建；`--migrate` 同时 `drop table if exists
   net_devices`（已下线的 EasyTier 设备表）。入网码只有 40 位，靠过期/次数/吊销与生产 nginx 对公开端点的限流兜底。
   后台页 `/admin/net`；设置里的 `net_token_expiry_hours`/`net_token_uses` 与文本项 `net_authorized_keys`（远程控制
-  授权公钥）见全局设置。曾经的 EasyTier 组网（`join`/设备）已于 2026-12 整条下线，由远程控制取代。
+  授权公钥）在 `/admin/net` 的「设置」标签里。曾经的 EasyTier 组网（`join`/设备）已于 2026-12 整条下线，由远程控制取代。
 
 - **远程会话（`svc/net.dawn` 的 remote 一节，表 `net_remotes`）**：同一个 8 位码，持码机器
   （`dawnnet remote <码>`）公布自己的 Tailcat 地址，操作者（`dawnnet connect <码>`）取回后经自建 derper
@@ -224,9 +225,11 @@ dawnop-site/
   主机或端口则整组 `/api/net` 端点 503。会话最长 12 小时且
   不超过码的过期。同码同名的新注册会在同一事务里顶替旧会话（旧端下次心跳得 410 退出），`connect` 遇重名取最近心跳者并提示。后台 `/admin/net` 有「远程会话」卡片。e2e：`client/e2e/remote-r1.sh`（CI 的 `remote-e2e`）。
   部署与 nginx 限流见 `deploy/README.md`。
-- 全局设置：`GET/PUT /api/settings`（需鉴权）→ key-value 存 `settings` 表与 DEFAULTS 合并；
-  项目包括后台分页/密度、上传/下载并发、存储配额(GB, 用量条展示)、文本预览大小上限(KiB)、
-  上传链接创建默认值；Paste 额度也集中到此页，仍走独立设置 API。见 `docs/admin-settings.md`。
+- 设置：设置跟着功能走。`GET/PUT /api/settings`（需鉴权，部分更新）存 `settings` 表；剪贴板与聊天各有独立接口
+  （`/api/pastes/admin/settings`、`/api/chat/admin/settings`，`PUT` 须带齐全部键）。前端字段只在
+  `frontend/src/settings/schema/*.js` 定义，由 `SettingsForm` 渲染：聊天、剪贴板、上传链接、远程控制的设置在各自页面的
+  `?tab=settings` 标签里，`/admin/settings` 只留「后台显示」与「文件」及各功能设置的入口；聊天有 6 个隐藏键（保存时原样带回）。
+  每个键在哪一页哪一层见 `docs/admin-settings.md`。
 
 - 页面：`GET /api/pages/nav`（公开，导航项）、`GET /api/pages/{slug}`（公开）、
   `GET /api/pages/{slug}/articles`（公开，列表页文章分页）、`GET /api/pages/admin`（需鉴权，全部）、
