@@ -18,7 +18,12 @@ import { useChatNotify } from '../../composables/useChatNotify'
 import { identity } from '../../composables/useChatIdentity'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { dayKey, dayLabel } from '../../utils/chatText'
-import { filesFromClipboard, filesFromDrop } from '../../utils/chatAttach'
+import {
+  filesFromClipboard,
+  filesFromDrop,
+  shouldAttachPastedText,
+  textToAttachmentFile,
+} from '../../utils/chatAttach'
 import { fmtBytes } from '../../utils/format'
 import ChatMessage from '../../components/chat/ChatMessage.vue'
 import ChatNotifyPopover from '../../components/chat/ChatNotifyPopover.vue'
@@ -288,9 +293,31 @@ function addFiles(files, pasted = false) {
 }
 function onPaste(e) {
   const files = filesFromClipboard(e.clipboardData)
-  if (!files.length || !att.enabled.value) return // 纯文本照常粘贴
-  e.preventDefault()
-  addFiles(files, true)
+  if (files.length) {
+    if (!att.enabled.value) return
+    e.preventDefault()
+    addFiles(files, true)
+    return
+  }
+  // 仅在允许文件附件且房间未锁定时，将超长粘贴文本自动转为 .txt 附件
+  if (att.mode.value === 2 && !locked.value) {
+    const text = e.clipboardData?.getData('text/plain') || ''
+    if (!shouldAttachPastedText(text, maxChars.value)) return
+    const file = textToAttachmentFile(text)
+    if (file.size > att.lim.value.maxFile) {
+      e.preventDefault()
+      ElMessage.warning(`粘贴文本超过附件上限（${fmtBytes(att.lim.value.maxFile)}）`)
+      return
+    }
+    if (att.full.value) {
+      ElMessage.warning(`附件已满（最多 ${att.lim.value.perMessage} 个），粘贴文本未转为附件`)
+      return
+    }
+    e.preventDefault()
+    const notes = att.add([file], { pasted: false })
+    for (const n of notes) ElMessage.warning(n)
+    if (!notes.length) ElMessage.info('粘贴内容过长，已转为文本附件')
+  }
 }
 function onPick(e) {
   addFiles([...e.target.files])
