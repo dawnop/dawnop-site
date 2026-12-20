@@ -14,13 +14,14 @@ import {
 } from '@element-plus/icons-vue'
 import { useChatRoom, readToken } from '../../composables/useChatRoom'
 import { useChatAttachments } from '../../composables/useChatAttachments'
+import { useChatNotify } from '../../composables/useChatNotify'
 import { identity } from '../../composables/useChatIdentity'
 import { useIsMobile } from '../../composables/useIsMobile'
-import { setTitle } from '../../utils/title'
 import { dayKey, dayLabel } from '../../utils/chatText'
 import { filesFromClipboard, filesFromDrop } from '../../utils/chatAttach'
 import { fmtBytes } from '../../utils/format'
 import ChatMessage from '../../components/chat/ChatMessage.vue'
+import ChatNotifyPopover from '../../components/chat/ChatNotifyPopover.vue'
 import PasswordGate from '../../components/chat/PasswordGate.vue'
 
 const route = useRoute()
@@ -30,7 +31,6 @@ const isMobile = useIsMobile()
 const scroller = ref(null)
 const draft = ref(sessionStorage.getItem(`chat.draft.${slug}`) || '')
 const unread = ref(0)
-const hiddenUnread = ref(0)
 const atBottom = ref(true)
 const sending = ref(false)
 const composing = ref(false)
@@ -38,8 +38,8 @@ const banText = ref('')
 const cooldownUntil = ref(0)
 const now = ref(Date.now())
 let ready = false
-let baseTitle = ''
 
+const notify = useChatNotify()
 const chat = useChatRoom(slug, { onAppend })
 const room = chat.room
 const att = useChatAttachments({
@@ -155,19 +155,25 @@ function onScroll() {
     loadOlder()
   }
 }
-function onAppend(n, own) {
-  if (document.hidden) {
-    hiddenUnread.value += n
-    document.title = `(${hiddenUnread.value}) ${baseTitle}`
+function onAppend({ incoming, own, gap }) {
+  if (incoming.length) {
+    notify.notifyMessages({ slug, room: room.value, incoming, gap })
   }
   if (own || atBottom.value) nextTick(() => scrollBottom())
-  else unread.value += n
+  else if (incoming.length) unread.value += incoming.length
 }
-function onVisible() {
-  if (!document.hidden) {
-    hiddenUnread.value = 0
-    document.title = baseTitle
+function onToggleSound(val) {
+  notify.setSound(val)
+}
+async function onToggleDesktop(val) {
+  const r = await notify.setDesktop(val)
+  if (!r.ok && r.reason === 'denied') {
+    ElMessage.warning('通知权限已被浏览器拦截，请在站点设置中允许')
   }
+}
+function onTestNotify() {
+  const r = notify.sendTest(room.value)
+  if (!r.ok) ElMessage.info('请先开启提示音或桌面通知')
 }
 function onViewport() {
   if (atBottom.value) scrollBottom()
@@ -186,10 +192,15 @@ watch(draft, (v) => sessionStorage.setItem(`chat.draft.${slug}`, v))
 watch(
   () => room.value?.name,
   (n) => {
-    if (n) {
-      setTitle(`${n} · 聊天室`)
-      baseTitle = document.title
-    }
+    if (n) notify.setBaseTitle(`${n} · 聊天室`)
+  },
+  { immediate: true },
+)
+watch(
+  () => route.params.slug,
+  () => {
+    notify.resetRoom()
+    notify.setBaseTitle(room.value?.name ? `${room.value.name} · 聊天室` : '聊天室')
   },
 )
 
@@ -333,18 +344,14 @@ const online = computed(() => room.value?.online)
 
 let tick = 0
 onMounted(() => {
-  baseTitle = document.title
   chat.start()
   tick = setInterval(() => (now.value = Date.now()), 1000)
-  document.addEventListener('visibilitychange', onVisible)
   window.visualViewport?.addEventListener('resize', onViewport)
 })
 onBeforeUnmount(() => {
   chat.stop()
   clearInterval(tick)
-  document.removeEventListener('visibilitychange', onVisible)
   window.visualViewport?.removeEventListener('resize', onViewport)
-  document.title = baseTitle
 })
 </script>
 
@@ -369,10 +376,23 @@ onBeforeUnmount(() => {
         </h1>
         <p v-if="room?.topic">{{ room.topic }}</p>
       </div>
-      <div v-if="!chat.gated.value" class="room-status" role="status">
-        <span class="dot" :class="'dot-' + chat.status.value" aria-hidden="true"></span>
-        <span>{{ statusText }}</span>
-        <span v-if="online" class="room-online">{{ online }} 人在线</span>
+      <div v-if="!chat.gated.value" class="room-head-right">
+        <div class="room-status" role="status">
+          <span class="dot" :class="'dot-' + chat.status.value" aria-hidden="true"></span>
+          <span>{{ statusText }}</span>
+          <span v-if="online" class="room-online">{{ online }} 人在线</span>
+        </div>
+        <ChatNotifyPopover
+          :sound="notify.prefs.sound"
+          :desktop="notify.desktopActive.value"
+          :any-enabled="notify.anyEnabled.value"
+          :supported="notify.supported"
+          :permission="notify.permission.value"
+          :room-kind="room?.kind || 'public'"
+          @toggle-sound="onToggleSound"
+          @toggle-desktop="onToggleDesktop"
+          @test="onTestNotify"
+        />
       </div>
     </header>
 
@@ -602,6 +622,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+.room-head-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .room-status {
   flex: none;

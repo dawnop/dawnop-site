@@ -88,16 +88,19 @@ export function useChatRoom(slug, hooks = {}) {
   function merge(items) {
     const top = list.value.length ? list.value[list.value.length - 1].id : 0
     let appended = 0
+    const incoming = []
     let own = false
     for (const m of items) {
-      // A deleted message arrives as {id, seq, gone}: drop the row, never show or count it.
+      // 被删除的消息以 {id, seq, gone} 到达，直接移除，不展示也不计入未读。
       if (m.gone) {
         byId.delete(m.id)
         continue
       }
       if (!byId.has(m.id) && m.id > top) {
         appended++
-        if (m.kind === 'msg' && m.tag && m.tag === identity.tags[slug]) own = true
+        const isOwn = m.kind === 'msg' && !!m.tag && m.tag === identity.tags[slug]
+        if (isOwn) own = true
+        else if (!m.deleted) incoming.push(m)
       }
       byId.set(m.id, m)
     }
@@ -107,7 +110,7 @@ export function useChatRoom(slug, hooks = {}) {
       moreBefore.value = true
     }
     rebuild()
-    return { appended, own }
+    return { appended, incoming, own }
   }
   function clear() {
     byId.clear()
@@ -193,14 +196,16 @@ export function useChatRoom(slug, hooks = {}) {
         if (r.gap && firstShown) {
           gapBeforeId.value = firstShown.id
         }
-        const { appended, own } = merge(r.items)
+        const { appended, incoming, own } = merge(r.items)
         const idle = !r.items.length && r.cursor === cursor
         cursor = r.cursor
         status.value = 'live'
         errorLine.value = ''
         retryAt.value = 0
         attempt = 0
-        if (appended && hooks.onAppend) hooks.onAppend(appended, own)
+        if (appended && hooks.onAppend) {
+          hooks.onAppend({ appended, incoming, own, gap: Boolean(r.gap) })
+        }
         if (r.more) continue
         let delay = 0
         if (!r.waited && wait > 0) delay = r.retry_ms || (idle ? 3000 : 0)
