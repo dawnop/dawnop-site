@@ -1,5 +1,9 @@
-// 聊天附件的纯函数：粘贴/拖放取文件、JPEG 无损去元数据、超限缩放、命名。
+// 聊天附件的纯函数：粘贴/拖放取文件、长文本转附件、JPEG 无损去元数据、超限缩放、命名。
 // 全部不碰 DOM 状态，便于单独验证。
+
+// 与后端 svc/chat.dawn 对齐的单条消息文本上限
+export const MAX_TEXT_LINES = 20
+export const MAX_TEXT_BYTES = 8192
 
 const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp|tiff?|heic|heif|avif)$/i
 
@@ -83,6 +87,28 @@ export function displayName(file, pasted) {
   const raw = (file.name || '').trim()
   if (pasted && (!raw || /^image\.\w+$/i.test(raw))) return `截图-${stamp()}.${extOf(file)}`
   return raw || `文件-${stamp()}.${extOf(file)}`
+}
+
+// 统一换行符，确保行数、字节数计算与上传文件内容一致
+export function normalizePastedText(text) {
+  return String(text || '').replace(/\r\n?/g, '\n')
+}
+
+// 判断粘贴的纯文本是否应自动转为 .txt 附件（纯空白不转）
+export function shouldAttachPastedText(text, maxChars = 1000) {
+  const normalized = normalizePastedText(text)
+  const trimmed = normalized.trim()
+  if (!trimmed) return false
+  if ([...trimmed].length > maxChars) return true
+  if (trimmed.split('\n').length > MAX_TEXT_LINES) return true
+  if (new Blob([normalized]).size > MAX_TEXT_BYTES) return true
+  return false
+}
+
+// 将粘贴文本打包为 UTF-8 纯文本文件，文件名由 displayName(file, false) 原样保留
+export function textToAttachmentFile(text) {
+  const normalized = normalizePastedText(text)
+  return new File([normalized], `文本-${stamp()}.txt`, { type: 'text/plain' })
 }
 
 // ---- JPEG 无损去元数据 ----
