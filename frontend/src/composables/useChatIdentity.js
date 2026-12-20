@@ -72,3 +72,24 @@ export const identity = reactive({
     }
   },
 })
+
+// 跨标签页同步昵称与房间标记：在另一个标签页发言后，本页立刻认出自己的消息。
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === TAGS) {
+      try {
+        const next = JSON.parse(e.newValue || '{}') || {}
+        if (next && typeof next === 'object') {
+          for (const k of Object.keys(identity.tags)) {
+            if (!(k in next)) delete identity.tags[k]
+          }
+          Object.assign(identity.tags, next)
+        }
+      } catch {
+        /* 忽略 */
+      }
+    } else if (e.key === NICK) {
+      identity.nick = e.newValue || ''
+    }
+  })
+}
