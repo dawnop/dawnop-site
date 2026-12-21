@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   ArrowLeft,
@@ -11,10 +11,12 @@ import {
   Document,
   Warning,
   RefreshRight,
+  MoreFilled,
 } from '@element-plus/icons-vue'
 import { useChatRoom, readToken } from '../../composables/useChatRoom'
 import { useChatAttachments } from '../../composables/useChatAttachments'
 import { useChatNotify } from '../../composables/useChatNotify'
+import { useChatDisplay } from '../../composables/useChatDisplay'
 import { identity } from '../../composables/useChatIdentity'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { dayKey, dayLabel } from '../../utils/chatText'
@@ -30,8 +32,11 @@ import ChatNotifyPopover from '../../components/chat/ChatNotifyPopover.vue'
 import PasswordGate from '../../components/chat/PasswordGate.vue'
 
 const route = useRoute()
+const router = useRouter()
 const slug = String(route.params.slug)
 const isMobile = useIsMobile()
+const display = useChatDisplay()
+const ownTag = computed(() => identity.tags[slug] || '')
 
 const scroller = ref(null)
 const draft = ref(sessionStorage.getItem(`chat.draft.${slug}`) || '')
@@ -179,6 +184,16 @@ async function onToggleDesktop(val) {
 function onTestNotify() {
   const r = notify.sendTest(room.value)
   if (!r.ok) ElMessage.info('请先开启提示音或桌面通知')
+}
+function onOpenPopup() {
+  const r = display.openPopup(slug)
+  if (!r.ok) ElMessage.warning('小窗被浏览器拦截，请允许弹窗或直接访问 ?mini=1')
+}
+function onCompactCommand(cmd) {
+  if (cmd === 'nick') identity.askNick()
+  else if (cmd === 'enter-room') display.openEnterRoom?.()
+  else if (cmd === 'rooms') router.push(display.chatRoute())
+  else if (cmd === 'exit-compact') display.setCompact(false)
 }
 function onViewport() {
   if (atBottom.value) scrollBottom()
@@ -391,35 +406,88 @@ onBeforeUnmount(() => {
     @drop.prevent="onDrop"
   >
     <header class="room-head">
-      <RouterLink to="/chat" class="room-back" aria-label="返回房间列表"
+      <RouterLink :to="display.chatRoute()" class="room-back" aria-label="返回房间列表"
         ><el-icon><ArrowLeft /></el-icon
       ></RouterLink>
       <div class="room-title">
         <h1>
-          {{ room?.name || slug }}
+          <span class="room-title-text">{{ room?.name || slug }}</span>
           <span v-if="locked" class="room-chip"
             ><el-icon><Lock /></el-icon>已锁定</span
           >
         </h1>
         <p v-if="room?.topic">{{ room.topic }}</p>
       </div>
-      <div v-if="!chat.gated.value" class="room-head-right">
-        <div class="room-status" role="status">
-          <span class="dot" :class="'dot-' + chat.status.value" aria-hidden="true"></span>
-          <span>{{ statusText }}</span>
-          <span v-if="online" class="room-online">{{ online }} 人在线</span>
-        </div>
-        <ChatNotifyPopover
-          :sound="notify.prefs.sound"
-          :desktop="notify.desktopActive.value"
-          :any-enabled="notify.anyEnabled.value"
-          :supported="notify.supported"
-          :permission="notify.permission.value"
-          :room-kind="room?.kind || 'public'"
-          @toggle-sound="onToggleSound"
-          @toggle-desktop="onToggleDesktop"
-          @test="onTestNotify"
-        />
+      <div v-if="!chat.gated.value || display.isCompact.value" class="room-head-right">
+        <template v-if="!chat.gated.value">
+          <div class="room-status" role="status">
+            <span class="dot" :class="'dot-' + chat.status.value" aria-hidden="true"></span>
+            <span>{{ statusText }}</span>
+            <span v-if="online" class="room-online">{{ online }} 人在线</span>
+          </div>
+          <ChatNotifyPopover
+            :sound="notify.prefs.sound"
+            :desktop="notify.desktopActive.value"
+            :any-enabled="notify.anyEnabled.value"
+            :supported="notify.supported"
+            :permission="notify.permission.value"
+            :room-kind="room?.kind || 'public'"
+            @toggle-sound="onToggleSound"
+            @toggle-desktop="onToggleDesktop"
+            @test="onTestNotify"
+          />
+          <button
+            v-if="!display.isCompact.value"
+            type="button"
+            class="room-icon-btn"
+            aria-label="独立小窗打开"
+            title="独立小窗打开"
+            @click="onOpenPopup"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3" />
+              <path d="M9.5 2.5h4v4" />
+              <path d="M13.5 2.5 7.5 8.5" />
+            </svg>
+          </button>
+        </template>
+        <el-dropdown
+          v-if="display.isCompact.value"
+          trigger="click"
+          placement="bottom-end"
+          @command="onCompactCommand"
+        >
+          <button type="button" class="room-icon-btn" aria-label="更多操作" title="更多操作">
+            <el-icon><MoreFilled /></el-icon>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu class="chat-compact-menu">
+              <el-dropdown-item command="nick">
+                <span class="compact-menu-nick">
+                  <span class="compact-menu-nick-name">{{
+                    identity.nick ? `修改昵称：${identity.nick}` : '设置昵称'
+                  }}</span>
+                  <span v-if="identity.nick && ownTag" class="compact-menu-tag">#{{ ownTag }}</span>
+                </span>
+              </el-dropdown-item>
+              <el-dropdown-item command="enter-room">进入密码房</el-dropdown-item>
+              <el-dropdown-item command="rooms">房间列表</el-dropdown-item>
+              <el-dropdown-item v-if="!display.isStandalone.value" command="exit-compact" divided>
+                显示完整顶栏
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </header>
 
@@ -635,6 +703,10 @@ onBeforeUnmount(() => {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
+  min-width: 0;
+}
+.room-title-text {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .room-title p {
@@ -646,6 +718,7 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .room-title .room-chip {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -655,6 +728,58 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* 与消息提醒按钮保持统一尺寸与悬停反馈 */
+.room-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+.room-icon-btn:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.compact-menu-nick {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 220px;
+}
+.compact-menu-nick-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact-menu-tag {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.chat-shell-compact .room-head {
+  padding: 8px 10px;
+  gap: 6px;
+}
+.chat-shell-compact .room-head-right {
+  gap: 4px;
+}
+.chat-shell-compact .room-title h1 {
+  font-size: 15px;
+}
+.chat-shell-compact .room-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .room-status {
   flex: none;
@@ -1017,6 +1142,11 @@ onBeforeUnmount(() => {
   }
   .pill {
     bottom: 76px;
+  }
+}
+@media (max-width: 480px) {
+  .room-online {
+    display: none;
   }
 }
 </style>
