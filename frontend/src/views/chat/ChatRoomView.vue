@@ -39,6 +39,8 @@ const display = useChatDisplay()
 const ownTag = computed(() => identity.tags[slug] || '')
 
 const scroller = ref(null)
+const inputRef = ref(null)
+const textareaScrollable = ref(false)
 const draft = ref(sessionStorage.getItem(`chat.draft.${slug}`) || '')
 const unread = ref(0)
 const atBottom = ref(true)
@@ -62,6 +64,11 @@ const fileInput = ref(null)
 const dragging = ref(false)
 let dragDepth = 0
 const locked = computed(() => room.value?.state === 'locked')
+const narrowComposer = computed(() => isMobile.value || display.isCompact.value)
+const composerPlaceholder = computed(() => {
+  if (locked.value) return narrowComposer.value ? '房间已锁定' : '房间已锁定，只能阅读'
+  return narrowComposer.value ? '说点什么…' : '说点什么…  Enter 发送，Shift+Enter 换行'
+})
 const maxChars = computed(() => room.value?.max_chars || 1000)
 const len = computed(() => [...draft.value].length)
 const overLimit = computed(() => len.value > maxChars.value)
@@ -197,6 +204,44 @@ function onCompactCommand(cmd) {
 }
 function onViewport() {
   if (atBottom.value) scrollBottom()
+  scheduleTextareaResize()
+}
+
+// 宽度或断点变化时通知 Element Plus 重算输入框高度，并按是否超出最大行数切换纵向滚动条
+let textareaResizeRaf = 0
+let textareaScrollRaf = 0
+let textareaResizeObs = null
+let lastTextareaWidth = -1
+
+function syncTextareaScrollable() {
+  const el = inputRef.value?.textarea
+  if (!el) return
+  const prev = el.style.overflowY
+  el.style.overflowY = 'hidden'
+  const overflowing = el.scrollHeight > el.clientHeight + 2
+  el.style.overflowY = prev
+  textareaScrollable.value = overflowing
+}
+
+function scheduleTextareaScrollable() {
+  if (textareaScrollRaf) cancelAnimationFrame(textareaScrollRaf)
+  textareaScrollRaf = requestAnimationFrame(() => {
+    textareaScrollRaf = 0
+    syncTextareaScrollable()
+  })
+}
+
+function scheduleTextareaResize() {
+  if (textareaResizeRaf) cancelAnimationFrame(textareaResizeRaf)
+  textareaResizeRaf = requestAnimationFrame(() => {
+    textareaResizeRaf = 0
+    const comp = inputRef.value
+    if (!comp?.textarea) return
+    comp.resizeTextarea?.()
+    nextTick(() => {
+      nextTick(syncTextareaScrollable)
+    })
+  })
 }
 
 watch(
@@ -208,7 +253,30 @@ watch(
     ready = true
   },
 )
-watch(draft, (v) => sessionStorage.setItem(`chat.draft.${slug}`, v))
+watch(draft, (v) => {
+  sessionStorage.setItem(`chat.draft.${slug}`, v)
+  scheduleTextareaScrollable()
+})
+watch([isMobile, () => display.isCompact.value, locked], () => {
+  nextTick(scheduleTextareaResize)
+})
+watch(
+  () => inputRef.value?.$el,
+  (el) => {
+    textareaResizeObs?.disconnect()
+    textareaResizeObs = null
+    lastTextareaWidth = -1
+    if (!el || typeof ResizeObserver === 'undefined') return
+    textareaResizeObs = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width ?? el.getBoundingClientRect().width
+      if (lastTextareaWidth >= 0 && Math.abs(width - lastTextareaWidth) < 0.5) return
+      lastTextareaWidth = width
+      scheduleTextareaResize()
+    })
+    textareaResizeObs.observe(el)
+  },
+  { flush: 'post' },
+)
 watch(
   () => room.value?.name,
   (n) => {
@@ -394,6 +462,10 @@ onBeforeUnmount(() => {
   chat.stop()
   clearInterval(tick)
   window.visualViewport?.removeEventListener('resize', onViewport)
+  textareaResizeObs?.disconnect()
+  textareaResizeObs = null
+  if (textareaResizeRaf) cancelAnimationFrame(textareaResizeRaf)
+  if (textareaScrollRaf) cancelAnimationFrame(textareaScrollRaf)
 })
 </script>
 
@@ -633,17 +705,13 @@ onBeforeUnmount(() => {
           <label class="sr-only" for="chat-input">消息内容</label>
           <el-input
             id="chat-input"
+            ref="inputRef"
             v-model="draft"
+            :class="{ 'is-scrollable': textareaScrollable }"
             type="textarea"
             :autosize="{ minRows: 1, maxRows: 6 }"
             :disabled="locked"
-            :placeholder="
-              locked
-                ? '房间已锁定，只能阅读'
-                : isMobile
-                  ? '说点什么…'
-                  : '说点什么…  Enter 发送，Shift+Enter 换行'
-            "
+            :placeholder="composerPlaceholder"
             resize="none"
             @keydown.enter="onEnter"
             @paste="onPaste"
@@ -919,6 +987,20 @@ onBeforeUnmount(() => {
 }
 .composer-row .el-textarea {
   flex: 1;
+  min-width: 0;
+}
+/* 未超出最大行数时隐藏纵向滚动条，避免缩放舍入导致空框或单行框出现多余滚动条 */
+.composer-row .el-textarea__inner {
+  overflow-y: hidden;
+}
+.composer-row .el-textarea.is-scrollable .el-textarea__inner {
+  overflow-y: auto;
+}
+.chat-shell-compact .composer {
+  padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+}
+.chat-shell-compact .composer-row {
+  gap: 8px;
 }
 .composer-send {
   flex: none;
