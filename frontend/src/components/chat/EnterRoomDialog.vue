@@ -3,10 +3,12 @@ import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { joinByPassword, errorText, errorStatus, retryAfterMs } from '../../api/chatApi'
 import { saveToken, tokenKey } from '../../composables/useChatRoom'
+import { useChatDisplay } from '../../composables/useChatDisplay'
 
 // 只凭密码进密码房：POST /join 返回房间与令牌，令牌存法同分享链接门禁，然后进入该房间。
 const open = defineModel({ type: Boolean, default: false })
 const router = useRouter()
+const display = useChatDisplay()
 const password = ref('')
 const message = ref('')
 const busy = ref(false)
@@ -41,7 +43,7 @@ async function submit() {
       new StorageEvent('storage', { key: tokenKey(r.slug), newValue: r.room_token }),
     )
     open.value = false
-    router.push({ name: 'chat-room', params: { slug: r.slug } })
+    router.push(display.chatRoute(r.slug))
   } catch (e) {
     message.value = errorText(e)
     password.value = ''

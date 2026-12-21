@@ -1,24 +1,66 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, provide, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { Lock } from '@element-plus/icons-vue'
 import ToolLayout from '../../components/ToolLayout.vue'
 import NickDialog from '../../components/chat/NickDialog.vue'
 import EnterRoomDialog from '../../components/chat/EnterRoomDialog.vue'
 import { identity } from '../../composables/useChatIdentity'
+import { CHAT_DISPLAY_KEY, createChatDisplay } from '../../composables/useChatDisplay'
 
 const route = useRoute()
 const enterOpen = ref(false)
 // 房间页占满视口高度（消息区自己滚动），列表页走普通文档流
 const inRoom = computed(() => route.name === 'chat-room')
 const tag = computed(() => (inRoom.value ? identity.tags[route.params.slug] || '' : ''))
+
+const display = createChatDisplay({
+  openEnterRoom: () => {
+    enterOpen.value = true
+  },
+})
+provide(CHAT_DISPLAY_KEY, display)
+
+// 仅在聊天室路由挂载 PWA manifest 与主题色，离开时清理以免影响博客其他页面
+let insertedManifest = null
+let insertedThemeColor = null
+
+onMounted(() => {
+  if (!document.head.querySelector('link[rel="manifest"]')) {
+    const link = document.createElement('link')
+    link.rel = 'manifest'
+    link.href = '/chat-manifest.json'
+    document.head.appendChild(link)
+    insertedManifest = link
+  }
+  if (!document.head.querySelector('meta[name="theme-color"]')) {
+    const meta = document.createElement('meta')
+    meta.name = 'theme-color'
+    meta.content = '#ffffff'
+    document.head.appendChild(meta)
+    insertedThemeColor = meta
+  }
+})
+
+onBeforeUnmount(() => {
+  insertedManifest?.remove()
+  insertedManifest = null
+  insertedThemeColor?.remove()
+  insertedThemeColor = null
+})
 </script>
 
 <template>
-  <ToolLayout name="聊天室" :class="['chat-shell', { 'chat-shell-room': inRoom }]">
+  <ToolLayout
+    name="聊天室"
+    :class="[
+      'chat-shell',
+      { 'chat-shell-room': inRoom, 'chat-shell-compact': display.isCompact.value },
+    ]"
+  >
     <template #nav>
       <nav class="chat-nav" aria-label="聊天室">
-        <RouterLink to="/chat" class="chat-nav-link">房间</RouterLink>
+        <RouterLink :to="display.chatRoute()" class="chat-nav-link">房间</RouterLink>
         <button type="button" class="chat-nav-link chat-enter" @click="enterOpen = true">
           <el-icon aria-hidden="true"><Lock /></el-icon>密码房
         </button>
@@ -122,6 +164,32 @@ const tag = computed(() => (inRoom.value ? identity.tags[route.params.slug] || '
   display: flex;
   flex-direction: column;
   padding-bottom: 14px;
+}
+/* 紧凑小窗或独立应用模式：隐藏站点顶栏，聊天区铺满整个视口 */
+.chat-shell-compact {
+  height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-shell-compact .tool-header {
+  display: none;
+}
+.chat-shell-compact .tool-main {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-shell-compact:not(.chat-shell-room) .tool-main {
+  overflow-y: auto;
+}
+.chat-shell-compact .room.tool-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 @media (max-width: 760px) {
   .chat-shell-room .tool-header {
