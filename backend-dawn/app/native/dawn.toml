@@ -1,9 +1,6 @@
 schema = 1
 name = "site_sqlite"
 
-[native]
-sources = ["src/wire/finish.c"]
-
 [deps]
 site_core = "../../core"
 
@@ -18,3 +15,9 @@ url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
 version = "10.2.0"
 hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
 subdir = "packages/web"
+
+[deps.tls]
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
+version = "0.1.0"
+hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+subdir = "packages/tls"

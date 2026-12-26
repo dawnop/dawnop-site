@@ -1,4 +1,4 @@
-"""Byte-progress watchdog and cgroup evidence for real unit transfers."""
+"""Byte-progress watchdog and cgroup evidence for real standalone unit transfers."""
 
 import json
 import socket
@@ -13,7 +13,7 @@ class Progress:
         self.idle, self.total = idle, total
         self.started = self.advanced = time.monotonic()
         self.max_gap = 0
-        self.counts = dict(sent=0, received=0, assembled=0, staged=0, upstream=0)
+        self.counts = dict(sent=0, received=0, staged=0, upstream=0)
         self.peer_start = units.peer.upload_bytes
         self.phase = "ingress"
         self.ingress_done = self.first_response = None
@@ -87,36 +87,15 @@ class Progress:
                                         "wchan": (proc / "wchan").read_text(),
                                         "files": {},
                                     }
-                                    # Only owned curl staging files count as disk
-                                    # progress. Repeated reads/CPU do not count.
-                                    for name, counter in (
-                                        ("upload", "assembled"),
-                                        ("body", "staged"),
+                                    for path in (proc / "root/tmp").glob(
+                                        "site-http-*/body"
                                     ):
-                                        for path in (proc / "root/tmp").glob(
-                                            "site-curl-*/" + name
-                                        ):
-                                            size = path.stat().st_size
-                                            process["files"][str(path)] = size
-                                            self.advance(**{counter: size})
+                                        size = path.stat().st_size
+                                        process["files"][str(path)] = size
+                                        self.advance(staged=size)
                                     if process["comm"] == "curl":
-                                        env = (proc / "environ").read_bytes()
-                                        maps = (proc / "maps").read_text()
-                                        if (
-                                            any(
-                                                key in env
-                                                for key in (
-                                                    b"LD_LIBRARY_PATH=",
-                                                    b"LD_PRELOAD=",
-                                                    b"LD_AUDIT=",
-                                                )
-                                            )
-                                            or str(self.units.release) in maps
-                                        ):
-                                            self.errors.append(
-                                                "curl private loader leak"
-                                            )
                                         self.curl_pids.add(pid)
+                                        self.errors.append("unexpected curl subprocess")
                                     group["processes"].append(process)
                                 except (FileNotFoundError, ProcessLookupError):
                                     pass
@@ -140,8 +119,6 @@ class Progress:
             self.errors.append(repr(error))
 
     def exchange(self, client, data, body=None, output=None):
-        # A short poll is not a response deadline. Only useful bytes extend the
-        # no-progress budget, with an independent total bound on every exchange.
         client.settimeout(0.25)
         sent = received = 0
 

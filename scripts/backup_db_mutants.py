@@ -111,8 +111,8 @@ MUTANTS = [
             ),
             (
                 "backend-dawn/app/native/src/main.dawn",
-                '  if mode != "--migrate" {',
-                '  if mode != "--migrate" && mode != "--backup" {',
+                '    match io.with_fs_real(() => io.file_size(db_path)) { Ok(_) -> ()\n      Err(e) -> panic("existing database required: ${e.message}") }',
+                "    ()",
             ),
         ],
         ["test_missing_source_database_fails"],
@@ -158,6 +158,11 @@ MUTANTS = [
         [
             (CORE, "if not safe_version(version)", "if false"),
             (JVM, "if not safe_version(version)", "if false"),
+            (
+                "backend-dawn/app/native/src/db/native_sqlite.dawn",
+                "if not safe_version(version)",
+                "if false",
+            ),
         ],
         ["test_low_engine_is_refused"],
     ),

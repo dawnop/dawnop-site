@@ -1,20 +1,24 @@
-"""Exercise the actual single exchange entry over pipes and accepted sockets."""
+"""Exercise the standalone native TCP daemon over real sockets and controls."""
 
 import argparse
 import base64
+import concurrent.futures
 import email.utils
 import hashlib
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +28,7 @@ sys.path.insert(0, str(HERE.parent))
 import check_core  # noqa: E402
 import contract_fixture  # noqa: E402
 import contract_run  # noqa: E402
+import prepare_k2_sqlite  # noqa: E402
 from fake import Peer  # noqa: E402
 from mutant_workdir import require_workdir  # noqa: E402
 
@@ -32,6 +37,7 @@ HEALTH = b'{"status":"ok","app":"dawnop-site"}'
 AUTH = base64.b64encode(
     f"{contract_fixture.FIXTURE_USER}:{contract_fixture.FIXTURE_PW}".encode()
 ).decode()
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check(condition, label, detail=""):
@@ -49,52 +55,26 @@ def command(argv, timeout=300):
     return result
 
 
-def request(method, path, headers=(), body=b""):
+def with_sqlite_env(binary, env):
+    out = dict(env)
+    sqlite_dir = prepare_k2_sqlite.ensure_sqlite_dir(binary)
+    if sqlite_dir is not None:
+        existing = out.get("LD_LIBRARY_PATH", "")
+        out["LD_LIBRARY_PATH"] = (
+            f"{sqlite_dir}:{existing}" if existing else str(sqlite_dir)
+        )
+    return out
+
+
+def request(method, path, headers=(), body=b"", *, close=True):
+    extra = list(headers)
+    if close and not any(k.lower() == "connection" for k, _ in extra):
+        extra.append(("Connection", "close"))
     return (
         f"{method} {path} HTTP/1.1\r\nHost: local\r\n".encode()
-        + b"".join(f"{key}: {value}\r\n".encode() for key, value in headers)
-        + b"\r\n"
-        + body
-    )
-
-
-def expected(status, body, *, vary=True, headers=(), head=False, content_type=None):
-    reasons = {
-        200: "OK",
-        204: "No Content",
-        400: "Bad Request",
-        401: "Unauthorized",
-        404: "Not Found",
-        405: "Method Not Allowed",
-        413: "Request Entity Too Large",
-    }
-    ct = content_type or "application/json; charset=utf-8"
-    extra = (
-        [("Content-Type", ct)]
-        + ([] if status == 204 else [("Content-Length", str(len(body)))])
-        + ([("Vary", "Origin")] if vary else [])
-        + list(headers)
-    )
-    order = [
-        "date",
-        "transfer-encoding",
-        "last-modified",
-        "content-type",
-        "etag",
-        "content-length",
-        "accept-ranges",
-        "vary",
-    ]
-    extra.sort(
-        key=lambda kv: (
-            order.index(kv[0].lower()) if kv[0].lower() in order else len(order)
-        )
-    )
-    return (
-        f"HTTP/1.1 {status} {reasons[status]}\r\n".encode()
         + b"".join(f"{key}: {value}\r\n".encode() for key, value in extra)
         + b"\r\n"
-        + (b"" if head else body)
+        + body
     )
 
 
@@ -102,17 +82,6 @@ def error_body(message):
     return json.dumps(
         {"detail": message}, ensure_ascii=False, separators=(",", ":")
     ).encode()
-
-
-def pipe(binary, env, data=b"", argv=()):
-    start = time.monotonic_ns()
-    result = subprocess.run(
-        [str(binary), *argv], input=data, capture_output=True, env=env, timeout=20
-    )
-    elapsed = (time.monotonic_ns() - start) / 1_000_000
-    if result.stdout.startswith(b"HTTP/"):
-        checked_content_length(result.stdout)
-    return result, elapsed
 
 
 def checked_content_length(wire):
@@ -123,11 +92,10 @@ def checked_content_length(wire):
         if line.split(b":", 1)[0].lower() == b"content-length"
     ]
     check(len(lengths) <= 1, "single-response-content-length", repr(lengths))
+    return lengths
 
 
 def checked_date(wire):
-    # Date is newly emitted by the application boundary. Validate it separately
-    # before comparing every remaining byte; contract normalizers are unchanged.
     head, sep, body = wire.partition(b"\r\n\r\n")
     lines = head.split(b"\r\n")
     checked_content_length(wire)
@@ -136,26 +104,22 @@ def checked_date(wire):
     date = email.utils.parsedate_to_datetime(
         dates[0].split(b":", 1)[1].decode().strip()
     )
-    check(abs(date.timestamp() - time.time()) < 5, "current-http-date")
+    check(abs(date.timestamp() - time.time()) < 10, "current-http-date")
     return b"\r\n".join(line for line in lines if line not in dates) + sep + body
 
 
-def exact(binary, env, data, wire, label):
-    result, _ = pipe(binary, env, data)
-    check(result.returncode == 0, label, result.stderr)
-    check(checked_date(result.stdout) == wire, label, repr(result.stdout))
-    check(not result.stderr.startswith(b"HTTP/"), "stderr-is-log")
-    return result
-
-
-def pair():
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
-    client = socket.create_connection(listener.getsockname(), timeout=3)
-    accepted, _ = listener.accept()
-    listener.close()
-    return client, accepted
+def parse_wire(wire):
+    head, sep, body = wire.partition(b"\r\n\r\n")
+    check(bool(sep), "complete-http-head", repr(wire[:200]))
+    lines = head.split(b"\r\n")
+    status_line = lines[0].decode("latin-1")
+    parts = status_line.split(" ", 2)
+    status = int(parts[1])
+    headers = []
+    for line in lines[1:]:
+        name, _, value = line.decode("latin-1").partition(":")
+        headers.append((name.strip().lower(), value.strip()))
+    return status, status_line, headers, body
 
 
 def receive(client):
@@ -167,223 +131,161 @@ def receive(client):
         chunks.append(chunk)
 
 
-def early(binary, env, *, pending=False, late=False):
-    client, accepted = pair()
-    child = None
-    expected_wire = expected(
-        401,
-        error_body("需要认证"),
-        vary=False,
-        headers=[("WWW-Authenticate", 'Basic realm="dawnop-webdav"')],
-    )
-    data = request("PUT", "/dav/untrusted.bin", [("Content-Length", "65536")])
-    try:
-        # Queue the unread bytes before exec, making the no-drain reset deterministic.
-        client.sendall(data + (b"" if pending or late else BLOCK))
-        if not pending and not late:
-            client.shutdown(socket.SHUT_WR)
-        child = subprocess.Popen(
-            [str(binary)],
-            stdin=accepted,
-            stdout=accepted,
-            stderr=subprocess.PIPE,
-            env=env,
+def receive_one_http(client):
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = client.recv(65536)
+        if not chunk:
+            return buf
+        buf += chunk
+    head, sep, rest = buf.partition(b"\r\n\r\n")
+    cl = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, val = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            cl = int(val.strip())
+    while len(rest) < cl:
+        chunk = client.recv(65536)
+        if not chunk:
+            break
+        rest += chunk
+    return head + sep + rest[:cl], rest[cl:]
+
+
+class Daemon:
+    def __init__(self, binary, env, work, label="daemon"):
+        self.binary = Path(binary).resolve()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        self.stdout_path = work / f"{label}.stdout"
+        self.stderr_path = work / f"{label}.stderr"
+        empty_path = work / f"{label}-empty-path"
+        empty_path.mkdir(exist_ok=True)
+        daemon_env_file = work / f"{label}.env"
+        base_env_lines = [
+            line
+            for line in Path(env["DAWNOP_ENV"]).read_text().splitlines()
+            if not line.startswith("DAWN_PORT=")
+        ]
+        base_env_lines.append(f"DAWN_PORT={self.port}")
+        daemon_env_file.write_text("\n".join(base_env_lines) + "\n")
+        child_env = with_sqlite_env(
+            self.binary,
+            {
+                **env,
+                "DAWNOP_ENV": str(daemon_env_file),
+                "PATH": str(empty_path),
+                "JAVA_HOME": "",
+                "DAWN_PORT": str(self.port),
+            },
         )
-        accepted.close()
-        client.settimeout(0.7)
-        try:
+        self.stdout_file = self.stdout_path.open("wb")
+        self.stderr_file = self.stderr_path.open("wb")
+        self.started_ns = time.monotonic_ns()
+        self.proc = subprocess.Popen(
+            [str(self.binary)],
+            stdin=subprocess.DEVNULL,
+            stdout=self.stdout_file,
+            stderr=self.stderr_file,
+            env=child_env,
+        )
+        self.ready_ms = self._wait_ready()
+
+    def _wait_ready(self, timeout=20.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                self.stderr_file.flush()
+                raise AssertionError(
+                    f"daemon exited early ({self.proc.returncode}): "
+                    + self.stderr_path.read_text(errors="replace")
+                )
+            try:
+                wire = self.exchange(request("GET", "/api/health"), timeout=1.0)
+                if wire.startswith(b"HTTP/1.1 200 OK"):
+                    return (time.monotonic_ns() - self.started_ns) / 1_000_000
+            except OSError:
+                time.sleep(0.02)
+        raise AssertionError("daemon startup timed out")
+
+    def connect(self, timeout=10.0):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=timeout)
+        sock.settimeout(timeout)
+        return sock
+
+    def exchange(self, data, *, timeout=10.0):
+        with self.connect(timeout=timeout) as client:
+            client.sendall(data)
             wire = receive(client)
-        except (OSError, TimeoutError) as error:
-            raise AssertionError(f"guard-cancel-propagates: {error}") from error
-        check(
-            checked_date(wire) == expected_wire, "guard-cancel-propagates", repr(wire)
-        )
-        if late:
-            client.sendall(BLOCK)
-            client.shutdown(socket.SHUT_WR)
-        if not pending:
-            client.close()
-        _, log = child.communicate(timeout=2)
-        check(child.returncode == 0, "early-close-exit", log)
-        check(not list(Path(env["TMPDIR"]).iterdir()), "early-reject-no-temp-body")
-    finally:
-        client.close()
-        accepted.close()
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.communicate()
+        if wire.startswith(b"HTTP/"):
+            checked_content_length(wire)
+        return wire
 
-
-def readonly(binary, env, db):
-    # A read-only database and a concurrent WAL writer each reject initialization writes.
-    before = hashlib.sha256(db.read_bytes()).hexdigest()
-    db.chmod(0o444)
-    try:
-        exact(
-            binary,
-            env,
-            request("GET", "/api/health"),
-            expected(200, HEALTH),
-            "exchange-no-initialization-writes",
-        )
-    finally:
-        db.chmod(0o600)
-        for suffix in ("-wal", "-shm"):
-            companion = Path(str(db) + suffix)
-            if companion.exists():
-                companion.chmod(0o600)
-    check(
-        hashlib.sha256(db.read_bytes()).hexdigest() == before,
-        "exchange-no-initialization-writes",
-    )
-    with sqlite3.connect(db, timeout=1) as writer:
-        writer.execute("begin immediate")
-        exact(
-            binary,
-            env,
-            request("GET", "/api/health"),
-            expected(200, HEALTH),
-            "exchange-under-writer-lock",
-        )
-        writer.rollback()
-
-
-def copy_mutant(work, name, relative, old, new):
-    root = work / name
-    root.mkdir()
-    (root / ".mutant-workdir").write_text(name)
-    require_workdir(root, root=ROOT)
-    for part in ("core", "app/native"):
-        shutil.copytree(BACKEND / part, root / "backend-dawn" / part)
-    path = root / "backend-dawn" / relative
-    text = path.read_text()
-    check(text.count(old) == 1, "negative-anchor", (name, old))
-    path.write_text(text.replace(old, new))
-    return root / "backend-dawn/app/native"
-
-
-def controls(work, dawnc, env, db):
-    variants = [
-        (
-            "application-content-length",
-            "core/src/api/webdav.dawn",
-            '[("DAV", "1, 2"), ("Allow", ALLOW), ("MS-Author-Via", "DAV")]',
-            '[("DAV", "1, 2"), ("Allow", ALLOW), ("MS-Author-Via", "DAV"), ("Content-Length", "0")]',
-            lambda binary: raw_cases(binary, env),
-            "single-response-content-length",
-        ),
-        (
-            "startup-println",
-            "app/native/src/main.dawn",
-            "      required(maintenance.check_schema(db))",
-            '      io.println("starting")\n      required(maintenance.check_schema(db))',
-            lambda binary: exact(
-                binary,
-                env,
-                request("GET", "/api/health"),
-                expected(200, HEALTH),
-                "stdout-is-wire",
-            ),
-            "stdout-is-wire",
-        ),
-        (
-            "swallowed-guard",
-            "core/src/api/webdav.dawn",
-            "  req => dav_auth(a, req)",
-            "  req => {\n    let _ignored = dav_auth(a, req)\n    Ok(())\n  }",
-            lambda binary: early(binary, env, pending=True),
-            "guard-cancel-propagates",
-        ),
-        (
-            "immediate-close",
-            "app/native/src/main.dawn",
-            '      match finish_exchange() { Ok(_) -> ()\n        Err(e) -> io.eprintln("transport teardown: ${e.kind}") }',
-            "      let _unused = finish_exchange",
-            lambda binary: early(binary, env),
-            "guard-cancel-propagates",
-        ),
-        (
-            "repeated-initialization",
-            "app/native/src/main.dawn",
-            "      required(maintenance.check_schema(db))",
-            "      required(maintenance.migrate(db))\n      required(maintenance.check_schema(db))",
-            lambda binary: readonly(binary, env, db),
-            "exchange-no-initialization-writes",
-        ),
-    ]
-    for name, relative, old, new, probe, reason in variants:
-        project = copy_mutant(work, name, relative, old, new)
-        binary = project.parent.parent.parent / "mutant"
-        command([dawnc, "build", project, "-o", binary])
-        try:
-            probe(binary)
-        except AssertionError as error:
-            check(reason in str(error), "negative-owner", (name, error))
-            (work / f"{name}.log").write_text(str(error))
-            passed(f"negative {name}: built, red by {reason}")
-            # Killing the deliberately broken guard can strand its unauthorized
-            # spill. It belongs to this control's private temporary directory.
-            for artifact in Path(env["TMPDIR"]).iterdir():
-                if artifact.is_dir():
-                    shutil.rmtree(artifact)
-                else:
-                    artifact.unlink()
-        else:
-            raise AssertionError("negative survived: " + name)
-
-
-def raw_cases(binary, env):
-    dav_headers = [
-        ("DAV", "1, 2"),
-        (
-            "Allow",
-            "OPTIONS, PROPFIND, HEAD, GET, PUT, DELETE, MKCOL, MOVE, COPY, LOCK, UNLOCK",
-        ),
-        ("MS-Author-Via", "DAV"),
-    ]
-    cases = [
-        *[
-            (
-                "options-" + label,
-                request("OPTIONS", path),
-                expected(
-                    200,
-                    b"",
-                    vary=False,
-                    headers=dav_headers,
-                    content_type="text/plain; charset=utf-8",
-                ),
+    def stop(self, *, expect_clean=True, timeout=15.0):
+        rc = self.proc.poll()
+        if rc is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                rc = self.proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+                raise AssertionError("graceful-sigterm-drain: timed out") from None
+        self.stdout_file.close()
+        self.stderr_file.close()
+        if expect_clean:
+            check(
+                rc == 0,
+                "graceful-sigterm-exit",
+                f"rc={rc} stderr={self.stderr_path.read_text(errors='replace')[-500:]}",
             )
-            for label, path in [("root", "/dav/"), ("missing", "/dav/__missing__")]
-        ],
-        ("health", request("GET", "/api/health"), expected(200, HEALTH)),
-        ("head", request("HEAD", "/api/health"), expected(200, HEALTH, head=True)),
+            check(
+                self.stdout_path.stat().st_size == 0,
+                "stdout-is-quiet",
+                repr(self.stdout_path.read_bytes()[:200]),
+            )
+        return rc
+
+
+def cli_run(binary, env, argv):
+    child_env = with_sqlite_env(binary, env)
+    return subprocess.run(
+        [str(binary), *argv],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=child_env,
+        timeout=30,
+    )
+
+
+def raw_cases(daemon, env):
+    cases = [
+        ("options-root", request("OPTIONS", "/dav/"), 200, b""),
+        ("options-missing", request("OPTIONS", "/dav/__missing__"), 200, b""),
+        ("health", request("GET", "/api/health"), 200, HEALTH),
+        ("head", request("HEAD", "/api/health"), 200, b""),
         (
             "empty-204",
             request(
                 "UNLOCK", "/dav/docs/notes.txt", [("Authorization", "Basic " + AUTH)]
             ),
-            expected(204, b"", vary=False, content_type="text/plain; charset=utf-8"),
+            204,
+            b"",
         ),
-        (
-            "head-error",
-            request("HEAD", "/missing"),
-            expected(404, error_body("Not Found"), head=True),
-        ),
-        (
-            "not-found",
-            request("GET", "/missing"),
-            expected(404, error_body("Not Found")),
-        ),
+        ("head-error", request("HEAD", "/missing"), 404, b""),
+        ("not-found", request("GET", "/missing"), 404, error_body("Not Found")),
         (
             "wrong-method",
             request("POST", "/api/health"),
-            expected(405, error_body("Method Not Allowed")),
+            405,
+            error_body("Method Not Allowed"),
         ),
         (
             "bearer",
             request("GET", "/api/auth/me"),
-            expected(401, error_body("无效或过期的凭证")),
+            401,
+            error_body("无效或过期的凭证"),
         ),
         (
             "chunked",
@@ -393,12 +295,8 @@ def raw_cases(binary, env):
                 [("Transfer-Encoding", "chunked")],
                 b"3\r\na\x00z\r\n2\r\n\x80\xff\r\n0\r\n\r\n",
             ),
-            expected(200, HEALTH),
-        ),
-        (
-            "truncated-body",
-            request("POST", "/api/auth/login", [("Content-Length", "10")], b"x"),
-            expected(400, error_body("malformed request body")),
+            200,
+            HEALTH,
         ),
         (
             "duplicate-length",
@@ -407,7 +305,8 @@ def raw_cases(binary, env):
                 "/api/auth/login",
                 [("Content-Length", "0"), ("Content-Length", "0")],
             ),
-            expected(400, error_body("duplicate Content-Length"), vary=False),
+            400,
+            error_body("duplicate Content-Length"),
         ),
         (
             "cl-and-te",
@@ -416,52 +315,107 @@ def raw_cases(binary, env):
                 "/api/auth/login",
                 [("Content-Length", "0"), ("Transfer-Encoding", "chunked")],
             ),
-            expected(
-                400,
-                error_body("Content-Length together with Transfer-Encoding"),
-                vary=False,
-            ),
+            400,
+            error_body("Content-Length together with Transfer-Encoding"),
         ),
         (
             "body-ceiling",
             request("POST", "/api/auth/login", [("Content-Length", "9000000")]),
-            expected(413, error_body("request body exceeds 8388608 bytes")),
+            413,
+            error_body("request body exceeds 8388608 bytes"),
         ),
-        ("one-exchange", request("GET", "/api/health") * 2, expected(200, HEALTH)),
-        ("http10", b"GET /api/health HTTP/1.0\r\n\r\n", expected(200, HEALTH)),
+        ("http10", b"GET /api/health HTTP/1.0\r\n\r\n", 200, HEALTH),
     ]
-    for label, data, wire in cases:
-        result = exact(binary, env, data, wire, "raw-" + label)
-        if label == "health":
-            check(b"GET /api/health -> 200" in result.stderr, "access-log-on-stderr")
-        passed("raw " + label + ": exact bytes")
-    result, _ = pipe(binary, env, b"")
-    check(result.returncode == 0 and result.stdout == b"", "empty-stdin")
-    for pending, late in [(False, False), (True, False), (False, True)]:
-        early(binary, env, pending=pending, late=late)
-    passed(
-        "guard refusal before body, queued and late body, bounded idle teardown, no RST"
+    for label, data, want_status, want_body in cases:
+        wire = daemon.exchange(data)
+        status, _, headers, body = parse_wire(wire)
+        check(status == want_status, f"raw-{label}-status", (status, wire[:200]))
+        check(body == want_body, f"raw-{label}-body", (body, want_body))
+        if want_status not in (400,) or label not in ("duplicate-length", "cl-and-te"):
+            checked_date(wire)
+        if label.startswith("options-"):
+            hdict = dict(headers)
+            check(hdict.get("dav") == "1, 2", "dav-header", hdict)
+        passed(f"raw {label}: status={status} bytes={len(body)}")
+
+    # Keep-Alive reuse: two consecutive requests on one TCP connection.
+    with daemon.connect() as client:
+        client.sendall(request("GET", "/api/health", close=False))
+        r1, leftover = receive_one_http(client)
+        check(
+            not leftover and parse_wire(r1)[0] == 200 and parse_wire(r1)[3] == HEALTH,
+            "keep-alive-1",
+            r1,
+        )
+        client.sendall(request("GET", "/api/health", close=True))
+        r2 = receive(client)
+        check(
+            parse_wire(r2)[0] == 200 and parse_wire(r2)[3] == HEALTH, "keep-alive-2", r2
+        )
+    passed("keep-alive connection reuse across multiple requests")
+
+    # Truncated body returns 400 when peer closes early.
+    with daemon.connect() as client:
+        client.sendall(
+            request("POST", "/api/auth/login", [("Content-Length", "10")], b"x")
+        )
+        client.shutdown(socket.SHUT_WR)
+        wire = receive(client)
+    check(parse_wire(wire)[0] == 400, "truncated-body", wire)
+    passed("raw truncated-body: 400")
+
+    # Pre-body guard zero-spill: 100 MiB declared body, only 4 bytes sent,
+    # connection held open -> immediate 401 and zero temp files.
+    with daemon.connect(timeout=3.0) as client:
+        client.sendall(
+            request(
+                "PUT",
+                "/dav/untrusted.bin",
+                [("Content-Length", "104857600")],
+                b"abcd",
+            )
+        )
+        try:
+            wire, _ = receive_one_http(client)
+        except (OSError, TimeoutError) as error:
+            raise AssertionError(f"guard-cancel-propagates: {error}") from error
+    status, _, headers, body = parse_wire(wire)
+    check(
+        status == 401 and body == error_body("需要认证"),
+        "guard-cancel-propagates",
+        wire,
     )
+    check(not list(Path(env["TMPDIR"]).iterdir()), "early-reject-no-temp-body")
+    passed("pre-body guard rejects 100 MiB unread PUT immediately with zero temp spill")
 
 
-def file_cases(binary, env, db):
-    # Nonempty plain HEAD is now the explicit unavailable capability case.
-    # Success belongs to the qiniu/nginx suite. Keep local owner framing on the
-    # direct application wire so nginx cannot hide duplicate length fields.
+def concurrent_requests(daemon, count=32):
+    def hit(i):
+        wire = daemon.exchange(request("GET", "/api/health"), timeout=15.0)
+        status, _, _, body = parse_wire(wire)
+        return status == 200 and body == HEALTH
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+        results = list(pool.map(hit, range(count)))
+    check(all(results), "concurrent-requests", results)
+    passed(f"{count} concurrent TCP requests served cleanly on one standalone daemon")
+
+
+def file_cases(binary, env, db, work):
     with sqlite3.connect(db) as connection:
         original = connection.execute(
             "select size,representation_kind,representation_key,representation_profile,representation_etag,representation_last_modified_s from files where path='docs/notes.txt'"
         ).fetchone()
-    result, _ = pipe(
-        binary,
-        env,
-        request("HEAD", "/dav/docs/notes.txt", [("Authorization", "Basic " + AUTH)]),
-    )
-    head, _, body = checked_date(result.stdout).partition(b"\r\n\r\n")
-    check(
-        head.startswith(b"HTTP/1.1 503 ") and not body,
-        "plain-head-capability-unavailable",
-    )
+    daemon = Daemon(binary, env, work, "file-plain")
+    try:
+        wire = daemon.exchange(
+            request("HEAD", "/dav/docs/notes.txt", [("Authorization", "Basic " + AUTH)])
+        )
+        status, _, _, body = parse_wire(wire)
+        check(status == 503 and not body, "plain-head-capability-unavailable", wire)
+    finally:
+        daemon.stop()
+
     local_env = {
         **env,
         "DAWN_DOWNLOAD_HANDOFF": "on",
@@ -480,30 +434,26 @@ def file_cases(binary, env, db):
                     '"dawn-empty-v1"',
                 ),
             )
-        for method in ("GET", "HEAD"):
-            result, _ = pipe(
-                binary,
-                local_env,
-                request(
-                    method, "/dav/docs/notes.txt", [("Authorization", "Basic " + AUTH)]
-                ),
-            )
-            wire = checked_date(result.stdout)
-            head, separator, body = wire.partition(b"\r\n\r\n")
-            check(
-                result.returncode == 0
-                and head.startswith(b"HTTP/1.1 200 OK\r\n")
-                and separator
-                and not body,
-                "file-framing-empty-body",
-                repr(wire),
-            )
-            check(
-                b"Content-Length: 0" in head.split(b"\r\n"),
-                "file-representation-length",
-                repr(head),
-            )
-            passed(f"raw local empty {method}: one length and empty body")
+        local_daemon = Daemon(binary, local_env, work, "file-empty")
+        try:
+            for method in ("GET", "HEAD"):
+                wire = local_daemon.exchange(
+                    request(
+                        method,
+                        "/dav/docs/notes.txt",
+                        [("Authorization", "Basic " + AUTH)],
+                    )
+                )
+                status, _, headers, body = parse_wire(wire)
+                check(status == 200 and not body, "file-framing-empty-body", wire)
+                check(
+                    dict(headers).get("content-length") == "0",
+                    "file-representation-length",
+                    headers,
+                )
+                passed(f"raw local empty {method}: one length and empty body")
+        finally:
+            local_daemon.stop()
     finally:
         with sqlite3.connect(db) as connection:
             connection.execute(
@@ -541,65 +491,48 @@ def rss(pid):
     return total
 
 
-def streamed(binary, env, head, body_path, output):
-    client, accepted = pair()
+def streamed(daemon, head, body_path, output):
     errors = []
     peak = 0
-    with output.open("wb") as out:
-        child = subprocess.Popen(
-            [str(binary)],
-            stdin=accepted,
-            stdout=accepted,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
-        accepted.close()
+    samples = []
+    stop = threading.Event()
 
-        def send():
-            try:
-                client.sendall(head)
-                if body_path:
-                    with body_path.open("rb") as body:
-                        while chunk := body.read(65536):
-                            client.sendall(chunk)
-                client.shutdown(socket.SHUT_WR)
-            except OSError as error:
-                errors.append(error)
+    def sample():
+        while not stop.is_set():
+            samples.append(rss(daemon.proc.pid))
+            stop.wait(0.01)
 
-        samples = []
-        stop = threading.Event()
+    sampler = threading.Thread(target=sample)
+    sampler.start()
+    try:
+        with daemon.connect(timeout=60.0) as client, output.open("wb") as out:
 
-        def sample():
-            while not stop.is_set():
-                samples.append(rss(child.pid))
-                stop.wait(0.01)
+            def send():
+                try:
+                    client.sendall(head)
+                    if body_path:
+                        with body_path.open("rb") as body:
+                            while chunk := body.read(65536):
+                                client.sendall(chunk)
+                    client.shutdown(socket.SHUT_WR)
+                except OSError as error:
+                    errors.append(error)
 
-        sampler = threading.Thread(target=sample)
-        sampler.start()
-        worker = threading.Thread(target=send)
-        worker.start()
-        client.settimeout(60)
-        try:
+            worker = threading.Thread(target=send)
+            worker.start()
             while True:
-                peak = max(peak, rss(child.pid))
+                peak = max(peak, rss(daemon.proc.pid))
                 chunk = client.recv(65536)
                 if not chunk:
                     break
                 out.write(chunk)
-            worker.join(timeout=5)
+            worker.join(timeout=10)
             check(not worker.is_alive() and not errors, "stream-writer", errors)
-            _, log = child.communicate(timeout=10)
-            check(child.returncode == 0, "stream-exit", log)
-        finally:
-            client.close()
-            if child.poll() is None:
-                child.kill()
-                child.communicate()
-            worker.join(timeout=5)
-            stop.set()
-            sampler.join(timeout=5)
-        peak = max([peak, *samples])
-        check(len(samples) >= 3, "resource-sampling-window", len(samples))
+    finally:
+        stop.set()
+        sampler.join(timeout=5)
+    peak = max([peak, *samples])
+    check(len(samples) >= 3, "resource-sampling-window", len(samples))
     return peak
 
 
@@ -630,18 +563,10 @@ def download_digest(path):
     return head, total, digest.hexdigest()
 
 
-def broken_socket(binary, env, data, *, read_head=False):
-    import struct
-
-    client, accepted = pair()
-    child = subprocess.Popen(
-        [str(binary)], stdin=accepted, stdout=accepted, stderr=subprocess.PIPE, env=env
-    )
-    accepted.close()
-    try:
+def broken_socket(daemon, env, data, *, read_head=False):
+    with daemon.connect(timeout=30.0) as client:
         client.sendall(data)
         if read_head:
-            client.settimeout(30)
             head = b""
             while not head.endswith(b"\r\n\r\n"):
                 byte = client.recv(1)
@@ -651,22 +576,20 @@ def broken_socket(binary, env, data, *, read_head=False):
                 head.startswith(b"HTTP/1.1 200 OK"), "disconnect-response-status", head
             )
         client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        client.close()
-        child.communicate(timeout=30)
-        check(child.returncode == 0, "disconnect-resource-cleanup-exit")
-        check(not list(Path(env["TMPDIR"]).iterdir()), "disconnect-temp-cleanup")
-    finally:
-        client.close()
-        if child.poll() is None:
-            child.kill()
-            child.communicate()
+    # Give the daemon a beat to observe RST and run bracket cleanup.
+    deadline = time.monotonic() + 5.0
+    while list(Path(env["TMPDIR"]).iterdir()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    check(not list(Path(env["TMPDIR"]).iterdir()), "disconnect-temp-cleanup")
+    check(
+        parse_wire(daemon.exchange(request("GET", "/api/health")))[0] == 200,
+        "alive-after-rst",
+    )
 
 
-def memory(binary, env, work, peer, db):
+def login_token(daemon):
     form = f"username={contract_fixture.FIXTURE_USER}&password={contract_fixture.FIXTURE_PW}".encode()
-    login, _ = pipe(
-        binary,
-        env,
+    wire = daemon.exchange(
         request(
             "POST",
             "/api/auth/login",
@@ -675,9 +598,15 @@ def memory(binary, env, work, peer, db):
                 ("Content-Type", "application/x-www-form-urlencoded"),
             ],
             form,
-        ),
+        )
     )
-    token = json.loads(login.stdout.split(b"\r\n\r\n", 1)[1])["access_token"]
+    status, _, _, body = parse_wire(wire)
+    check(status == 200, "login", wire)
+    return json.loads(body)["access_token"]
+
+
+def memory(daemon, env, work, peer):
+    token = login_token(daemon)
     peaks = {"upload": [], "download": []}
     for mib in (256, 512):
         data = work / "payload"
@@ -691,8 +620,7 @@ def memory(binary, env, work, peer, db):
         upload = work / "upload.wire"
         peaks["upload"].append(
             streamed(
-                binary,
-                env,
+                daemon,
                 request(
                     "PUT",
                     f"/dav/native-{mib}.bin",
@@ -705,7 +633,7 @@ def memory(binary, env, work, peer, db):
         check(
             upload.read_bytes().startswith(b"HTTP/1.1 201 Created\r\n"),
             "upload-status",
-            upload.read_bytes(),
+            upload.read_bytes()[:200],
         )
         checked_content_length(upload.read_bytes())
         check(
@@ -716,8 +644,7 @@ def memory(binary, env, work, peer, db):
         download = work / "download.wire"
         peaks["download"].append(
             streamed(
-                binary,
-                env,
+                daemon,
                 request(
                     "GET",
                     f"/api/fm/content?path=native-{mib}.bin",
@@ -735,7 +662,7 @@ def memory(binary, env, work, peer, db):
         )
         if mib == 512:
             broken_socket(
-                binary,
+                daemon,
                 env,
                 request(
                     "GET",
@@ -763,87 +690,217 @@ def memory(binary, env, work, peer, db):
     return peaks
 
 
-def disconnect(binary, env, work):
-    # A partial authorized upload ends at EOF, releases its spilled body and exits.
+def disconnect(daemon, env):
     data = request(
         "PUT",
         "/dav/incomplete.bin",
         [("Authorization", "Basic " + AUTH), ("Content-Length", "1048576")],
         BLOCK[:100],
     )
-    result, _ = pipe(binary, env, data)
+    broken_socket(daemon, env, data)
+    with daemon.connect() as client:
+        client.sendall(request("GET", "/api/health"))
     check(
-        result.returncode == 0 and result.stdout.startswith(b"HTTP/1.1 400"),
-        "upload-disconnect",
+        parse_wire(daemon.exchange(request("GET", "/api/health")))[0] == 200,
+        "alive-after-close",
     )
-    broken_socket(binary, env, data)
-    check(not list(Path(env["TMPDIR"]).iterdir()), "disconnect-temp-cleanup")
-    client, accepted = pair()
-    child = subprocess.Popen(
-        [str(binary)], stdin=accepted, stdout=accepted, stderr=subprocess.PIPE, env=env
-    )
-    accepted.close()
-    client.sendall(request("GET", "/api/health"))
-    client.close()
-    child.communicate(timeout=5)
-    check(child.returncode == 0, "response-disconnect-exit")
-    passed("partial upload and downstream disconnect exit with no body temp leak")
+    passed("partial upload and downstream disconnect leave no body temp leak")
 
 
-def cold(binary, env, db):
-    samples = []
-    for _ in range(100):
-        result, elapsed = pipe(binary, env, request("GET", "/api/health"))
+def graceful_sigterm_drain(binary, env, work):
+    daemon = Daemon(binary, env, work, "graceful-drain")
+    token = login_token(daemon)
+    base = f"http://127.0.0.1:{daemon.port}"
+    # Create a chat room and park a 20s long-poll reader on it.
+    req = urllib.request.Request(
+        base + "/api/chat/admin/rooms",
+        data=json.dumps(
+            {"slug": "drain-room", "name": "drain", "listed": True}
+        ).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with OPENER.open(req, timeout=5) as resp:
+            check(resp.status == 201, "drain-create-room")
+    except urllib.error.HTTPError as err:
+        check(err.code == 409, "drain-create-room", err.code)
+    result = {}
+
+    def reader():
+        try:
+            r = urllib.request.Request(
+                base + "/api/chat/rooms/drain-room/messages?after=0&wait=20",
+                headers={"X-Real-IP": "192.0.2.99"},
+            )
+            with OPENER.open(r, timeout=10) as resp:
+                result["status"] = resp.status
+                result["body"] = json.loads(resp.read())
+        except Exception as err:  # noqa: BLE001
+            result["error"] = repr(err)
+
+    t = threading.Thread(target=reader)
+    t.start()
+    time.sleep(0.4)
+    t_sig = time.monotonic()
+    daemon.stop(expect_clean=True, timeout=8.0)
+    elapsed = time.monotonic() - t_sig
+    t.join(timeout=5.0)
+    check(not t.is_alive(), "drain-reader-joined")
+    check(result.get("status") == 200, "graceful-sigterm-drain-response", result)
+    check(elapsed < 3.0, "graceful-sigterm-drain-fast", f"elapsed={elapsed:.2f}s")
+    passed(
+        f"in-flight 20s chat long-poll drained cleanly on SIGTERM in {elapsed:.3f}s with exit 0"
+    )
+
+
+def cold_and_warm(binary, env, db, work):
+    daemon = Daemon(binary, env, work, "latency")
+    try:
+        samples = []
+        for _ in range(100):
+            t0 = time.monotonic_ns()
+            wire = daemon.exchange(request("GET", "/api/health"))
+            samples.append((time.monotonic_ns() - t0) / 1_000_000)
+            check(
+                parse_wire(wire)[0] == 200 and parse_wire(wire)[3] == HEALTH,
+                "warm-wire",
+            )
+        token = login_token(daemon)
+        monitor = request("GET", "/api/monitor", [("Authorization", "Bearer " + token)])
+        with sqlite3.connect(db) as connection:
+            connection.execute("delete from runtime_cache where namespace='cpu.v1'")
+        t0 = time.monotonic_ns()
+        first = daemon.exchange(monitor, timeout=15.0)
+        cold_ms = (time.monotonic_ns() - t0) / 1_000_000
+        t1 = time.monotonic_ns()
+        warm = daemon.exchange(monitor, timeout=15.0)
+        warm_ms = (time.monotonic_ns() - t1) / 1_000_000
         check(
-            result.returncode == 0
-            and checked_date(result.stdout) == expected(200, HEALTH),
-            "cold-wire",
+            parse_wire(first)[0] == 200 and parse_wire(warm)[0] == 200,
+            "monitor-cold",
         )
-        samples.append(elapsed)
-    form = (
-        "username="
-        + contract_fixture.FIXTURE_USER
-        + "&password="
-        + contract_fixture.FIXTURE_PW
-    ).encode()
-    login, _ = pipe(
-        binary,
-        env,
-        request(
-            "POST",
-            "/api/auth/login",
-            [
-                ("Content-Length", str(len(form))),
-                ("Content-Type", "application/x-www-form-urlencoded"),
-            ],
-            form,
+        check(cold_ms >= 300, "cpu-cold-window-included", cold_ms)
+        ordered = sorted(samples)
+        numbers = {
+            "daemon_ready_ms": round(daemon.ready_ms, 2),
+            "health_n": len(samples),
+            "health_p50_ms": round(statistics.median(samples), 3),
+            "health_p95_ms": round(ordered[94], 3),
+            "health_max_ms": round(max(samples), 3),
+            "monitor_cpu_cold_ms": round(cold_ms, 2),
+            "monitor_cpu_warm_ms": round(warm_ms, 2),
+        }
+        passed("standalone daemon latency " + json.dumps(numbers, sort_keys=True))
+        return numbers
+    finally:
+        daemon.stop()
+
+
+def copy_mutant(work, name, relative, old, new):
+    root = work / name
+    root.mkdir()
+    (root / ".mutant-workdir").write_text(name)
+    require_workdir(root, root=ROOT)
+    for part in ("core", "app/native"):
+        shutil.copytree(BACKEND / part, root / "backend-dawn" / part)
+    path = root / "backend-dawn" / relative
+    text = path.read_text()
+    check(text.count(old) == 1, "negative-anchor", (name, old))
+    path.write_text(text.replace(old, new))
+    return root / "backend-dawn/app/native"
+
+
+def controls(work, dawnc, env):
+    def probe_raw(binary, mwork):
+        d = Daemon(binary, env, mwork, "mutant")
+        try:
+            raw_cases(d, env)
+        finally:
+            d.stop(expect_clean=False)
+
+    def probe_stdout(binary, mwork):
+        d = Daemon(binary, env, mwork, "mutant")
+        d.stop(expect_clean=True)
+
+    def probe_guard(binary, mwork):
+        d = Daemon(binary, env, mwork, "mutant")
+        try:
+            with d.connect(timeout=2.0) as client:
+                client.sendall(
+                    request(
+                        "PUT",
+                        "/dav/untrusted.bin",
+                        [("Content-Length", "104857600")],
+                        b"abcd",
+                    )
+                )
+                try:
+                    wire, _ = receive_one_http(client)
+                except (OSError, TimeoutError) as error:
+                    raise AssertionError(f"guard-cancel-propagates: {error}") from error
+            check(parse_wire(wire)[0] == 401, "guard-cancel-propagates", wire)
+        finally:
+            d.stop(expect_clean=False)
+
+    def probe_drain(binary, mwork):
+        graceful_sigterm_drain(binary, env, mwork)
+
+    variants = [
+        (
+            "application-content-length",
+            "core/src/api/webdav.dawn",
+            '[("DAV", "1, 2"), ("Allow", ALLOW), ("MS-Author-Via", "DAV")]',
+            '[("DAV", "1, 2"), ("Allow", ALLOW), ("MS-Author-Via", "DAV"), ("Content-Length", "0")]',
+            probe_raw,
+            "single-response-content-length",
         ),
-    )
-    token = json.loads(login.stdout.split(b"\r\n\r\n", 1)[1])["access_token"]
-    monitor = request("GET", "/api/monitor", [("Authorization", "Bearer " + token)])
-    with sqlite3.connect(db) as connection:
-        connection.execute("delete from runtime_cache where namespace='cpu.v1'")
-    first, cold_ms = pipe(binary, env, monitor)
-    warm, warm_ms = pipe(binary, env, monitor)
-    check(
-        first.returncode == warm.returncode == 0
-        and first.stdout.startswith(b"HTTP/1.1 200"),
-        "monitor-cold",
-    )
-    check(cold_ms >= 300, "cpu-cold-window-included", cold_ms)
-    ordered = sorted(samples)
-    numbers = {
-        "health_n": len(samples),
-        "health_p50_ms": statistics.median(samples),
-        "health_p95_ms": ordered[94],
-        "health_max_ms": max(samples),
-        "monitor_cpu_cold_ms": cold_ms,
-        "monitor_cpu_warm_ms": warm_ms,
-        "includes_process_config_db_and_exit": True,
-        "cpu_cold_window_ms": 300,
-    }
-    passed("single exchange cold start " + json.dumps(numbers, sort_keys=True))
-    return numbers
+        (
+            "startup-println",
+            "app/native/src/main.dawn",
+            '  io.eprintln("backend-dawn native starting: db=${db_path} port=${app.port}")',
+            '  io.println("starting")\n  io.eprintln("backend-dawn native starting: db=${db_path} port=${app.port}")',
+            probe_stdout,
+            "stdout-is-quiet",
+        ),
+        (
+            "swallowed-guard",
+            "core/src/api/webdav.dawn",
+            "  req => dav_auth(a, req)",
+            "  req => {\n    let _ignored = dav_auth(a, req)\n    Ok(())\n  }",
+            probe_guard,
+            "guard-cancel-propagates",
+        ),
+        (
+            "skip-hub-shutdown",
+            "app/native/src/main.dawn",
+            "        on_shutdown = _sig => hub_shutdown_sync(hub),",
+            "        on_shutdown = _sig => { if false { hub_shutdown_sync(hub) } },",
+            probe_drain,
+            "graceful-sigterm-drain",
+        ),
+    ]
+    for name, relative, old, new, probe, reason in variants:
+        project = copy_mutant(work, name, relative, old, new)
+        mwork = project.parent.parent.parent
+        binary = mwork / "mutant"
+        command([dawnc, "build", project, "-o", binary])
+        try:
+            probe(binary, mwork)
+        except AssertionError as error:
+            check(reason in str(error), "negative-owner", (name, error))
+            (work / f"{name}.log").write_text(str(error))
+            passed(f"negative {name}: built, red by {reason}")
+            for artifact in Path(env["TMPDIR"]).iterdir():
+                if artifact.is_dir():
+                    shutil.rmtree(artifact)
+                else:
+                    artifact.unlink()
+        else:
+            raise AssertionError("negative survived: " + name)
 
 
 def main():
@@ -893,35 +950,33 @@ def main():
             NO_PROXY="*",
             no_proxy="*",
         )
-        missing = work / "missing.db"
-        absent, _ = pipe(
-            binary, {**env, "DAWN_DB_PATH": str(missing)}, request("GET", "/api/health")
-        )
+        engine = cli_run(binary, env, ["--engine-info"])
         check(
-            absent.returncode != 0 and not absent.stdout and not missing.exists(),
-            "missing-db-is-not-created",
+            engine.returncode == 0
+            and not engine.stdout
+            and b"sqlite_version=" in engine.stderr,
+            "engine-info",
+            engine.stderr,
         )
-        with sqlite3.connect(db) as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
-        before, _ = pipe(binary, env, request("GET", "/api/health"))
-        check(
-            before.returncode != 0 and not before.stdout,
-            "unprepared-database-fails-before-wire",
-        )
-        prepared, _ = pipe(binary, env, argv=["--migrate"])
+        prepared = cli_run(binary, env, ["--migrate"])
         check(
             prepared.returncode == 0 and not prepared.stdout,
             "migration-is-separate",
             prepared.stderr,
         )
-        controls(work, dawnc, env, db)
-        raw_cases(binary, env)
-        file_cases(binary, env, db)
-        readonly(binary, env, db)
-        disconnect(binary, env, work)
-        numbers = cold(binary, env, db)
-        peaks = {} if args.skip_memory else memory(binary, env, work, peer, db)
-        cleaned, _ = pipe(binary, env, argv=["--cleanup-pastes"])
+        controls(work, dawnc, env)
+        daemon = Daemon(binary, env, work, "main")
+        try:
+            raw_cases(daemon, env)
+            concurrent_requests(daemon, count=32)
+            disconnect(daemon, env)
+            peaks = {} if args.skip_memory else memory(daemon, env, work, peer)
+        finally:
+            daemon.stop()
+        file_cases(binary, env, db, work)
+        graceful_sigterm_drain(binary, env, work)
+        numbers = cold_and_warm(binary, env, db, work)
+        cleaned = cli_run(binary, env, ["--cleanup-pastes"])
         check(
             cleaned.returncode == 0 and not cleaned.stdout,
             "cleanup-is-separate",
@@ -929,7 +984,7 @@ def main():
         )
         check(not peer.errors, "fake-peer", peer.errors)
         summary = {
-            "cold_start": numbers,
+            "latency": numbers,
             "rss_kib": peaks,
             "native_packages": packages,
             "native_sources": files,

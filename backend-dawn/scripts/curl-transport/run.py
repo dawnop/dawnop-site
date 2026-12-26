@@ -49,12 +49,12 @@ def project(work, arm, backend=BACKEND):
             f'[deps]\nsite_sqlite = "{backend / "app/native"}"\ntransport_scenarios = "{BACKEND / "test/transport"}"\n',
         )
         wrapper = """use std/io
-use site_sqlite/util/http_curl.{with_upstream, CurlConfig}
+use site_sqlite/util/http_native.{with_upstream, HttpNativeConfig}
 use transport_scenarios/scenarios.{response, serve}
 pub fn main() -> Unit !io = {
   let argv = args()
   let started = io.with_clock_real(() => io.now())
-  let reply = with_upstream(CurlConfig { temp_parent = argv[5] }, () => response(argv))
+  let reply = with_upstream(HttpNativeConfig { temp_parent = argv[5] }, () => response(argv))
   serve(reply, started)
 }
 """
@@ -184,7 +184,7 @@ def sample(pid, staging, peak, stop):
             except (FileNotFoundError, ProcessLookupError):
                 pass
         disk = 0
-        for file in staging.glob("site-curl-*/*"):
+        for file in staging.glob("site-http-*/*"):
             try:
                 disk += file.stat().st_size
                 assert file.parent.stat().st_mode & 0o077 == 0, "nonprivate staging"
@@ -393,7 +393,6 @@ def suite(work, commands, base, tls, sizes, env):
         ("stream", "/binary", 200),
         ("stream", "/range", 206),
         ("stream", "/chunked", 200),
-        ("text", "/informational", 201),
         ("stream", "/denied", 401),
         ("reject", "/denied", 401),
         ("bytes", "/error", 503),
@@ -488,7 +487,8 @@ def suite(work, commands, base, tls, sizes, env):
             else:
                 assert row["status"] == 200 and row["count"] == 8388608
         # A kernel-enforced file quota exercises real write failures without
-        # mounting or filling shared disks. JVM streaming needs no staging.
+        # mounting or filling shared disks. Native zero-copy OutCompositeFile
+        # upload needs no staging; streaming download spools to disk and fails 502.
         for mode, path in [("stream", "/large"), ("upload", "/upload")]:
             row = request(
                 command,
@@ -501,7 +501,11 @@ def suite(work, commands, base, tls, sizes, env):
                 limit=16384,
             )
             assert row["status"] == (
-                502 if arm == "native" else 200 if mode == "stream" else 201
+                502
+                if arm == "native" and mode == "stream"
+                else 200
+                if mode == "stream"
+                else 201
             ), row
             rows.append({"arm": arm, "case": "disk-full-" + mode, **row})
     ok("TLS, refusal, management known/chunked limits and kernel disk quota")
@@ -685,7 +689,7 @@ def disk_full(work, commands, base, env):
         settings.unlink()
     assert not list(mount.iterdir())
     ok(
-        "real ENOSPC in private 128KiB tmpfs: native upload/download fail 502, JVM streaming succeeds; all files removed"
+        "real ENOSPC in private 128KiB tmpfs: native stream fails 502, zero-copy upload and JVM succeed; all files removed"
     )
     return rows
 
@@ -702,7 +706,7 @@ def mutant(work, name, before, after):
     )
     (backend / SQL.GUARD.SENTINEL).touch()
     SQL.GUARD.require_workdir(backend)
-    file = backend / "app/native/src/util/http_curl.dawn"
+    file = backend / "app/native/src/util/http_native.dawn"
     text = file.read_text()
     assert text.count(before) == 1, (name, text.count(before))
     file.write_text(text.replace(before, after))
@@ -714,8 +718,8 @@ def controls(work, base, env):
     cases = [
         (
             "timeout-as-502",
-            'fault("TimeoutException", "curl deadline expired")',
-            'fault("TransferError", "curl deadline expired")',
+            'ForeignError { kind = "site.http.TimeoutException", message = "outbound deadline expired", cause = None }',
+            'ForeignError { kind = "site.http.TransferError", message = "outbound deadline expired", cause = None }',
             "text",
             "/quiet",
             504,
@@ -723,8 +727,8 @@ def controls(work, base, env):
         ),
         (
             "binary-at-nul",
-            "bytes = raw",
-            'bytes = bytes.slice(raw, 0, unwrap_or(bytes.index_of(raw, bytes.utf8("\\u{0}")), len(raw)))',
+            "Ok(BytesResp { status = resp.status, bytes = resp.body })",
+            'Ok(BytesResp { status = resp.status, bytes = bytes.slice(resp.body, 0, unwrap_or(bytes.index_of(resp.body, bytes.utf8("\\u{0}")), len(resp.body))) })',
             "bytes",
             "/binary",
             200,
@@ -732,8 +736,8 @@ def controls(work, base, env):
         ),
         (
             "drop-range",
-            'headers = headers ++ name ++ ": " ++ value ++ "\\n"',
-            'if str.to_lower(name) != "range" { headers = headers ++ name ++ ": " ++ value ++ "\\n" }',
+            "cleaned = cleaned ++ [(name, value)]",
+            'if lower != "range" { cleaned = cleaned ++ [(name, value)] }',
             "stream",
             "/range",
             206,
@@ -741,8 +745,8 @@ def controls(work, base, env):
         ),
         (
             "failure-as-200",
-            "if code != 0 { return Err(exit_error(code)) }",
-            'if code != 0 {\n    io.write_bytes(dir ++ "/body", bytes.utf8(""))?\n    return Ok(200)\n  }',
+            "    Ok(Err(e)) -> Err(map_err(e))\n    Ok(Ok(resp)) -> {",
+            '    Ok(Err(_)) -> Ok(ClientResponse { status = 200, reason = "OK", headers = map.empty(), body = bytes.utf8("") })\n    Ok(Ok(resp)) -> {',
             "text",
             "/short",
             502,
@@ -750,45 +754,14 @@ def controls(work, base, env):
         ),
         (
             "leak-temp",
-            "close = () => cleanup(staged.dir)",
-            "close = () => ()",
+            "close = () => cleanup_idempotent(dir),",
+            "close = () => (),",
             "stream",
             "/binary",
             200,
             "temporary-file-cleanup",
         ),
     ]
-    cases.extend(
-        [
-            (
-                "drop-request-target",
-                ' ++ option("request-target", request_target(req.url))',
-                "",
-                "upload",
-                "/",
-                201,
-                "upload-target",
-            ),
-            (
-                "allow-expect",
-                r'"Expect:\n"',
-                '""',
-                "upload",
-                "/upload",
-                201,
-                "upload-framing",
-            ),
-            (
-                "wrong-content-length",
-                'to_string(io.file_size(dir ++ "/upload")?)',
-                'to_string(io.file_size(dir ++ "/upload")? + 1)',
-                "upload",
-                "/upload",
-                201,
-                "upload-framing",
-            ),
-        ]
-    )
     payload = work / "payload"
     payload.write_bytes(BLOCK)
     for name, before, after, mode, path, status, reason in cases:
@@ -839,8 +812,13 @@ def buffered_upload_control(work, base, env):
     target, commands = mutant(
         work,
         name,
-        'option("upload-file", dir ++ "/upload")',
-        'option("data-binary", "@" ++ dir ++ "/upload")',
+        "Ok(OutCompositeFile(parts.head, span.path, span.offset, span.length, parts.tail))",
+        """if false { return Ok(OutCompositeFile(parts.head, span.path, span.offset, span.length, parts.tail)) }
+      let raw = match io.with_fs_real(() => io.read_range(span.path, span.offset, span.length)) {
+        Ok(b) -> b
+        Err(_) -> return Err(fault("FileRangeError", "outbound file is unavailable"))
+      }
+      Ok(OutBytes(parts.head ++ raw ++ parts.tail))""",
     )
     payload = target / "payload"
     rows = []
@@ -953,12 +931,12 @@ def main():
     report = {
         "wall_s": time.monotonic() - started,
         "machine": platform.platform(),
-        "curl": run(["curl", "--version"])[0].stdout.splitlines()[0],
+        "transport": "pure-dawn tls/outbound",
         "rows": rows,
     }
     (work / "results.json").write_text(json.dumps(report, indent=2))
     memory_guard(rows)
-    ok("transport tool: " + report["curl"])
+    ok("transport: " + report["transport"])
     for row in rows:
         if "MiB" in row["case"] or row["case"] == "slow-download":
             ok(

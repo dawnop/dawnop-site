@@ -1,17 +1,18 @@
-# Native application callbacks share the established curl handlers.
-use util/http_curl as curl
-use util/http_curl.{CurlConfig}
+# Native application callbacks share the pure-Dawn outbound HTTP/TLS handlers.
+use util/http_native as native_http
+use util/http_native.{HttpNativeConfig}
 use site_core/util/http_runtime.{HttpCell}
 use site_core/util/http as http
 use site_core/util/http_batch as batch
+
 pub fn new_client() -> HttpCell = {
-  let cfg = CurlConfig { temp_parent = "" }
+  let cfg = HttpNativeConfig { temp_parent = "" }
   HttpCell {
-    head = req => curl.with_upstream(cfg, () => http.exchange_head(req)),
-    text = req => curl.with_upstream(cfg, () => http.exchange(req)),
-    bytes = req => curl.with_upstream(cfg, () => http.exchange_bytes(req)),
-    stream = req => curl.with_upstream(cfg, () => http.exchange_stream(req)),
-    start = req => curl.with_upstream(cfg, () => http.exchange_start(req)),
-    batch = requests => curl.with_upstream(cfg, () => batch.exchange_batch(requests)),
+    head = req => native_http.with_upstream(cfg, () => http.exchange_head(req)),
+    text = req => native_http.with_upstream(cfg, () => http.exchange(req)),
+    bytes = req => native_http.with_upstream(cfg, () => http.exchange_bytes(req)),
+    stream = req => native_http.with_upstream(cfg, () => http.exchange_stream(req)),
+    start = req => native_http.with_upstream(cfg, () => http.exchange_start(req)),
+    batch = requests => native_http.with_upstream(cfg, () => batch.exchange_batch(requests)),
   }
 }

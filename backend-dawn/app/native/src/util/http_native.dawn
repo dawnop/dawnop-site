@@ -1,0 +1,524 @@
+# Pure-Dawn outbound HTTP/1.1 and HTTPS/1.1 transport built on tls/outbound.
+# No subprocesses, no curl, no proxy env leakage, no redirects.
+use std/io
+use std/bytes
+use std/str
+use std/map
+use std/fmt.{parse_int}
+use std/net.{Fiber, Timer, Net, TcpStream, with_reactor, with_timeout, net_resolve, net_tcp_connect, write_all, net_read, net_close_stream}
+use site_core/util/http.{HeadResp, Upstream, OutReq, OutBody, NoBody, TextBody, RawBody, FileBody, HttpResp, BytesResp, StreamResp, pending, request_parts, response_stream}
+use site_core/util/http_batch.{UpstreamBatch, BatchReq, BatchReply, unique_ids, batch_fault, failed}
+use web/types.{BodySource}
+use web/source.{file_source}
+use web/reactor_client.{ClientConfig, ClientResponse, default_client_config}
+use tls/tls.{TlsClientConfig, TlsStream, default_client_config as default_tls_client_config, tls_connect, tls_write_all, tls_read, tls_shutdown, tls_close}
+use tls/https.{HttpsConfig}
+use tls/outbound.{
+  OutboundBody,
+  OutNoBody,
+  OutBytes,
+  OutCompositeFile,
+  OutboundRequest,
+  OutboundBatchItem,
+  SchemeHttp,
+  SchemeHttps,
+  parse_outbound_url,
+  outbound_req,
+  outbound_send,
+  outbound_batch,
+  with_outbound_stream,
+  outbound_body_next,
+  outbound_is_timeout,
+}
+
+const BLOCK: Int = 65536
+const TEXT_LIMIT: Int = 4194304
+const HEADER_LIMIT: Int = 262144
+const CONNECT_TIMEOUT_MS: Int = 10000
+const BATCH_CONCURRENCY: Int = 16
+
+## Empty parent selects the host temporary directory. Streaming downloads spool
+## to a private 0700 directory cleaned up idempotently on close or error.
+pub type HttpNativeConfig = { temp_parent: String }
+
+fn fault(kind: String, message: String) -> ForeignError =
+  ForeignError { kind = "site.http." ++ kind, message = message, cause = None }
+
+# Map reactor/TLS/net timeouts to a kind ending in "TimeoutException" so
+# core/src/util/http.dawn routes them to 504 KTimeout. Never leak URLs or secrets.
+fn map_err(e: ForeignError) -> ForeignError =
+  if outbound_is_timeout(e) {
+    ForeignError { kind = "site.http.TimeoutException", message = "outbound deadline expired", cause = None }
+  } else {
+    ForeignError { kind = "site.http.TransferError", message = "outbound HTTP request failed (" ++ e.kind ++ ")", cause = None }
+  }
+
+fn ca_file_from_env() -> Option[String] !io =
+  io.with_env_real(() => {
+    let candidates = ["DAWN_EXTRA_CA_FILE", "SSL_CERT_FILE", "CURL_CA_BUNDLE"]
+    for key in candidates {
+      match io.getenv(key) {
+        Some(path) if path != "" -> return Some(path)
+        _ -> ()
+      }
+    }
+    None
+  })
+
+fn tls_config() -> TlsClientConfig !io =
+  TlsClientConfig {
+    ..default_tls_client_config(),
+    ca_file = ca_file_from_env(),
+    verify_peer = true,
+  }
+
+fn https_config(budget_s: Int, max_body_bytes: Int) -> HttpsConfig !io = {
+  let total_ms = budget_s * 1000
+  let connect_ms = if total_ms < CONNECT_TIMEOUT_MS { total_ms } else { CONNECT_TIMEOUT_MS }
+  HttpsConfig {
+    client = ClientConfig {
+      ..default_client_config(),
+      connect_timeout_ms = connect_ms,
+      read_timeout_ms = total_ms,
+      total_timeout_ms = Some(total_ms),
+      max_head_bytes = HEADER_LIMIT,
+      max_body_bytes = max_body_bytes,
+      keep_alive = false,
+    },
+    tls = tls_config(),
+  }
+}
+
+fn safe_value(s: String) -> Bool = {
+  for c in s { if c < " " || c == "\u{7f}" { return false } }
+  true
+}
+
+fn valid_token(s: String) -> Bool = {
+  if s == "" { return false }
+  for c in s {
+    if not ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || str.contains("!#$%&'*+-.^_`|~", to_string(c))) {
+      return false
+    }
+  }
+  true
+}
+
+fn has_request_body(body: OutBody) -> Bool = match body {
+  NoBody -> false
+  _ -> true
+}
+
+fn to_outbound_body(body: OutBody) -> Result[OutboundBody, ForeignError] !io =
+  match body {
+    NoBody -> Ok(OutNoBody)
+    TextBody(s) -> Ok(OutBytes(bytes.utf8(s)))
+    RawBody(b) -> Ok(OutBytes(b))
+    FileBody(p) -> {
+      let parts = request_parts(p)
+      let span = parts.file
+      let size = match io.with_fs_real(() => io.file_size(span.path)) {
+        Ok(n) -> n
+        Err(_) -> return Err(fault("FileRangeError", "outbound file is unavailable"))
+      }
+      if span.offset < 0 || span.length < 0 || span.offset > size || span.length > size - span.offset {
+        return Err(fault("FileRangeError", "outbound file range is invalid"))
+      }
+      Ok(OutCompositeFile(parts.head, span.path, span.offset, span.length, parts.tail))
+    }
+  }
+
+fn build_request(req: OutReq, max_body_bytes: Int) -> Result[OutboundRequest, ForeignError] !io = {
+  if req.budget_s <= 0 || req.budget_s > 3600 || not valid_token(req.method) || not safe_value(req.url) ||
+    not (str.starts_with(req.url, "http://") || str.starts_with(req.url, "https://")) {
+    return Err(fault("RequestError", "invalid outbound request"))
+  }
+  let has_body = has_request_body(req.body)
+  var cleaned: List[(String, String)] = []
+  for (name, value) in req.headers {
+    if not valid_token(name) || not safe_value(value) {
+      return Err(fault("HeaderError", "invalid outbound header"))
+    }
+    let lower = str.to_lower(name)
+    if not (has_body && (lower == "expect" || lower == "content-length" || lower == "transfer-encoding")) {
+      cleaned = cleaned ++ [(name, value)]
+    }
+  }
+  let body = to_outbound_body(req.body)?
+  let hcfg = https_config(req.budget_s, max_body_bytes)
+  Ok(outbound_req(req.method, req.url, cleaned, body, hcfg))
+}
+
+fn check_status(status: Int) -> Result[Int, ForeignError] =
+  if status < 100 || status > 999 {
+    Err(fault("ResponseError", "outbound returned invalid HTTP status"))
+  } else {
+    Ok(status)
+  }
+
+pub fn with_upstream[T](cfg: HttpNativeConfig, body: fn() -> T !Upstream !UpstreamBatch !io) -> T !io = {
+  with handle UpstreamBatch { exchange_batch(requests) => batch_reply(requests) }
+  with handle Upstream {
+    exchange_head(req) => head_reply(req)
+    exchange(req) => text_reply(req)
+    exchange_bytes(req) => bytes_reply(req)
+    exchange_stream(req) => stream_reply(cfg, req)
+    exchange_start(req) => {
+      let res = text_reply(req)
+      Ok(pending(req.budget_s, () => res))
+    }
+  }
+  body()
+}
+
+type HeadConn = HeadTcp(s: TcpStream) | HeadTls(s: TlsStream)
+
+fn head_conn_write(c: HeadConn, data: Bytes) -> Result[Unit, ForeignError] !Net !io = match c {
+  HeadTcp(s) -> write_all(s, data)
+  HeadTls(s) -> tls_write_all(s, data)
+}
+
+fn head_conn_read(c: HeadConn, n: Int) -> Result[Bytes, ForeignError] !Net !io = match c {
+  HeadTcp(s) -> net_read(s, n)
+  HeadTls(s) -> tls_read(s, n)
+}
+
+fn head_conn_close(c: HeadConn) -> Unit !Net !io = match c {
+  HeadTcp(s) -> net_close_stream(s)
+  HeadTls(s) -> {
+    let _ = tls_shutdown(s)
+    tls_close(s)
+  }
+}
+
+fn connect_host_tcp(host: String, port: Int) -> Result[TcpStream, ForeignError] !Net !io =
+  match net_tcp_connect(host, port) {
+    Ok(tcp) -> Ok(tcp)
+    Err(direct_err) -> {
+      let addrs = match net_resolve(host) {
+        Ok(xs) -> xs
+        Err(_) -> return Err(direct_err)
+      }
+      var last = direct_err
+      for addr in addrs {
+        match net_tcp_connect(addr, port) {
+          Ok(tcp) -> return Ok(tcp)
+          Err(e) -> { last = e }
+        }
+      }
+      Err(last)
+    }
+  }
+
+fn parse_head_block(raw: String) -> Result[HeadResp, ForeignError] = {
+  let lines = str.split(raw, "\r\n")
+  if len(lines) == 0 { return Err(fault("ResponseError", "empty metadata response")) }
+  let first = lines[0]
+  if not (str.starts_with(first, "HTTP/1.1 ") || str.starts_with(first, "HTTP/1.0 ")) {
+    return Err(fault("ResponseError", "invalid metadata status line"))
+  }
+  let code_str = str.slice(first, 9, if len(first) >= 12 { 12 } else { len(first) })
+  let status = match parse_int(code_str) {
+    Some(n) -> check_status(n)?
+    None -> return Err(fault("ResponseError", "invalid metadata status code"))
+  }
+  var headers: List[(String, String)] = []
+  var i = 1
+  while i < len(lines) {
+    let line = lines[i]
+    if line != "" {
+      match str.split_once(line, ":") {
+        None -> return Err(fault("ResponseError", "invalid metadata header"))
+        Some((name, value)) -> {
+          if not valid_token(name) || not safe_value(value) {
+            return Err(fault("ResponseError", "invalid metadata header"))
+          }
+          headers = headers ++ [(str.to_lower(name), str.trim(value))]
+        }
+      }
+    }
+    i = i + 1
+  }
+  Ok(HeadResp { status = status, headers = headers })
+}
+
+fn read_head_skip_1xx(held: HeadConn) -> Result[HeadResp, ForeignError] !Net !io = {
+  let sep = bytes.utf8("\r\n\r\n")
+  var buf = bytes.utf8("")
+  var total_head_bytes = 0
+  while true {
+    match bytes.index_of(buf, sep) {
+      Some(pos) -> {
+        let block = bytes.decode_utf8_lossy(bytes.slice(buf, 0, pos))
+        buf = bytes.slice(buf, pos + 4, len(buf))
+        let head = parse_head_block(block)?
+        # Skip interim 1xx informational responses (e.g. 103 Early Hints) per RFC 9110.
+        if head.status >= 100 && head.status < 200 && head.status != 101 {
+          ()
+        } else {
+          return Ok(head)
+        }
+      }
+      None -> {
+        if total_head_bytes >= HEADER_LIMIT {
+          return Err(fault("ResponseError", "outbound headers exceed limit"))
+        }
+        let chunk = head_conn_read(held, 8192)?
+        if len(chunk) == 0 {
+          return Err(fault("ResponseError", "unexpected EOF reading metadata headers"))
+        }
+        total_head_bytes = total_head_bytes + len(chunk)
+        if total_head_bytes > HEADER_LIMIT {
+          return Err(fault("ResponseError", "outbound headers exceed limit"))
+        }
+        buf = buf ++ chunk
+      }
+    }
+  }
+  Err(fault("ResponseError", "unexpected EOF"))
+}
+
+fn head_exchange_skip_1xx(out_req: OutboundRequest) -> Result[HeadResp, ForeignError] !Fiber !Timer !Net !io = {
+  let parsed = parse_outbound_url(out_req.url)?
+  let tcp = connect_host_tcp(parsed.host, parsed.port)?
+  let conn = match parsed.scheme {
+    SchemeHttp -> HeadTcp(tcp)
+    SchemeHttps -> {
+      let sni = unwrap_or(out_req.server_name, parsed.host)
+      match tls_connect(tcp, sni, out_req.cfg.tls) {
+        Ok(ts) -> HeadTls(ts)
+        Err(e) -> {
+          net_close_stream(tcp)
+          return Err(e)
+        }
+      }
+    }
+  }
+  with held <- bracket(conn, head_conn_close)
+  var req_lines = ["HEAD " ++ parsed.target ++ " HTTP/1.1", "Host: " ++ parsed.host_header]
+  for (k, v) in out_req.headers {
+    let lk = str.to_lower(k)
+    if lk != "host" && lk != "connection" {
+      req_lines = req_lines ++ [k ++ ": " ++ v]
+    }
+  }
+  req_lines = req_lines ++ ["Connection: close"]
+  head_conn_write(held, bytes.utf8(join(req_lines, "\r\n") ++ "\r\n\r\n"))?
+  read_head_skip_1xx(held)
+}
+
+fn head_reply(req: OutReq) -> Result[HeadResp, ForeignError] !io = {
+  if req.method != "HEAD" || req.budget_s <= 0 || req.budget_s > 10 {
+    return Err(fault("RequestError", "invalid metadata request"))
+  }
+  let out_req = build_request(req, 0)?
+  let total_ms = req.budget_s * 1000
+  let ran = with_reactor(() =>
+      match with_timeout(total_ms, () => head_exchange_skip_1xx(out_req)) {
+        Some(r) -> r
+        None -> {
+          let err: Result[HeadResp, ForeignError] = Err(ForeignError { kind = "outbound.timeout", message = "outbound HEAD timed out", cause = None })
+          err
+        }
+      }
+  )
+  match ran {
+    Err(e) -> Err(map_err(e))
+    Ok(Err(e)) -> Err(map_err(e))
+    Ok(Ok(head)) -> Ok(head)
+  }
+}
+
+fn send_raw(req: OutReq, max_body_bytes: Int) -> Result[ClientResponse, ForeignError] !io = {
+  let out_req = build_request(req, max_body_bytes)?
+  let ran = with_reactor(() => outbound_send(out_req))
+  match ran {
+    Err(e) -> Err(map_err(e))
+    Ok(Err(e)) -> Err(map_err(e))
+    Ok(Ok(resp)) -> {
+      let _ = check_status(resp.status)?
+      Ok(resp)
+    }
+  }
+}
+
+fn text_reply(req: OutReq) -> Result[HttpResp, ForeignError] !io = {
+  let resp = send_raw(req, TEXT_LIMIT)?
+  Ok(HttpResp { status = resp.status, body = bytes.decode_utf8_lossy(resp.body) })
+}
+
+fn bytes_reply(req: OutReq) -> Result[BytesResp, ForeignError] !io = {
+  let resp = send_raw(req, 0)?
+  Ok(BytesResp { status = resp.status, bytes = resp.body })
+}
+
+fn cleanup_idempotent(dir: String) -> Unit !io =
+  io.with_fs_real(() => {
+    let _ = io.delete(dir ++ "/body")
+    let _ = io.delete(dir)
+    ()
+  })
+
+fn stream_reply(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, ForeignError] !io = {
+  let out_req = build_request(req, 0)?
+  let dir = match io.with_fs_real(() => io.temp_dir(cfg.temp_parent, "site-http-")) {
+    Ok(d) -> d
+    Err(e) -> return Err(fault("HostError", "cannot create staging directory: " ++ e.kind))
+  }
+  let body_path = dir ++ "/body"
+  let tried = catch_panic(() => catch_fault(() =>
+      with_reactor(() => {
+        let total_ms = req.budget_s * 1000
+        match with_timeout(total_ms, () =>
+            with_outbound_stream(out_req, (head, reader0) => {
+              let status = check_status(head.status)?
+              io.with_fs_real(() => io.write_bytes(body_path, bytes.utf8("")))?
+              var reader = reader0
+              var more = true
+              while more {
+                let (chunk, next_r) = outbound_body_next(reader, BLOCK)?
+                reader = next_r
+                if len(chunk) == 0 {
+                  more = false
+                } else {
+                  io.with_fs_real(() => io.append_bytes(body_path, chunk))?
+                }
+              }
+              Ok(status)
+            })
+        ) {
+          Some(inner) -> inner
+          None -> {
+            let err: Result[Int, ForeignError] = Err(ForeignError { kind = "outbound.timeout", message = "outbound stream timed out", cause = None })
+            err
+          }
+        }
+      })
+  ))
+  let status_res: Result[Int, ForeignError] = match tried {
+    Err(_) -> Err(fault("HostError", "outbound streaming panicked"))
+    Ok(Err(e)) -> Err(map_err(e))
+    Ok(Ok(Err(e))) -> Err(map_err(e))
+    Ok(Ok(Ok(Err(e)))) -> Err(map_err(e))
+    Ok(Ok(Ok(Ok(s)))) -> Ok(s)
+  }
+  match status_res {
+    Err(e) -> {
+      cleanup_idempotent(dir)
+      Err(e)
+    }
+    Ok(status) -> {
+      let source = file_source(body_path)
+      Ok(StreamResp {
+        status = status,
+        stream = response_stream(BodySource {
+          read = source.read,
+          close = () => cleanup_idempotent(dir),
+        }),
+      })
+    }
+  }
+}
+
+fn format_headers(hdrs: Map[String, List[String]]) -> String = {
+  var lines: List[String] = []
+  for (k, vs) in map.entries(hdrs) {
+    for v in vs {
+      lines = lines ++ [k ++ ": " ++ v]
+    }
+  }
+  if len(lines) == 0 { "" } else { join(lines, "\r\n") ++ "\r\n" }
+}
+
+type PreparedBatch = {
+  id: String,
+  valid_index: Int,
+  error: Option[ForeignError],
+}
+
+fn batch_reply(requests: List[BatchReq]) -> List[BatchReply] !io = {
+  if len(requests) == 0 { return [] }
+  if not unique_ids(requests) {
+    return map(requests, r => failed(r.id, batch_fault("duplicate or empty outbound batch ID")))
+  }
+  var valid_items: List[OutboundBatchItem] = []
+  var entries: List[PreparedBatch] = []
+  for item in requests {
+    match build_request(item.req, TEXT_LIMIT) {
+      Err(e) -> {
+        entries = entries ++ [PreparedBatch { id = item.id, valid_index = -1, error = Some(e) }]
+      }
+      Ok(out_req) -> {
+        let idx = len(valid_items)
+        valid_items = valid_items ++ [OutboundBatchItem { id = item.id, req = out_req }]
+        entries = entries ++ [PreparedBatch { id = item.id, valid_index = idx, error = None }]
+      }
+    }
+  }
+  if len(valid_items) == 0 {
+    return map(entries, e => failed(e.id, match e.error { Some(err) -> err
+      None -> batch_fault("batch preparation failed") }))
+  }
+  let batch_items = valid_items
+  let batch_res = with_reactor(() => outbound_batch(batch_items, BATCH_CONCURRENCY))
+  match batch_res {
+    Err(e) -> {
+      let mapped = map_err(e)
+      map(entries, entry => match entry.error {
+        Some(err) -> failed(entry.id, err)
+        None -> failed(entry.id, mapped)
+      })
+    }
+    Ok(raw_replies) ->
+      map(entries, entry => match entry.error {
+        Some(err) -> failed(entry.id, err)
+        None -> {
+          let r = raw_replies[entry.valid_index]
+          let ms = if r.elapsed_ms < 0 { 0 } else { r.elapsed_ms }
+          match r.result {
+            Err(e) -> {
+              let code = if outbound_is_timeout(e) { 28 } else { 1 }
+              BatchReply {
+                id = entry.id,
+                exit_code = code,
+                status = 0,
+                headers = "",
+                body = "",
+                elapsed_ms = ms,
+                error = Some(map_err(e)),
+              }
+            }
+            Ok(resp) -> match check_status(resp.status) {
+              Err(e) -> BatchReply {
+                id = entry.id,
+                exit_code = 1,
+                status = 0,
+                headers = "",
+                body = "",
+                elapsed_ms = ms,
+                error = Some(e),
+              }
+              Ok(status) -> BatchReply {
+                id = entry.id,
+                exit_code = 0,
+                status = status,
+                headers = format_headers(resp.headers),
+                body = bytes.decode_utf8_lossy(resp.body),
+                elapsed_ms = ms,
+                error = None,
+              }
+            }
+          }
+        }
+      })
+  }
+}
+
+test "timeout errors map to TimeoutException for 504 classification" {
+  let t1 = map_err(ForeignError { kind = "outbound.timeout", message = "slow", cause = None })
+  assert str.ends_with(t1.kind, "TimeoutException")
+  let t2 = map_err(ForeignError { kind = "tls.timeout", message = "slow", cause = None })
+  assert str.ends_with(t2.kind, "TimeoutException")
+  let t3 = map_err(ForeignError { kind = "net.eof", message = "closed", cause = None })
+  assert not str.ends_with(t3.kind, "TimeoutException")
+}

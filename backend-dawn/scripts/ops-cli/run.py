@@ -33,6 +33,7 @@ sys.path.insert(0, str(HERE.parent))
 import contract_fixture  # noqa: E402
 import contract_qiniu_fake  # noqa: E402
 import contract_run  # noqa: E402
+import prepare_k2_sqlite  # noqa: E402
 
 ROOT = HERE.parents[2]
 GOOD = "correct horse battery"
@@ -40,8 +41,19 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class Harness:
-    def __init__(self, jar: pathlib.Path, work: pathlib.Path):
+    def __init__(
+        self,
+        jar: pathlib.Path,
+        work: pathlib.Path,
+        native_binary: pathlib.Path | None = None,
+    ):
         self.jar = jar
+        self.native_binary = native_binary
+        self.sqlite_dir = (
+            prepare_k2_sqlite.ensure_sqlite_dir(native_binary)
+            if native_binary is not None
+            else None
+        )
         self.work = work
         self.failures: list[str] = []
         self.checks = 0
@@ -84,8 +96,17 @@ class Harness:
             no_proxy="*",
             **(env or {}),
         )
+        if self.sqlite_dir is not None:
+            existing = child.get("LD_LIBRARY_PATH", "")
+            child["LD_LIBRARY_PATH"] = (
+                f"{self.sqlite_dir}:{existing}" if existing else str(self.sqlite_dir)
+            )
+        if self.native_binary is not None:
+            argv = [*runner, str(self.native_binary), *args]
+        else:
+            argv = [*runner, shutil.which("java"), "-jar", str(self.jar), *args]
         done = subprocess.run(
-            [*runner, shutil.which("java"), "-jar", str(self.jar), *args],
+            argv,
             input=stdin,
             env=child,
             capture_output=True,
@@ -427,12 +448,17 @@ def main() -> int:
     parser.add_argument(
         "--jar", type=pathlib.Path, default=ROOT / "backend-dawn/backend-dawn.jar"
     )
+    parser.add_argument("--native-binary", type=pathlib.Path)
     parser.add_argument(
         "--only", choices=("all", "seed", "check", "sweep"), default="all"
     )
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ops-cli-") as directory:
-        return Harness(opts.jar.resolve(), pathlib.Path(directory)).run(opts.only)
+        return Harness(
+            opts.jar.resolve(),
+            pathlib.Path(directory),
+            opts.native_binary.resolve() if opts.native_binary else None,
+        ).run(opts.only)
 
 
 if __name__ == "__main__":

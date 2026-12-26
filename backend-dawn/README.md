@@ -534,8 +534,7 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
   vault latency 使用 alive 项自身单调耗时；冷 CPU 窗口另加300ms，不能声称与 Proc.run 重叠。
 - `core/src/util/http_batch.dawn` — 相邻效果 UpstreamBatch；每项保留 ID、exit、status、
   headers、body、elapsed_ms、ForeignError。重复输入 ID 拒绝，缺失或重复结果 ID 拒绝。
-- `app/native/src/util/http_curl.dawn` — 每轮一次 curl --parallel，逐项 write-out 关联私有文件，
-  不依赖 curl 总退出码。复用 S8 argv、私有配置、错误脱敏和大小边界，完成后全部清理。
+- `app/native/src/util/http_native.dawn`: 纯 Dawn `tls/outbound` 与 `outbound_batch` 并发出站（零 curl 进程、零拷贝 `OutCompositeFile` 上传、64 KiB 分块落盘流式下载与幂等清理）。
 - `app/jvm/src/util/http_jvm.dawn` — 现有 HttpClient sendAsync；成功与失败各用非空参数的
   completion callback 记录单项完成时刻，再按 ID 收齐，等待顺序不改变 latency。
 - `scripts/monitor-batch/run.sh` — 同一 consumer 双臂验证六项延时并行、乱序、部分失败和超时、

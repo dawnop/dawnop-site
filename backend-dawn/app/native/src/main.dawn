@@ -1,66 +1,290 @@
-# One accepted connection, one exchange, then exit. Stdout is only HTTP wire.
+# Standalone native TCP daemon with cooperative chat long-poll and all CLI modes.
 use std/io
-use wire/finish.{finish_exchange}
-use wire/headers.{application_transport}
+use std/list
+use std/net.{Fiber, Timer, Net, with_reactor, sleep_ms}
 use site_core/config.{load, get_or}
 use site_core/application.{configure, app_routes_with_download}
 use site_core/maintenance
+use site_core/db/runtime.{DbConfig}
+use site_core/svc/auth.{Auth}
+use site_core/svc/qiniu_check.{check_qiniu, missing_config, passed}
+use site_core/svc/orphans.{parse_args, plan_ledger, plan_full, apply_plan, check_grace}
+use site_core/svc/seed_admin.{seed_admin, choose_password, BCRYPT_COST, Created, Seeded}
 use site_core/util/jsonx.{fastapi_errors}
-use db/native_sqlite.{with_database, backup_database}
-use util/application_http.{new_client}
-use site_core/util/chat_hub.{no_wait_hub}
+use site_core/util/crypto.{uuid_hex}
+use site_core/util/clock.{system_s}
+use site_core/util/time.{http_date}
+use site_core/util/chat_hub.{ChatHub, Ticket}
 use site_core/util/http_runtime.{with_upstream}
-use web/exchange.{serve_exchange, ExchangeConfig}
-use web/types.{DEFAULT_MAX_BODY}
-use web/middleware.{with_logging_to_stderr, with_cors, with_body_limit}
+use site_core/qiniu/creds.{Qiniu}
+use site_core/api/api_chat
+use db/native_sqlite.{config as db_config, probe_engine, backup_database}
+use util/application_http.{new_client}
 use util/backfill_cli
+use web/types.{Request, Response, HttpError, Handler, DEFAULT_MAX_BODY, error_response, with_header}
+use web/middleware.{with_logging_to_stderr, with_cors, with_body_limit}
+use web/reactor_server.{
+  ServerConfig,
+  AsyncHandler,
+  default_server_config,
+  reactor_routes,
+  with_async_routes,
+  async_route_get,
+}
+use web/hub.{
+  WakeHub,
+  WakeTicket,
+  with_wake_hub,
+  hub_ticket,
+  hub_ticket_close,
+  hub_wait,
+  with_hub_slot,
+  hub_notify_sync,
+  hub_waiting_sync,
+  hub_shutdown_sync,
+  serve_tcp_routes_graceful,
+}
+
+const CHAT_MESSAGES_PATH: String = "/api/chat/rooms/{slug}/messages"
 
 pub fn main() -> Unit !io = {
-  if unwrap_or(get(args(), 0), "") == "--representation-backfill" {
+  let mode = unwrap_or(get(args(), 0), "")
+  # Explicit maintenance input runs before engine logging or dotenv so its stdout
+  # remains a pure JSON summary with zero stderr noise.
+  if mode == "--representation-backfill" {
     backfill_cli.execute(if len(args()) == 2 { args()[1] } else { "" })
     return ()
   }
+  let engine = probe_engine()
+  io.eprintln(engine)
+  if mode == "--engine-info" { return () }
   let cfg = io.with_fs_real(() => load(env_or("DAWNOP_ENV", "config/.env")))
+  let db_path = get_or(cfg, "DAWN_DB_PATH", "config/dawnop.db")
+  let db_ext = get_or(cfg, "DAWN_SIMPLE_EXT", "config/extensions/libsimple")
+  if mode == "--backup" {
+    if len(args()) != 2 { panic("usage: --backup <dest>") }
+    match io.with_fs_real(() => io.file_size(db_path)) { Ok(_) -> ()
+      Err(e) -> panic("existing database required: ${e.message}") }
+    required(backup_database(db_path, db_ext, args()[1]))
+    io.eprintln("database backup verified")
+    return ()
+  }
+  let db = db_config(db_path, db_ext)
+  let app = configure(cfg, db)
+  if mode == "--cleanup-pastes" {
+    io.eprintln("expired pastes removed: ${required(maintenance.cleanup(db))}")
+    return ()
+  }
+  if mode == "--cleanup-chat" {
+    io.eprintln("chat rows removed: ${required(with_upstream(new_client(), () => maintenance.cleanup_chat(db, app.auth.qiniu)))}")
+    return ()
+  }
+  if mode == "--seed-admin" { return run_seed_admin(db) }
+  if mode == "--check-qiniu" { return run_check_qiniu(app.auth.qiniu) }
+  if mode == "--sweep-orphans" {
+    return run_sweep_orphans(db, app.auth.qiniu, get_or(cfg, "QINIU_RSF_HOST", "https://rsf.qiniu.com"))
+  }
+  if mode != "" && mode != "--migrate" { panic("unknown command: ${mode}") }
+  required(maintenance.migrate(db))
+  if mode == "--migrate" {
+    io.eprintln("database migrations completed")
+    return ()
+  }
+  let http = new_client()
   let download_origin = match get_or(cfg, "DAWN_DOWNLOAD_HANDOFF", "off") {
     "off" -> None
     "on" -> Some(get_or(cfg, "DAWN_DOWNLOAD_ORIGIN", ""))
     _ -> panic("DAWN_DOWNLOAD_HANDOFF must be on or off")
   }
-  let path = get_or(cfg, "DAWN_DB_PATH", "config/dawnop.db")
-  let ext = get_or(cfg, "DAWN_SIMPLE_EXT", "config/extensions/libsimple")
-  let mode = unwrap_or(get(args(), 0), "")
-  if mode != "" && mode != "--migrate" && mode != "--cleanup-pastes" && mode != "--cleanup-chat" && mode != "--backup" { panic("unknown command: ${mode}") }
-  if mode != "--migrate" {
-    match io.with_fs_real(() => io.file_size(path)) { Ok(_) -> ()
-      Err(e) -> panic("existing database required: ${e.message}") }
+  io.eprintln("backend-dawn native starting: db=${db_path} port=${app.port}")
+  let srv_cfg = ServerConfig {
+    ..default_server_config(),
+    max_body = DEFAULT_MAX_BODY,
+    errors = fastapi_errors(),
   }
-  if mode == "--backup" {
-    if len(args()) != 2 { panic("usage: --backup <dest>") }
-    required(backup_database(path, ext, args()[1]))
-    io.eprintln("database backup verified")
-    return ()
-  }
-  required(with_database(path, ext, mode == "--migrate", db => {
-    let app = configure(cfg, db)
-    if mode == "--migrate" {
-      required(maintenance.migrate(db))
-      io.eprintln("database migrations completed")
-    } else if mode == "--cleanup-pastes" {
-      io.eprintln("expired pastes removed: ${required(maintenance.cleanup(db))}")
-    } else if mode == "--cleanup-chat" {
-      io.eprintln("chat rows removed: ${required(with_upstream(new_client(), () => maintenance.cleanup_chat(db, app.auth.qiniu)))}")
-    } else {
-      required(maintenance.check_schema(db))
-      serve_exchange(ExchangeConfig { max_body = DEFAULT_MAX_BODY, errors = fastapi_errors() },
-        app_routes_with_download(app, new_client(), download_origin, no_wait_hub()), [with_logging_to_stderr,
+  let served = with_reactor(() =>
+      with_wake_hub(hub => {
+        let chat_hub = ChatHub {
+          ticket = _room => Ticket { wait = _ms => false },
+          notify = room => hub_notify_sync(hub, "r${room}"),
+          enter = (_source, _total, _each) => false,
+          leave = _source => (),
+          waiting = room => hub_waiting_sync(hub, "r${room}"),
+        }
+        let all_routes = app_routes_with_download(app, http, download_origin, chat_hub)
+        let sync_routes = filter(all_routes, r => not (r.method == "GET" && r.pattern == CHAT_MESSAGES_PATH))
+        let table = with_async_routes(reactor_routes(sync_routes), [
+          async_route_get(CHAT_MESSAGES_PATH, async_chat_messages(app.auth, hub)),
+        ])
+        let middleware = [
+          with_logging_to_stderr,
+          with_date,
           next => with_cors(app.origin, next),
-          next => with_body_limit(2000000, next)], application_transport())
-      match finish_exchange() { Ok(_) -> ()
-        Err(e) -> io.eprintln("transport teardown: ${e.kind}") }
-    }
-  }))
+          next => with_body_limit(2000000, next),
+        ]
+        let report = serve_tcp_routes_graceful(
+          "127.0.0.1",
+          app.port,
+          srv_cfg,
+          table,
+          middleware,
+          drain_timeout_ms = 10000,
+          on_shutdown = _sig => hub_shutdown_sync(hub),
+        )?
+        io.eprintln("backend-dawn native stopped: signal=${report.signal} drained=${report.drained}")
+        Ok(())
+      })
+  )
+  match served {
+    Ok(Ok(_)) -> ()
+    Ok(Err(e)) -> panic("server failed: ${e.kind}: ${e.message}")
+    Err(e) -> panic("reactor failed: ${e.kind}: ${e.message}")
+  }
 }
+
+fn with_date(next: Handler) -> Handler = req => {
+  let stamp = io.with_clock_real(() => http_date(io.now_wall_ns() / 1000000000))
+  match next(req) {
+    Ok(resp) -> Ok(with_header(resp, "Date", stamp))
+    Err(err) -> Err(HttpError { ..err, headers = err.headers ++ [("Date", stamp)] })
+  }
+}
+
+fn async_chat_messages(a: Auth, hub: WakeHub) -> AsyncHandler = req =>
+  match async_chat_messages_inner(a, hub, req) {
+    Ok(resp) -> resp
+    Err(err) -> error_response(err, fastapi_errors())
+  }
+
+# Cooperative long-poll handler: register the room ticket BEFORE the first DB
+# read, close it on every early exit, hold zero DB connection while parked in
+# hub_wait, pause 150ms via fiber-yielding sleep_ms after wakeup, then re-read
+# and re-check admission (401 on kick, password change, or room deletion).
+fn async_chat_messages_inner(a: Auth, hub: WakeHub, req: Request) -> Result[Response, HttpError] !Fiber !Timer !Net !io = {
+  let q = api_chat.prepare_messages(a, req)?
+  let wanting = q.wait_ms > 0 && q.max_total > 0
+  let room_key = "r${q.room.id}"
+  let ticket: Option[WakeTicket] = if wanting {
+    match hub_ticket(hub, room_key) {
+      Ok(tk) -> Some(tk)
+      Err(_) -> None
+    }
+  } else { None }
+  let first = match api_chat.read_messages_page(a, q) {
+    Ok(v) -> v
+    Err(e) -> {
+      match ticket {
+        Some(tk) -> hub_ticket_close(hub, tk)
+        None -> ()
+      }
+      return Err(e)
+    }
+  }
+  let got: Option[api_chat.Polled] = match first {
+    None -> {
+      match ticket {
+        Some(tk) -> hub_ticket_close(hub, tk)
+        None -> ()
+      }
+      None
+    }
+    Some((r, p)) -> match ticket {
+      None -> Some(api_chat.Polled {
+        room = r,
+        page = p,
+        waited = false,
+        retry_ms = if q.wait_ms > 0 && not api_chat.news(p, q.after) { api_chat.REFUSED_RETRY_MS } else { 0 },
+      })
+      Some(tk) -> if api_chat.news(p, q.after) {
+        hub_ticket_close(hub, tk)
+        Some(api_chat.Polled { room = r, page = p, waited = false, retry_ms = 0 })
+      } else {
+        match with_hub_slot(hub, q.source, q.max_total, q.max_each, () => hub_wait(hub, tk, q.wait_ms)) {
+          None -> {
+            hub_ticket_close(hub, tk)
+            Some(api_chat.Polled { room = r, page = p, waited = false, retry_ms = api_chat.REFUSED_RETRY_MS })
+          }
+          Some(woke) -> {
+            if woke { sleep_ms(api_chat.COALESCE_MS) }
+            match api_chat.read_messages_page(a, q)? {
+              None -> None
+              Some((r2, p2)) -> Some(api_chat.Polled { room = r2, page = p2, waited = true, retry_ms = 0 })
+            }
+          }
+        }
+      }
+    }
+  }
+  api_chat.render_messages(a, q.conf, got)
+}
+
 fn required[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
   Err(m) -> panic(m) }
 fn env_or(key: String, fallback: String) -> String !io =
   unwrap_or(io.with_env_real(() => io.getenv(key)), fallback)
+
+fn run_seed_admin(db: DbConfig) -> Unit !io = {
+  if len(args()) > 2 { return fail(1, "usage: --seed-admin [username]  (password via DAWNOP_ADMIN_PASSWORD or stdin)") }
+  let username = unwrap_or(get(args(), 1), "admin")
+  let env_pw = io.with_env_real(() => io.getenv("DAWNOP_ADMIN_PASSWORD"))
+  let line = match env_pw { Some(p) if p != "" -> None
+    _ -> io.read_line() }
+  let outcome = match choose_password(env_pw, line) {
+    Err(m) -> { let e: Result[Seeded, String] = Err(m)
+      e }
+    Ok(pw) -> seed_admin(db, username, pw, io.with_random_real(() => io.random_bytes(16)), BCRYPT_COST)
+  }
+  match outcome {
+    Ok(Created) -> io.eprintln("admin '${username}' created")
+    Ok(_) -> io.eprintln("admin '${username}' password reset")
+    Err(m) -> fail(1, "seed-admin: ${m}")
+  }
+}
+
+fn fail(code: Int, message: String) -> Unit !io = {
+  io.eprintln(message)
+  io.with_exit_real(() => io.exit(code))
+}
+
+fn run_check_qiniu(q: Qiniu) -> Unit !io = {
+  if len(args()) != 1 { return fail(2, "usage: --check-qiniu") }
+  let missing = missing_config(q)
+  if len(missing) > 0 { return fail(2, "check-qiniu: not configured: ${join(missing, ", ")}") }
+  io.eprintln("bucket = ${q.bucket}")
+  io.eprintln("domain = ${q.domain}")
+  let key = "__smoketest__/" ++ io.with_random_real(uuid_hex) ++ ".txt"
+  let steps = with_upstream(new_client(), () => check_qiniu(q, key, "dawnop qiniu connectivity check ${key}"))
+  for s in steps { io.eprintln("${if s.ok { "ok  " } else { "FAIL" }} ${s.name}: ${s.detail}") }
+  if passed(steps) { io.eprintln("PASS: qiniu configuration and connectivity are fine") }
+  else { fail(1, "FAIL: qiniu self-check did not pass") }
+}
+
+fn run_sweep_orphans(db: DbConfig, q: Qiniu, rsf_host: String) -> Unit !io = {
+  let opts = match parse_args(list.drop(args(), 1)) { Ok(o) -> o
+    Err(m) -> return fail(2, "sweep-orphans: ${m}\nusage: --sweep-orphans [--full] [--dry-run | --apply] [--grace-hours N]") }
+  let hours = opts.grace_hours
+  let missing = missing_config(q)
+  if len(missing) > 0 { return fail(2, "sweep-orphans: not configured: ${join(missing, ", ")}") }
+  let grace_s = hours * 3600
+  match check_grace(q, grace_s) { Err(m) -> return fail(2, "sweep-orphans: ${m}")
+    Ok(_) -> () }
+  let full = opts.full
+  let apply = opts.apply
+  let planned = if full {
+    with_upstream(new_client(), () => plan_full(db, q, rsf_host, grace_s, system_s()))
+  } else {
+    plan_ledger(db, grace_s)
+  }
+  let plan = match planned { Ok(p) -> p
+    Err(m) -> return fail(1, "sweep-orphans: ${m}") }
+  io.eprintln("bucket ${q.bucket}, ${if full { "full comparison" } else { "ledger" }} mode, grace ${hours}h: ${plan.scanned} scanned, ${len(plan.orphans)} orphans, ${plan.stale_rows} ledger rows already registered")
+  for o in plan.orphans { io.eprintln("  ${o.key}${if o.size >= 0 { "  ${o.size}" } else { "" }}") }
+  if not apply {
+    io.eprintln("dry run: nothing deleted. Review the list, then add --apply to delete.")
+    return ()
+  }
+  let outcome = with_upstream(new_client(), () => apply_plan(db, q, plan))
+  io.eprintln("deleted ${outcome.deleted}, skipped ${outcome.skipped} (registered meanwhile), ledger rows cleared ${outcome.stale_cleared}")
+  for f in outcome.failed { io.eprintln("FAILED ${f}") }
+  if len(outcome.failed) > 0 { fail(1, "sweep-orphans: ${len(outcome.failed)} failure(s)") }
+}

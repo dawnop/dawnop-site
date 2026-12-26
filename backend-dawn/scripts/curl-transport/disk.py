@@ -44,7 +44,11 @@ def main():
                     env={**os.environ, **settings["env"]},
                 )
                 assert row["status"] == (
-                    502 if arm == "native" else 201 if mode == "upload" else 200
+                    502
+                    if arm == "native" and mode == "stream"
+                    else 201
+                    if mode == "upload"
+                    else 200
                 ), row
                 rows.append({"arm": arm, "case": "ENOSPC-" + mode, **row})
         Path(settings["results"]).write_text(json.dumps(rows, indent=2))

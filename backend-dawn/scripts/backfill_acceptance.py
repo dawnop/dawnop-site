@@ -45,10 +45,12 @@ def main():
         contract_fixture.build(str(live))
         contract_run.env_file(envf, db, 0, fake_base)
         env = {"PATH": os.environ["PATH"], "DAWNOP_ENV": str(envf), "TZ": "UTC"}
+        if args.sqlite_library:
+            env["LD_LIBRARY_PATH"] = str(args.sqlite_library.resolve().parent)
         migrated = subprocess.run(
             [str(binary), "--migrate"], env=env, capture_output=True, timeout=30
         )
-        assert migrated.returncode == 0
+        assert migrated.returncode == 0, migrated.stderr.decode(errors="replace")
         cert, _, _ = contract_qiniu_fake.tls_material()
         config, marker = work / "config.json", work / "identity.json"
         config.write_text(

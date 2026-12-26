@@ -6,8 +6,9 @@
 ## 产物与身份
 
 CI `native-package` 固定 Ubuntu 22.04，20 分钟上限。`backend-native-<完整 SHA>` 包含
-`dawnop-native`、`lib/libsqlite3.so.0`、`extensions/libsimple.so`、六份单元/配置、
-安装脚本与自包含校验器。manifest 记录每项 SHA-256/大小、源码 ZIP/源文件 SHA、
+`dawnop-native`、`lib/libsqlite3.so.0`、`extensions/libsimple.so`、四份单元配置
+（`dawnop-native.service`、`dawnop-native.slice`、`dawnop-native-cleanup.service`、
+`dawnop-native-cleanup.timer`）、安装脚本与自包含校验器。manifest 记录每项 SHA-256/大小、源码 ZIP/源文件 SHA、
 SQLite source id、编译参数、平台、编译器和各 ELF 实际要求的 glibc 版本（不得超过 2.35）。
 SQLite 3.54.1 使用 `-O2 -shared -fPIC -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1
 -Wl,-soname,libsqlite3.so.0`，链接 `-lm -ldl -pthread`。simple 0.7.1 ZIP 与 .so 均固定摘要。
@@ -23,15 +24,12 @@ stdout 为空。不设服务或全局 LD_LIBRARY_PATH，子进程不继承私有
 
 | 项 | 参数与理由 |
 |---|---|
-| 激活 | Accept=yes，stdin/stdout=socket，stderr=journal；一交换后结束 |
-| 权限 | 0660，沿用应用角色与 nginx 组；tmpfiles 建共享父目录，实例退出不删父目录 |
-| 突发 | MaxConnections=64、Backlog=256、TriggerLimitIntervalSec=2s、Burst=512；保留 40/s 突发余量 |
-| 生命周期 | Restart=no、[Unit] CollectMode=inactive-or-failed、KillMode=control-group；单次失败由下一连接恢复 |
-| 时限 | RuntimeMaxSec=10800；为入站、curl、回写三个顺序阶段留预算；socket 收发空闲各 60s；curl connect/管理 10s、传输总 3600s；stop 5s |
-| 内存 | 单实例 MemoryHigh=192M 开始回收，MemoryMax=256M 作最后硬保护；包含后代和页缓存，总 slice 仍 2G，四个大体传输硬预算 1G，给轻请求与主机 JVM 留余量 |
-| 任务/CPU | 单实例 16 tasks、100%；总 slice 1024 tasks、200%，限制峰值争抢 |
-| 沙箱 | NoNewPrivileges、ProtectSystem=strict、ProtectHome、PrivateTmp；ReadWritePaths 指向 DB 整个目录 |
-| cleanup | 同 ELF --cleanup-pastes，TimeoutStartSec=300；与 JVM cleanup service/timer 冲突 |
+| 服务形态 | 独立常驻 TCP 守护进程（`Type=simple`，监听 `127.0.0.1:8001`），`StandardOutput=journal`、`StandardError=journal` |
+| 生命周期 | `KillSignal=SIGTERM`、`TimeoutStopSec=15s`（进程内 `drain_timeout_ms=10000` 排空连接与聊天长轮询后以 0 退出）、`Restart=always`、`RestartSec=3` |
+| 内存 | `MemoryHigh=192M` 开始回收，`MemoryMax=256M` 作硬保护；包含后代和页缓存，总 slice 2G |
+| 任务/CPU | `TasksMax=256`、`CPUQuota=100%`；总 slice `1024 tasks`、`200%` |
+| 沙箱 | `NoNewPrivileges`、`ProtectSystem=strict`、`ProtectHome`、`PrivateTmp`、`UMask=0077`；`ReadWritePaths` 指向 DB 整个目录 |
+| cleanup | 同 ELF 执行 `--cleanup-pastes` 与 `--cleanup-chat`，`TimeoutStartSec=300`；与 JVM cleanup service/timer 互斥 |
 
 10800s 是进程总硬截止；socket 60s 是单次收发的空闲超时，不能冒称逐阶段总截止。
 入站/回写仍共享总截止，curl 自己有 3600s 总截止。S13 nginx 必须有同意的客户端/上游
