@@ -114,8 +114,13 @@ def drop_import(path: Path, name: str) -> None:
     takes away a name's last use has to take the import with it to still build.
     """
     text = path.read_text(encoding="utf-8")
-    item = re.compile(rf"(?m)^(use [^\n{{]+\.\{{[^\n}}]*?)(?:\b{name}, |, {name}\b)")
-    new, count = item.subn(r"\1", text)
+    sole = re.compile(rf"(?m)^use [^\n{{]+\.\{{\s*{name}\s*\}}\n")
+    new, count = sole.subn("", text)
+    if count == 0:
+        item = re.compile(
+            rf"(?m)^(use [^\n{{]+\.\{{[^\n}}]*?)(?:\b{name}, |, {name}\b)"
+        )
+        new, count = item.subn(r"\1", text)
     if count != 1:
         raise ValueError(f"expected one import of {name} in {path}, found {count}")
     path.write_text(new, encoding="utf-8")
