@@ -142,11 +142,10 @@ pub fn list_admin(pub_filter: Option[Bool], page_id: Option[Int], q: Option[Stri
 }
 
 # trim `q`; an absent or blank filter means "no title filter" (matches FastAPI's `if q and q.strip()`)
-fn q_filter(q: Option[String]) -> Option[String] =
-  match q {
-    Some(s) -> if str.trim(s) == "" { None } else { Some(str.trim(s)) }
-    None -> None
-  }
+fn q_filter(q: Option[String]) -> Option[String] = {
+  let t = str.trim(q?)
+  if t == "" { None } else { Some(t) }
+}
 
 ## Admin stats: {total, published, drafts, total_views}.
 pub fn stats() -> Result[Json, String] !Db !io = {

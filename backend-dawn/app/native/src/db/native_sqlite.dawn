@@ -235,10 +235,10 @@ fn get_cols(data: Bytes, off0: Int) -> (List[Col], Int) = {
   (out, off)
 }
 
-fn enc_err(msg: String) -> Bytes = bytes.freeze(put_str(bytes.put(bytes.buf(), 0), msg))
-fn enc_unit_ok() -> Bytes = bytes.freeze(bytes.put(bytes.buf(), 1))
-fn enc_int_ok(n: Int) -> Bytes = bytes.freeze(put_i64(bytes.put(bytes.buf(), 1), n))
-fn enc_bool_ok(b: Bool) -> Bytes = bytes.freeze(bytes.put(bytes.put(bytes.buf(), 1), if b { 1 } else { 0 }))
+fn enc_err(msg: String) -> Bytes = bytes.buf() |> bytes.put(0) |> put_str(msg) |> bytes.freeze
+fn enc_unit_ok() -> Bytes = bytes.buf() |> bytes.put(1) |> bytes.freeze
+fn enc_int_ok(n: Int) -> Bytes = bytes.buf() |> bytes.put(1) |> put_i64(n) |> bytes.freeze
+fn enc_bool_ok(b: Bool) -> Bytes = bytes.buf() |> bytes.put(1) |> bytes.put(if b { 1 } else { 0 }) |> bytes.freeze
 
 fn enc_qr_ok(qr: QueryResult) -> Bytes = {
   var b = put_i64(bytes.put(bytes.buf(), 1), len(qr.names))
@@ -486,20 +486,20 @@ fn open_ops(path: String, ext: String, create_wal: Bool, query_only: Bool) -> Db
   }
   DbOps {
     query = (q, ps, cols) => {
-      let frame = bytes.freeze(put_cols(put_params(put_str(bytes.put(bytes.buf(), OP_QUERY), q), ps), cols))
+      let frame = bytes.buf() |> bytes.put(OP_QUERY) |> put_str(q) |> put_params(ps) |> put_cols(cols) |> bytes.freeze
       dec_qr(rpc(req_ch, rep_ch, frame)?)
     },
     execute = (q, ps) => {
-      let frame = bytes.freeze(put_params(put_str(bytes.put(bytes.buf(), OP_EXECUTE), q), ps))
+      let frame = bytes.buf() |> bytes.put(OP_EXECUTE) |> put_str(q) |> put_params(ps) |> bytes.freeze
       dec_unit(rpc(req_ch, rep_ch, frame)?)
     },
     changes = (q, ps) => {
-      let frame = bytes.freeze(put_params(put_str(bytes.put(bytes.buf(), OP_CHANGES), q), ps))
+      let frame = bytes.buf() |> bytes.put(OP_CHANGES) |> put_str(q) |> put_params(ps) |> bytes.freeze
       dec_int(rpc(req_ch, rep_ch, frame)?)
     },
-    last_id = () => dec_int(rpc(req_ch, rep_ch, bytes.freeze(bytes.put(bytes.buf(), OP_LAST_ID)))?),
-    busy_timeout = ms => dec_unit(rpc(req_ch, rep_ch, bytes.freeze(put_i64(bytes.put(bytes.buf(), OP_BUSY_TIMEOUT), ms)))?),
-    in_transaction = () => dec_bool(rpc(req_ch, rep_ch, bytes.freeze(bytes.put(bytes.buf(), OP_IN_TX)))?),
+    last_id = () => dec_int(rpc(req_ch, rep_ch, bytes.buf() |> bytes.put(OP_LAST_ID) |> bytes.freeze)?),
+    busy_timeout = ms => dec_unit(rpc(req_ch, rep_ch, bytes.buf() |> bytes.put(OP_BUSY_TIMEOUT) |> put_i64(ms) |> bytes.freeze)?),
+    in_transaction = () => dec_bool(rpc(req_ch, rep_ch, bytes.buf() |> bytes.put(OP_IN_TX) |> bytes.freeze)?),
     close = () => close_worker(handle, req_ch, rep_ch),
   }
 }

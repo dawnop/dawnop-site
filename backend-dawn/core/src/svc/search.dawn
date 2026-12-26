@@ -18,7 +18,7 @@ pub fn html_escape(s: String) -> String = str.replace(escape_html(s), "&#39;", "
 # normalize tab/newline/CR to spaces so a whitespace-run split matches Python's
 # str.split() (which splits on any whitespace, not only U+0020)
 fn ws_to_space(s: String) -> String =
-  str.replace(str.replace(str.replace(s, "\t", " "), "\n", " "), "\r", " ")
+  s |> str.replace("\t", " ") |> str.replace("\n", " ") |> str.replace("\r", " ")
 # ---- <mark> wrapping on escaped text (case-insensitive, term order) ----
 
 ## Wrap each occurrence of an (escaped) term in <mark>. Operates on already-
@@ -72,14 +72,8 @@ fn slice(xs: List[Char], from: Int, to: Int) -> List[Char] = map(range(from, to)
 # Cursors are opaque; stepping past a matched literal is std's `cursor_skip`,
 # the one sanctioned advance-by-a-known-width.
 
-pub fn strip_md(s: String) -> String = {
-  let a = drop_between(s, "```", "```", " ")
-  let b = drop_between(a, "`", "`", " ")
-  let d = drop_images(b)
-  let e = drop_links(d)
-  let f = drop_symbols(e)
-  collapse_ws(f)
-}
+pub fn strip_md(s: String) -> String =
+  s |> drop_between("```", "```", " ") |> drop_between("`", "`", " ") |> drop_images |> drop_links |> drop_symbols |> collapse_ws
 
 # replace each open..close (inclusive) span with `repl`
 fn drop_between(s: String, open: String, close: String, repl: String) -> String =
@@ -123,33 +117,27 @@ fn drop_links(s: String) -> String =
 
 # at a "[" cursor i: expect [txt](url); return (txt, cursor-after-`)`)
 # cursor_char reports -1 past the end, so the "(" test also covers "] is last"
-fn link_text(s: String, i: cursor.Cursor) -> Option[(String, cursor.Cursor)] =
-  match cursor.find(s, "]", i) {
-    Some(rb) ->
-      if cursor.char(s, cursor.skip(s, rb, "]")) == char.code('(') {
-        match cursor.find(s, ")", cursor.skip(s, cursor.skip(s, rb, "]"), "(")) {
-          Some(rp) -> Some((cursor.slice(s, cursor.skip(s, i, "["), rb), cursor.skip(s, rp, ")")))
-          None -> None
-        }
-      } else {
-        None
-      }
-    None -> None
-  }
+fn link_text(s: String, i: cursor.Cursor) -> Option[(String, cursor.Cursor)] = {
+  let rb = cursor.find(s, "]", i)?
+  if cursor.char(s, cursor.skip(s, rb, "]")) != char.code('(') { return None }
+  let rp = cursor.find(s, ")", cursor.skip(s, cursor.skip(s, rb, "]"), "("))?
+  Some((cursor.slice(s, cursor.skip(s, i, "["), rb), cursor.skip(s, rp, ")")))
+}
 
 # from a "![" at i: find the closing ")" of the following (...) ; return cursor after
-fn paren_end(s: String, i: cursor.Cursor) -> Option[cursor.Cursor] =
-  match link_text(s, i) {
-    Some((_, after)) -> Some(after)
-    None -> None
-  }
+fn paren_end(s: String, i: cursor.Cursor) -> Option[cursor.Cursor] = {
+  let (_, after) = link_text(s, i)?
+  Some(after)
+}
 
 # drop markdown symbols [#>*_~`] (backtick already gone); replace with space
 fn drop_symbols(s: String) -> String =
   from_code_points(map(code_points(s), c => if is_md_sym(c) { ' ' } else { c }))
 
-fn is_md_sym(c: Char) -> Bool =
-  c == '#' || c == '>' || c == '*' || c == '_' || c == '~' || c == '`'
+fn is_md_sym(c: Char) -> Bool = match c {
+  '#' | '>' | '*' | '_' | '~' | '`' -> true
+  _ -> false
+}
 
 # collapse runs of ASCII whitespace to a single space, trim ends
 #
@@ -171,8 +159,10 @@ fn collapse_ws(s: String) -> String = {
   str.trim(from_code_points(acc))
 }
 
-fn is_ws(c: Char) -> Bool =
-  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{000C}'
+fn is_ws(c: Char) -> Bool = match c {
+  ' ' | '\t' | '\n' | '\r' | '\u{000C}' -> true
+  _ -> false
+}
 
 # `index_of_from` used to be hand-rolled here, over `code_points(s)` - it
 # re-materialized the whole article on every call, then scanned it in Dawn. It is

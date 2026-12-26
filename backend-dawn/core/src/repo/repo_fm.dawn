@@ -376,21 +376,15 @@ fn replace_file_tx(rel: String, key: String, content_type: String, size: Int, re
   })
 }
 
-fn superseded_file_key(existing: Option[FileRow], new_key: String) -> Option[String] =
-  match existing {
-    Some(o) ->
-      match o.key {
-        Some(old_key) -> if old_key == new_key { None } else { Some(old_key) }
-        None -> None
-      }
-    None -> None
-  }
+fn superseded_file_key(existing: Option[FileRow], new_key: String) -> Option[String] = {
+  let old_key = existing?.key?
+  if old_key == new_key { None } else { Some(old_key) }
+}
 
-pub fn insert_file(rel: String, key: String, content_type: String, size: Int, representation: Published) -> Result[Int, String] !Db !io =
-  match replace_file(rel, key, content_type, size, representation) {
-    Ok(_) -> Ok(1)
-    Err(m) -> Err(m)
-  }
+pub fn insert_file(rel: String, key: String, content_type: String, size: Int, representation: Published) -> Result[Int, String] !Db !io = {
+  let _ = replace_file(rel, key, content_type, size, representation)?
+  Ok(1)
+}
 
 ## WebDAV final file write: strict parent-chain validation and the upsert share
 ## one immediate transaction. Missing parents are never synthesized here.

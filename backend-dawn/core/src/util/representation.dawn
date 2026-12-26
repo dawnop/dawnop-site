@@ -41,8 +41,8 @@ pub fn valid_etag(s: String) -> Bool = {
 pub fn decimal(s: String) -> Option[Int] = {
   if s == "" { return None }
   for c in code_points(s) { if c < '0' || c > '9' { return None } }
-  match parse_int(s) { Some(n) -> if n >= 0 { Some(n) } else { None }
-    None -> None }
+  let n = parse_int(s)?
+  if n >= 0 { Some(n) } else { None }
 }
 
 pub fn stat_size(body: String, hint: Option[Int]) -> Result[Int, String] !io = {

@@ -166,8 +166,7 @@ fn entry_xml(prefix: String, o: FileRow, profile: String) -> Result[String, Stri
   if o.is_dir { return Ok(response_xml(prefix, o.path, basename(o.path), true, 0, o.content_type, logical_time, logical_time, "")) }
   let value = match representation.parse(o.representation, o.key, o.size, profile) {
     representation.Missing -> return Err(UNAVAILABLE)
-    representation.ObjectIdentity(v) -> v
-    representation.LocalEmpty(v) -> v
+    representation.ObjectIdentity(v) | representation.LocalEmpty(v) -> v
   }
   let v = representation.fields(value)
   Ok(response_xml(prefix, o.path, basename(o.path), false, v.size, o.content_type, v.last_modified_s, logical_time, v.etag))
@@ -988,15 +987,13 @@ fn dav_auth(a: Auth, req: Request) -> Result[Unit, HttpError] !io =
 # base64-decode to UTF-8 text; malformed base64 and non-UTF-8 payload bytes are
 # both an Err instead of a panic. The caller answers 401 either way: credentials
 # the admin could not have typed are refused, not patched up with U+FFFD.
-fn b64_decode_try(s: String) -> Result[String, String] !io =
-  match b64.decode(s, false) {
-    Err(e) -> Err(e)
-    Ok(raw) ->
-      match bytes.decode_utf8_checked(raw) {
-        Ok(t) -> Ok(t)
-        Err(u) -> Err("credentials are not UTF-8 (byte ${u.offset})")
-      }
+fn b64_decode_try(s: String) -> Result[String, String] !io = {
+  let raw = b64.decode(s, false)?
+  match bytes.decode_utf8_checked(raw) {
+    Ok(t) -> Ok(t)
+    Err(u) -> Err("credentials are not UTF-8 (byte ${u.offset})")
   }
+}
 
 # The pre-body guard on every authenticated DAV route: the same check, run by the
 # server before it reads a byte of the body. On PUT that is the whole point,
@@ -1009,41 +1006,34 @@ fn dav_guard(a: Auth) -> Guard =
 # ---- routes ----
 
 fn dav_handler(a: Auth, cl: HttpCell, method: String, download_origin: Option[String]) -> Handler =
-  req =>
-  if method == "OPTIONS" {
-    Ok(options_response())
-  } else {
-    match dav_auth(a, req) {
-      Err(e) -> Err(e)
-      Ok(_) -> {
-        let rel = dav_rel(req)?
-        if method == "PROPFIND" { let _ = propfind_depth(req)? }
-        if method == "GET" || method == "HEAD" || method == "PROPFIND" {
-          match download_origin {
-            Some(origin) -> if not configured(a.qiniu, origin) { return Err(http_error(503, UNAVAILABLE)) }
-            None -> return Err(http_error(503, UNAVAILABLE))
-          }
-        }
-        # One installation point for the whole of WebDAV: this dispatcher is
-        # the innermost thing that owns a request, and the closure it lives in
-        # is a web `Handler`, whose type is closed at `!io` (util/http says
-        # why). GET/PUT/DELETE/MOVE/COPY all reach qiniu from in here.
-        with_upstream(cl, () => with_random_real(() =>
-            match method {
-              "PROPFIND" -> propfind(a, req, rel)
-              "HEAD" -> get_or_head(a, req, rel, unwrap_or(download_origin, ""))
-              "GET" -> get_or_head(a, req, rel, unwrap_or(download_origin, ""))
-              "PUT" -> put(a, req, rel)
-              "DELETE" -> del(a, rel)
-              "MKCOL" -> mkcol(a, rel)
-              "MOVE" -> move_or_copy(a, req, rel, true)
-              "COPY" -> move_or_copy(a, req, rel, false)
-              "LOCK" -> Ok(lock_response(req, rel))
-              "UNLOCK" -> Ok(text(204, ""))
-              _ -> Err(http_error(405, "method not allowed"))
-            }))
+  req => {
+    if method == "OPTIONS" { return Ok(options_response()) }
+    dav_auth(a, req)?
+    let rel = dav_rel(req)?
+    if method == "PROPFIND" { let _ = propfind_depth(req)? }
+    if method == "GET" || method == "HEAD" || method == "PROPFIND" {
+      match download_origin {
+        Some(origin) -> if not configured(a.qiniu, origin) { return Err(http_error(503, UNAVAILABLE)) }
+        None -> return Err(http_error(503, UNAVAILABLE))
       }
     }
+    # One installation point for the whole of WebDAV: this dispatcher is
+    # the innermost thing that owns a request, and the closure it lives in
+    # is a web `Handler`, whose type is closed at `!io` (util/http says
+    # why). GET/PUT/DELETE/MOVE/COPY all reach qiniu from in here.
+    with_upstream(cl, () => with_random_real(() =>
+        match method {
+          "PROPFIND" -> propfind(a, req, rel)
+          "HEAD" | "GET" -> get_or_head(a, req, rel, unwrap_or(download_origin, ""))
+          "PUT" -> put(a, req, rel)
+          "DELETE" -> del(a, rel)
+          "MKCOL" -> mkcol(a, rel)
+          "MOVE" -> move_or_copy(a, req, rel, true)
+          "COPY" -> move_or_copy(a, req, rel, false)
+          "LOCK" -> Ok(lock_response(req, rel))
+          "UNLOCK" -> Ok(text(204, ""))
+          _ -> Err(http_error(405, "method not allowed"))
+        }))
   }
 
 ## All WebDAV routes under /dav/{rest*} (the tail matches /dav and any depth).

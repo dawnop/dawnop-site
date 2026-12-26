@@ -76,9 +76,9 @@ pub fn get_monitor(a: Auth, cl: HttpCell, cfg: MonCfg, cell: TtlCell, respack_ce
   }
 
 fn cached_json(cell: TtlCell, ttl: Int) -> Option[Json] !io =
-  match cache_get(cell, ttl) { None -> None
-    Some(s) -> match parse(s) { Ok(j) -> Some(j)
-      Err(_) -> None }
+  match parse(cache_get(cell, ttl)?) {
+    Ok(j) -> Some(j)
+    Err(_) -> None
   }
 
 # inject quota (settings table over the .env default) when qiniu is configured

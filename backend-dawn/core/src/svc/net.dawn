@@ -110,10 +110,8 @@ pub fn normalize_token(raw: String) -> Option[String] =
 # One typed character, canonicalised; separators vanish.
 fn fold_char(c: Char) -> String =
   match from_code_points([c]) {
-    "-" -> ""
-    " " -> ""
-    "I" -> "1"
-    "L" -> "1"
+    "-" | " " -> ""
+    "I" | "L" -> "1"
     "O" -> "0"
     s -> s
   }

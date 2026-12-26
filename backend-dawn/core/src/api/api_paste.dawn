@@ -37,23 +37,29 @@ fn integer(m: Map[String, Json], k: String, dflt: Int) -> Result[Int, HttpError]
     _ -> Err(http_error(422, "${k} 必须是整数")) }
 
 fn flag(m: Map[String, Json], k: String) -> Result[Bool, HttpError] =
-  match map.get(m, k) { None -> Ok(false)
-    Some(JNull) -> Ok(false)
+  match map.get(m, k) {
+    None | Some(JNull) -> Ok(false)
     Some(JBool(b)) -> Ok(b)
-    _ -> Err(http_error(422, "${k} 必须是布尔值")) }
+    _ -> Err(http_error(422, "${k} 必须是布尔值"))
+  }
 fn opt_string(m: Map[String, Json], k: String) -> Result[Option[String], HttpError] =
-  match map.get(m, k) { None -> Ok(None)
-    Some(JNull) -> Ok(None)
-    Some(JStr("")) -> Ok(None)
+  match map.get(m, k) {
+    None | Some(JNull) | Some(JStr("")) -> Ok(None)
     Some(JStr(s)) -> Ok(Some(s))
-    _ -> Err(http_error(422, "${k} 必须是字符串或 null")) }
+    _ -> Err(http_error(422, "${k} 必须是字符串或 null"))
+  }
 # Lifetime in seconds: `expires_in` (0 = never expires) or the older `days`; not both.
 fn lifetime(m: Map[String, Json]) -> Result[Int, HttpError] =
   match (map.has(m, "expires_in"), map.has(m, "days")) {
     (true, true) -> Err(http_error(422, "expires_in 与 days 只能给一个"))
     (true, false) -> integer(m, "expires_in", 604800)
-    (false, _) -> { let d = integer(m, "days", 7)?
-      if d == 1 || d == 7 || d == 30 { Ok(d * 86400) } else { Err(http_error(422, "保存期限只能是 1、7 或 30 天")) } }
+    (false, _) -> {
+      let d = integer(m, "days", 7)?
+      match d {
+        1 | 7 | 30 -> Ok(d * 86400)
+        _ -> Err(http_error(422, "保存期限只能是 1、7 或 30 天"))
+      }
+    }
   }
 # The delete token from its one header; "" when absent. Hashed before any comparison.
 fn token_hash(req: Request) -> Result[String, HttpError] !io =

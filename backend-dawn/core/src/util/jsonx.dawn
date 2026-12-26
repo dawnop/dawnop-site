@@ -46,7 +46,7 @@ pub fn jopt_str(o: Option[String]) -> Json =
 ## (a non-zero fraction is kept as stored).
 pub fn jdatetime(s: String) -> Json = JStr(iso_datetime(s))
 
-fn iso_datetime(s: String) -> String = join(str.split(drop_zero_frac(s), " "), "T")
+fn iso_datetime(s: String) -> String = s |> drop_zero_frac |> str.split(" ") |> join("T")
 
 fn drop_zero_frac(s: String) -> String =
   match str.split(s, ".") {

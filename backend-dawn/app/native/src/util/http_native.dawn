@@ -321,8 +321,7 @@ fn head_reply(req: OutReq) -> Result[HeadResp, ForeignError] !io = {
       }
   )
   match ran {
-    Err(e) -> Err(map_err(e))
-    Ok(Err(e)) -> Err(map_err(e))
+    Err(e) | Ok(Err(e)) -> Err(map_err(e))
     Ok(Ok(head)) -> Ok(head)
   }
 }
@@ -395,9 +394,7 @@ fn stream_reply(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, Foreig
   ))
   let status_res: Result[Int, ForeignError] = match tried {
     Err(_) -> Err(fault("HostError", "outbound streaming panicked"))
-    Ok(Err(e)) -> Err(map_err(e))
-    Ok(Ok(Err(e))) -> Err(map_err(e))
-    Ok(Ok(Ok(Err(e)))) -> Err(map_err(e))
+    Ok(Err(e)) | Ok(Ok(Err(e))) | Ok(Ok(Ok(Err(e)))) -> Err(map_err(e))
     Ok(Ok(Ok(Ok(s)))) -> Ok(s)
   }
   match status_res {

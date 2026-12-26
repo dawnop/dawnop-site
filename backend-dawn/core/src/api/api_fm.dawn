@@ -359,9 +359,10 @@ fn thumb_fop(content_type: String, size: Int, w: Option[Int], h: Option[Int], mo
   }
 
 # the raster formats seven-niu imageView2 can process (svg etc. excluded)
-fn thumbable(ct: String) -> Bool =
-  ct == "image/jpeg" || ct == "image/png" || ct == "image/webp" || ct == "image/gif" ||
-  ct == "image/bmp" || ct == "image/x-ms-bmp" || ct == "image/tiff"
+fn thumbable(ct: String) -> Bool = match ct {
+  "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/tiff" -> true
+  _ -> false
+}
 
 ## GET /api/fm/download?path= — 302 to the signed URL with an attachment name.
 pub fn download(a: Auth) -> Handler =
@@ -528,8 +529,7 @@ fn register_preflight(a: Auth, rel: String, key: String) -> Result[Unit, String]
 
 fn register_size_hint(m: Map[String, Json]) -> Result[Option[Int], String] =
   match map.get(m, "size") {
-    None -> Ok(None)
-    Some(JNull) -> Ok(None)
+    None | Some(JNull) -> Ok(None)
     Some(JInt(n)) -> if n >= 0 { Ok(Some(n)) } else { Err("invalid file size") }
     _ -> Err("invalid file size")
   }
