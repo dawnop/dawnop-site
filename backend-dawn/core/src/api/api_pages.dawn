@@ -3,7 +3,6 @@
 # routing and render roots the FastAPI builtin filter strips.
 use std/str
 use std/map
-use std/list
 use web/types.{Handler, http_error, as_http, opt_param_int, json_ok, json_response, text, body_text}
 use web/router.{Route, route_get, route_post, route_put, route_delete}
 use json/value.{Json, JArr, JInt}
@@ -194,18 +193,17 @@ pub fn page_reorder(a: Auth) -> Handler =
 # non-array, or any non-int element → None (→ 422). Empty array is valid (Some []).
 fn strict_int_list(m: Map[String, Json], key: String) -> Option[List[Int]] =
   match map.get(m, key) {
-    Some(JArr(xs)) -> all_ints(xs, [])
-    _ -> None
-  }
-
-fn all_ints(xs: List[Json], acc: List[Int]) -> Option[List[Int]] =
-  if len(xs) == 0 {
-    Some(acc)
-  } else {
-    match xs[0] {
-      JInt(n) -> all_ints(list.drop(xs, 1), acc ++ [n])
-      _ -> None
+    Some(JArr(xs)) -> {
+      var acc: List[Int] = []
+      for x in xs {
+        match x {
+          JInt(n) -> { acc = acc ++ [n] }
+          _ -> return None
+        }
+      }
+      Some(acc)
     }
+    _ -> None
   }
 
 fn reorder_read(ids: List[Int]) -> Result[List[Json], String] !Db !io = {

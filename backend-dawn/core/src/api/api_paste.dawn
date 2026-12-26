@@ -260,14 +260,12 @@ fn write_settings(values: List[(String, Result[Int, HttpError], Int)]) -> Result
   }
   Ok(())
 }
-fn delete_ids(ss: List[Result[String, HttpError]]) -> Result[Int, String] !Db !io =
-  match ss {
-    [] -> Ok(0)
-    [s, ..rest] -> {
-      let id = match s { Ok(v) -> v
-        Err(_) -> return Err("invalid validated paste id") }
-      let n = exec("delete from pastes where id=?", [PStr(id)])?
-      let more = delete_ids(rest)?
-      Ok(n + more)
-    }
+fn delete_ids(ss: List[Result[String, HttpError]]) -> Result[Int, String] !Db !io = {
+  var total = 0
+  for s in ss {
+    let id = match s { Ok(v) -> v
+      Err(_) -> return Err("invalid validated paste id") }
+    total = total + exec("delete from pastes where id=?", [PStr(id)])?
   }
+  Ok(total)
+}

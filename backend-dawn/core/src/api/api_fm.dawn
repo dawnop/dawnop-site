@@ -133,13 +133,12 @@ pub fn move(a: Auth) -> Handler =
 # the destination's segments followed by one leaf name, so checking the two
 # ingredients checks the target exactly, without a second copy of the join that
 # could drift away from the one svc/files plans with.
-fn check_relocation_targets(dest: String, sources: List[String], i: Int) -> Result[Unit, HttpError] =
-  if i >= len(sources) {
-    require_admissible_names(dest)
-  } else {
-    let _leaf = require_admissible_names(basename(fm_split(sources[i])))?
-    check_relocation_targets(dest, sources, i + 1)
+fn check_relocation_targets(dest: String, sources: List[String], i: Int) -> Result[Unit, HttpError] = {
+  for j in i..len(sources) {
+    let _leaf = require_admissible_names(basename(fm_split(sources[j])))?
   }
+  require_admissible_names(dest)
+}
 
 # ---- qiniu URL / upload endpoints (read-only: sign & redirect, no mutation) ----
 

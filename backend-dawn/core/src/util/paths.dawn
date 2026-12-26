@@ -119,19 +119,15 @@ pub type NameVerdict =
 ## directory into being on its way to a clean leaf. The accepted cost: a legacy
 ## row whose own path carries an edge space is frozen against writes until
 ## someone renames it clean.
-pub fn name_verdict(path: String) -> NameVerdict = first_verdict(str.split(path, "/"), 0)
-
-fn first_verdict(segs: List[String], i: Int) -> NameVerdict =
-  if i >= len(segs) {
-    NameAccepted
-  } else {
-    match segment_verdict(segs[i]) {
-      NameAccepted -> first_verdict(segs, i + 1)
-      NameAllBlank -> NameAllBlank
-      NameEdgeBlank -> NameEdgeBlank
-      NameDotSegment -> NameDotSegment
+pub fn name_verdict(path: String) -> NameVerdict = {
+  for seg in str.split(path, "/") {
+    match segment_verdict(seg) {
+      NameAccepted -> ()
+      v -> return v
     }
   }
+  NameAccepted
+}
 
 # An empty segment is accepted here: "" equals its own trim. Emptiness is a
 # different defect with its own checks at the call sites ("缺少 name",

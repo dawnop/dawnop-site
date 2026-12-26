@@ -25,34 +25,36 @@ fn ws_to_space(s: String) -> String =
 ## escaped text with escaped terms, left-to-right, case-insensitive.
 pub fn mark(escaped: String, terms: List[String]) -> String = {
   let esc_terms = filter(map(terms, html_escape), t => t != "")
-  if len(esc_terms) == 0 { escaped } else { mark_scan(code_points(escaped), esc_terms, 0, "") }
-}
-
-fn mark_scan(cps: List[Char], terms: List[String], i: Int, acc: String) -> String =
-  if i >= len(cps) {
-    acc
-  } else {
-    match first_match(cps, terms, i, 0) {
+  if len(esc_terms) == 0 { return escaped }
+  let cps = code_points(escaped)
+  var i = 0
+  var acc = ""
+  while i < len(cps) {
+    match first_match(cps, esc_terms, i) {
       Some(len_cp) -> {
         let matched = from_code_points(slice(cps, i, i + len_cp))
-        mark_scan(cps, terms, i + len_cp, acc ++ "<mark>" ++ matched ++ "</mark>")
+        acc = "${acc}<mark>${matched}</mark>"
+        i = i + len_cp
       }
-      None -> mark_scan(cps, terms, i + 1, acc ++ from_code_points(slice(cps, i, i + 1)))
+      None -> {
+        acc = acc ++ from_code_points([cps[i]])
+        i = i + 1
+      }
     }
   }
+  acc
+}
 
-fn first_match(cps: List[Char], terms: List[String], i: Int, ti: Int) -> Option[Int] =
-  if ti >= len(terms) {
-    None
-  } else {
-    let tcps = code_points(terms[ti])
+fn first_match(cps: List[Char], terms: List[String], i: Int) -> Option[Int] = {
+  for term in terms {
+    let tcps = code_points(term)
     let tl = len(tcps)
     if tl > 0 && i + tl <= len(cps) && ci_eq(slice(cps, i, i + tl), tcps) {
-      Some(tl)
-    } else {
-      first_match(cps, terms, i, ti + 1)
+      return Some(tl)
     }
   }
+  None
+}
 
 fn ci_eq(a: List[Char], b: List[Char]) -> Bool =
   str.to_lower(from_code_points(a)) == str.to_lower(from_code_points(b))
@@ -154,32 +156,39 @@ fn is_md_sym(c: Char) -> Bool =
 # Accumulates code points and converts once at the end. Building the String with
 # `++` instead would copy the whole accumulator on every character — linear work
 # per character, quadratic over the article.
-fn collapse_ws(s: String) -> String = str.trim(from_code_points(collapse(code_points(s), 0, false, [])))
-
-fn collapse(cps: List[Char], i: Int, last_ws: Bool, acc: List[Char]) -> List[Char] =
-  if i >= len(cps) {
-    acc
-  } else {
-    let c = cps[i]
+fn collapse_ws(s: String) -> String = {
+  var last_ws = false
+  var acc: List[Char] = []
+  for c in code_points(s) {
     if is_ws(c) {
-      if last_ws { collapse(cps, i + 1, true, acc) } else { collapse(cps, i + 1, true, acc ++ [' ']) }
+      if not last_ws { acc = acc ++ [' '] }
+      last_ws = true
     } else {
-      collapse(cps, i + 1, false, acc ++ [c])
+      acc = acc ++ [c]
+      last_ws = false
     }
   }
+  str.trim(from_code_points(acc))
+}
 
 fn is_ws(c: Char) -> Bool =
   c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{000C}'
 
-# `index_of_from` used to be hand-rolled here, over `code_points(s)` — it
+# `index_of_from` used to be hand-rolled here, over `code_points(s)` - it
 # re-materialized the whole article on every call, then scanned it in Dawn. It is
 # now std's cursor-based one, which is the same search the JVM does on the string
 # itself. That this file needed the function at all is why std grew it.
 
 # walk `n` characters forward from a cursor, stopping at the end
 # (walking back is std's `cursor.back`, which this file's copy predated)
-fn fwd(s: String, c: cursor.Cursor, n: Int) -> cursor.Cursor =
-  if n <= 0 || cursor.done(s, c) { c } else { fwd(s, cursor.next(s, c), n - 1) }
+fn fwd(s: String, c: cursor.Cursor, n: Int) -> cursor.Cursor = {
+  var cur = c
+  for _ in 0..n {
+    if cursor.done(s, cur) { return cur }
+    cur = cursor.next(s, cur)
+  }
+  cur
+}
 
 # ---- highlight builders ----
 
@@ -242,7 +251,7 @@ pub fn search_published(q: String, page: Int, size: Int) -> Result[Json, String]
     let offset = (page - 1) * size
     let collected = collect_ids(query_str, terms, offset, size)?
     let (total, ids) = collected
-    let items = build_items(ids, terms, 0, [])?
+    let items = build_items(ids, terms)?
     Ok(obj([
       ("total", jint(total)),
       ("page", jint(page)),
@@ -284,16 +293,16 @@ fn like_query(terms: List[String], offset: Int, size: Int) -> Result[(Int, List[
   Ok((total, map(rows, r => int_at(r, 0))))
 }
 
-fn build_items(ids: List[Int], terms: List[String], i: Int, acc: List[Json]) -> Result[List[Json], String] !Db !io =
-  if i >= len(ids) {
-    Ok(acc)
-  } else {
-    let item = item_for(ids[i], terms)?
-    match item {
-      Some(j) -> build_items(ids, terms, i + 1, acc ++ [j])
-      None -> build_items(ids, terms, i + 1, acc)
+fn build_items(ids: List[Int], terms: List[String]) -> Result[List[Json], String] !Db !io = {
+  var acc: List[Json] = []
+  for id in ids {
+    match item_for(id, terms)? {
+      Some(j) -> { acc = acc ++ [j] }
+      None -> ()
     }
   }
+  Ok(acc)
+}
 
 fn item_for(id: Int, terms: List[String]) -> Result[Option[Json], String] !Db !io = {
   let rows = query("select id, title, slug, created_at, content, summary from articles where id = ?", [PInt(id)], [ColInt, ColStr, ColStr, ColStr, ColStr, ColStr])?

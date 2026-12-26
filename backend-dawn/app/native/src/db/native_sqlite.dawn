@@ -83,11 +83,7 @@ pub fn probe_engine() -> String !io =
 
 fn initialize(c: sqlite.Db, ext: String) -> Result[Unit, ForeignError] !io = {
   sqlite.busy_timeout(c, 5000)?
-  let mode = sqlite.query(c, "PRAGMA journal_mode=WAL", [], [sqlite.ColText])?
-  match mode.rows {
-    [[sqlite.Text("wal")]] -> ()
-    _ -> return Err(ForeignError { kind = "site.db.wal", message = "SQLite did not enter WAL mode", cause = None })
-  }
+  ensure_wal(c, true)?
   load_simple(c, ext)
 }
 
@@ -202,26 +198,27 @@ fn get_params(data: Bytes, off0: Int) -> (List[SqlV], Int) = {
   let (count, o0) = get_i64(data, off0)
   var off = o0
   var out: List[SqlV] = []
-  var i = 0
-  while i < count {
+  for _ in 0..count {
     let tag = bytes.at(data, off)
     off = off + 1
-    if tag == 0 {
-      out = out ++ [PNull]
-    } else if tag == 1 {
-      let (v, o1) = get_i64(data, off)
-      out = out ++ [PInt(v)]
-      off = o1
-    } else if tag == 2 {
-      let (v, o1) = get_f64(data, off)
-      out = out ++ [PFloat(v)]
-      off = o1
-    } else {
-      let (v, o1) = get_str(data, off)
-      out = out ++ [PStr(v)]
-      off = o1
+    match tag {
+      0 -> { out = out ++ [PNull] }
+      1 -> {
+        let (v, o1) = get_i64(data, off)
+        out = out ++ [PInt(v)]
+        off = o1
+      }
+      2 -> {
+        let (v, o1) = get_f64(data, off)
+        out = out ++ [PFloat(v)]
+        off = o1
+      }
+      _ -> {
+        let (v, o1) = get_str(data, off)
+        out = out ++ [PStr(v)]
+        off = o1
+      }
     }
-    i = i + 1
   }
   (out, off)
 }
@@ -230,12 +227,10 @@ fn get_cols(data: Bytes, off0: Int) -> (List[Col], Int) = {
   let (count, o0) = get_i64(data, off0)
   var off = o0
   var out: List[Col] = []
-  var i = 0
-  while i < count {
+  for _ in 0..count {
     let tag = bytes.at(data, off)
     off = off + 1
-    out = out ++ [if tag == 1 { ColInt } else if tag == 2 { ColFloat } else { ColStr }]
-    i = i + 1
+    out = out ++ [match tag { 1 -> ColInt, 2 -> ColFloat, _ -> ColStr }]
   }
   (out, off)
 }
@@ -285,44 +280,41 @@ fn dec_qr(data: Bytes) -> Result[QueryResult, String] = {
   let (ncount, o0) = get_i64(data, 1)
   var off = o0
   var names: List[String] = []
-  var ni = 0
-  while ni < ncount {
+  for _ in 0..ncount {
     let (nm, o1) = get_str(data, off)
     names = names ++ [nm]
     off = o1
-    ni = ni + 1
   }
   let (rcount, o2) = get_i64(data, off)
   off = o2
   var rows: List[List[Cell]] = []
-  var ri = 0
-  while ri < rcount {
+  for _ in 0..rcount {
     let (ccount, o3) = get_i64(data, off)
     off = o3
     var row: List[Cell] = []
-    var ci = 0
-    while ci < ccount {
+    for _ in 0..ccount {
       let tag = bytes.at(data, off)
       off = off + 1
-      if tag == 0 {
-        row = row ++ [VNull]
-      } else if tag == 1 {
-        let (v, o4) = get_i64(data, off)
-        row = row ++ [VInt(v)]
-        off = o4
-      } else if tag == 2 {
-        let (v, o4) = get_f64(data, off)
-        row = row ++ [VFloat(v)]
-        off = o4
-      } else {
-        let (v, o4) = get_str(data, off)
-        row = row ++ [VStr(v)]
-        off = o4
+      match tag {
+        0 -> { row = row ++ [VNull] }
+        1 -> {
+          let (v, o4) = get_i64(data, off)
+          row = row ++ [VInt(v)]
+          off = o4
+        }
+        2 -> {
+          let (v, o4) = get_f64(data, off)
+          row = row ++ [VFloat(v)]
+          off = o4
+        }
+        _ -> {
+          let (v, o4) = get_str(data, off)
+          row = row ++ [VStr(v)]
+          off = o4
+        }
       }
-      ci = ci + 1
     }
     rows = rows ++ [row]
-    ri = ri + 1
   }
   Ok(QueryResult { names = names, rows = rows })
 }
@@ -402,14 +394,11 @@ fn ensure_wal(c: sqlite.Db, create_wal: Bool) -> Result[Unit, ForeignError] !io 
     })
   }
   let switched = sqlite.query(c, "PRAGMA journal_mode=WAL", [], [sqlite.ColText])?
-  if switched.rows == [[sqlite.Text("wal")]] { Ok(()) }
-  else {
-    Err(ForeignError {
-      kind = "site.db.wal",
-      message = "SQLite did not enter WAL mode",
-      cause = None,
-    })
+  match switched.rows {
+    [[sqlite.Text("wal")]] -> ()
+    _ -> return Err(ForeignError { kind = "site.db.wal", message = "SQLite did not enter WAL mode", cause = None })
   }
+  Ok(())
 }
 
 fn worker_main(path: String, ext: String, create_wal: Bool, query_only: Bool, req_id: Int, rep_id: Int) -> Int !io = {

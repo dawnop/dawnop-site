@@ -30,13 +30,13 @@ pub fn put_settings(a: Auth) -> Handler =
 fn write_settings(m: Map[String, Json], storage_quota: Int) -> Result[Json, String] !Db !io =
   with_immediate_tx(() => {
     let keys = map.keys(m)
-    let _v = validate_settings(keys, m, 0)?
+    let _v = validate_settings(keys, m)?
     let file_max = prospective(m, "drop_file_max_mb", 100)?
     let total_max = prospective(m, "drop_total_max_mb", 1024)?
     if total_max < file_max {
       Err("总上限不能小于单个文件上限")
     } else {
-      let _w = write_all_settings(keys, m, 0)?
+      let _w = write_all_settings(keys, m)?
       repo_settings.read_all(storage_quota)
     }
   })
@@ -47,54 +47,43 @@ fn prospective(m: Map[String, Json], key: String, dflt: Int) -> Result[Int, Stri
     None -> repo_settings.setting_int(key, dflt)
   }
 
-fn validate_settings(keys: List[String], m: Map[String, Json], i: Int) -> Result[Bool, String] !io =
-  if i == len(keys) {
-    Ok(true)
-  } else {
-    let key = keys[i]
+fn validate_settings(keys: List[String], m: Map[String, Json]) -> Result[Bool, String] !io = {
+  for key in keys {
     if repo_settings.is_text_key(key) {
       match map.get(m, key) {
-        Some(JStr(v)) -> {
+        Some(JStr(v)) ->
           match repo_settings.text_refusal(key, v) {
-            Some(why) -> Err(why)
-            None -> validate_settings(keys, m, i + 1)
+            Some(why) -> return Err(why)
+            None -> ()
           }
-        }
-        _ -> Err("${key} 应为字符串")
+        _ -> return Err("${key} 应为字符串")
       }
     } else {
       # unknown key is reported first (like FastAPI), even for a non-int value
       match strict_int(m, key) {
-        Some(n) -> {
-          let _chk = repo_settings.check_setting(key, n)?
-          validate_settings(keys, m, i + 1)
-        }
+        Some(n) -> { let _chk = repo_settings.check_setting(key, n)? }
         None -> match repo_settings.range_of(key) {
-          None -> Err("未知配置项：${key}")
-          Some(pair) -> {
-            let (lo, hi) = pair
-            Err("${key} 应为 ${lo}~${hi} 的整数")
-          }
+          None -> return Err("未知配置项：${key}")
+          Some((lo, hi)) -> return Err("${key} 应为 ${lo}~${hi} 的整数")
         }
       }
     }
   }
+  Ok(true)
+}
 
-fn write_all_settings(keys: List[String], m: Map[String, Json], i: Int) -> Result[Bool, String] !Db !io =
-  if i == len(keys) {
-    Ok(true)
-  } else {
-    let key = keys[i]
+fn write_all_settings(keys: List[String], m: Map[String, Json]) -> Result[Bool, String] !Db !io = {
+  for key in keys {
     if repo_settings.is_text_key(key) {
       let _t = repo_settings.put_text(key, match map.get(m, key) { Some(JStr(v)) -> v
         _ -> "" })?
-      write_all_settings(keys, m, i + 1)
     } else {
-      let v = match strict_int(m, key) { Some(n) -> n, None -> 0 }
+      let v = unwrap_or(strict_int(m, key), 0)
       let _p = repo_settings.put_one(key, v)?
-      write_all_settings(keys, m, i + 1)
     }
   }
+  Ok(true)
+}
 
 # a strict integer JSON value: JInt only. A float (JNum, incl. 3.0), bool, string,
 # null, or absent → None, so FastAPI's `isinstance(v,int) and not isinstance(v,bool)`

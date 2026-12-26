@@ -305,10 +305,8 @@ fn parse_port(a: List[Int], p: Int, q: Int) -> Result[Int, String] = {
   while i < q - 1 && a[i] == 48 { i = i + 1 }
   if q - i > 10 { return Err("Malformed port number") }
   var v = 0
-  var j = i
-  while j < q {
+  for j in i..q {
     v = v * 10 + (a[j] - 48)
-    j = j + 1
   }
   if v > 2147483647 { Err("Malformed port number") } else { Ok(v) }
 }

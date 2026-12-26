@@ -75,16 +75,13 @@ pub fn delete_page(id: Int) -> Result[Int, String] !Db !io = {
 ## Reorder: assign nav_order by position in the id list. Duplicate ids are
 ## dropped preserving first-seen order (matches FastAPI's dedup) so a repeated id
 ## doesn't shift later positions.
-pub fn reorder_pages(ids: List[Int]) -> Result[Int, String] !Db !io =
-  reorder_loop(dedup_ints(ids), 0)
-
-fn reorder_loop(ids: List[Int], i: Int) -> Result[Int, String] !Db !io =
-  if i == len(ids) {
-    Ok(0)
-  } else {
-    let _u = exec("update pages set nav_order = ? where id = ?", [PInt(i), PInt(ids[i])])?
-    reorder_loop(ids, i + 1)
+pub fn reorder_pages(ids: List[Int]) -> Result[Int, String] !Db !io = {
+  let unique = dedup_ints(ids)
+  for i in 0..len(unique) {
+    let _u = exec("update pages set nav_order = ? where id = ?", [PInt(i), PInt(unique[i])])?
   }
+  Ok(0)
+}
 
 fn dedup_ints(xs: List[Int]) -> List[Int] =
   fold(xs, [], (acc, x) => if int_member(acc, x) { acc } else { acc ++ [x] })

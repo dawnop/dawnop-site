@@ -9,11 +9,9 @@ const BLOCK: Int = 64
 
 fn pad_with(key: Bytes, pad_byte: Int, msg: Bytes) -> Bytes = {
   var out = bytes.buf()
-  var i = 0
-  while i < BLOCK {
+  for i in 0..BLOCK {
     let k = if i < len(key) { bytes.at(key, i) } else { 0 }
     out = bytes.put(out, k ^ pad_byte)
-    i = i + 1
   }
   bytes.freeze(bytes.put_bytes(out, msg))
 }

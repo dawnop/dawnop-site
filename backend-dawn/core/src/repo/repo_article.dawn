@@ -10,22 +10,22 @@ use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str, jdatetime}
 # ---- word count (matches app/models/article.py) ----
 
 ## CJK code points (U+4E00..U+9FFF) plus maximal ASCII-alphanumeric runs.
-pub fn word_count(content: String) -> Int =
-  count_words(code_points(content), 0, false, 0)
-
-fn count_words(cs: List[Char], i: Int, in_word: Bool, acc: Int) -> Int =
-  if i == len(cs) {
-    acc
-  } else {
-    let c = cs[i]
+pub fn word_count(content: String) -> Int = {
+  var in_word = false
+  var acc = 0
+  for c in code_points(content) {
     if is_cjk(c) {
-      count_words(cs, i + 1, false, acc + 1)
+      acc = acc + 1
+      in_word = false
     } else if is_alnum(c) {
-      count_words(cs, i + 1, true, if in_word { acc } else { acc + 1 })
+      if not in_word { acc = acc + 1 }
+      in_word = true
     } else {
-      count_words(cs, i + 1, false, acc)
+      in_word = false
     }
   }
+  acc
+}
 
 fn is_cjk(c: Char) -> Bool = c >= '\u{4E00}' && c <= '\u{9FFF}'
 
@@ -76,13 +76,13 @@ fn list_item_json(r: Row) -> Result[Json, String] !Db !io = {
   ]))
 }
 
-fn shape_items(rows: List[Row], i: Int, acc: List[Json]) -> Result[List[Json], String] !Db !io =
-  if i == len(rows) {
-    Ok(acc)
-  } else {
-    let item = list_item_json(rows[i])?
-    shape_items(rows, i + 1, acc ++ [item])
+fn shape_items(rows: List[Row]) -> Result[List[Json], String] !Db !io = {
+  var acc: List[Json] = []
+  for r in rows {
+    acc = acc ++ [list_item_json(r)?]
   }
+  Ok(acc)
+}
 
 ## Shape one full-detail row (with content + tags) into the Article JSON. Shared
 ## by the admin-get and both public detail paths; `id` is read from the row.
@@ -118,7 +118,7 @@ pub fn list_published(tag: Option[String], page: Int, size: Int) -> Result[(Int,
       query_rows("select ${LIST_COLS} from articles a where a.published = 1 order by a.created_at desc limit ? offset ?",
         [PInt(size), PInt(offset)], list_col_types())?
   }
-  let items = shape_items(rows, 0, [])?
+  let items = shape_items(rows)?
   Ok((total, items))
 }
 
@@ -137,7 +137,7 @@ pub fn list_admin(pub_filter: Option[Bool], page_id: Option[Int], q: Option[Stri
   let cnt = query("select count(*) from articles a ${where}", params, [ColInt])?
   let total = first_int_or(cnt, 0)
   let rows = query_rows("select ${LIST_COLS} from articles a ${where} order by a.created_at desc limit ? offset ?", params ++ [PInt(size), PInt(offset)], list_col_types())?
-  let items = shape_items(rows, 0, [])?
+  let items = shape_items(rows)?
   Ok((total, items))
 }
 
@@ -175,7 +175,7 @@ pub fn list_by_page(page_id: Int, page: Int, size: Int) -> Result[(Int, List[Jso
   let total = first_int_or(cnt, 0)
   let rows = query_rows("select ${LIST_COLS} from articles a where a.published = 1 and a.page_id = ? order by a.created_at desc limit ? offset ?",
     [PInt(page_id), PInt(size), PInt(offset)], list_col_types())?
-  let items = shape_items(rows, 0, [])?
+  let items = shape_items(rows)?
   Ok((total, items))
 }
 
