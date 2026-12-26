@@ -5,7 +5,7 @@
 # Like the upload links, these tables are created by the Dawn backend itself
 # (`create table if not exists`, run by the explicit migration) because backend/
 # is frozen. A rollback to FastAPI ignores them.
-use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Cell, query, exec, execute, require_tx, scalar_int, int_at, str_at, bool_at, first_map}
+use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Cell, query_map, query_one, exec, execute, require_tx, scalar_int, int_at, str_at, bool_at}
 
 ## One join token as stored. `token` is the normalized 8-character code; lookups
 ## match `token_hash`, the plaintext is kept so the admin can copy it again.
@@ -65,21 +65,15 @@ pub fn insert_token(token_hash: String, token: String, note: String, expires_at:
   }
 }
 
-pub fn token_by_hash(token_hash: String) -> Result[Option[NetToken], String] !Db !io = {
-  let rows = query("select ${TOKEN_COLS} from net_tokens where token_hash = ?", [PStr(token_hash)], token_cols())?
-  Ok(first_map(rows, r => token_of(r)))
-}
+pub fn token_by_hash(token_hash: String) -> Result[Option[NetToken], String] !Db !io =
+  query_one("select ${TOKEN_COLS} from net_tokens where token_hash = ?", [PStr(token_hash)], token_cols(), token_of)
 
-pub fn token_by_id(id: Int) -> Result[Option[NetToken], String] !Db !io = {
-  let rows = query("select ${TOKEN_COLS} from net_tokens where id = ?", [PInt(id)], token_cols())?
-  Ok(first_map(rows, r => token_of(r)))
-}
+pub fn token_by_id(id: Int) -> Result[Option[NetToken], String] !Db !io =
+  query_one("select ${TOKEN_COLS} from net_tokens where id = ?", [PInt(id)], token_cols(), token_of)
 
 ## Every token, newest first.
-pub fn list_tokens() -> Result[List[NetToken], String] !Db !io = {
-  let rows = query("select ${TOKEN_COLS} from net_tokens order by id desc", [], token_cols())?
-  Ok(map(rows, r => token_of(r)))
-}
+pub fn list_tokens() -> Result[List[NetToken], String] !Db !io =
+  query_map("select ${TOKEN_COLS} from net_tokens order by id desc", [], token_cols(), token_of)
 
 ## Mark a token revoked. False when no such token exists; revoking twice is fine.
 pub fn revoke_token(id: Int) -> Result[Bool, String] !Db !io = {
@@ -139,8 +133,7 @@ pub fn insert_remote(remote_id: String, token_id: Int, name: String, address: St
   let _t = require_tx("net remote insert")?
   let _i = exec("insert into net_remotes (remote_id, token_id, name, address, host_key, created_at, expires_at, last_seen) values (?, ?, ?, ?, ?, datetime('now'), ?, ?)",
     [PStr(remote_id), PInt(token_id), PStr(name), PStr(address), PStr(host_key), PInt(expires_at), PInt(now)])?
-  let rows = query("select ${REMOTE_COLS} from net_remotes where remote_id = ?", [PStr(remote_id)], remote_cols())?
-  match first_map(rows, r => remote_of(r)) {
+  match query_one("select ${REMOTE_COLS} from net_remotes where remote_id = ?", [PStr(remote_id)], remote_cols(), remote_of)? {
     Some(d) -> Ok(d)
     None -> Err("inserted net remote vanished: ${remote_id}")
   }
@@ -173,18 +166,14 @@ pub fn supersede_remotes(token_id: Int, name: String) -> Result[Int, String] !Db
 
 ## The sessions of one token that have not expired and whose last heartbeat is
 ## at or after `alive_since`, newest first.
-pub fn live_remotes(token_id: Int, now: Int, alive_since: Int) -> Result[List[NetRemote], String] !Db !io = {
-  let rows = query("select ${REMOTE_COLS} from net_remotes where token_id = ? and expires_at > ? and last_seen >= ? order by id desc",
-    [PInt(token_id), PInt(now), PInt(alive_since)], remote_cols())?
-  Ok(map(rows, r => remote_of(r)))
-}
+pub fn live_remotes(token_id: Int, now: Int, alive_since: Int) -> Result[List[NetRemote], String] !Db !io =
+  query_map("select ${REMOTE_COLS} from net_remotes where token_id = ? and expires_at > ? and last_seen >= ? order by id desc",
+    [PInt(token_id), PInt(now), PInt(alive_since)], remote_cols(), remote_of)
 
 ## Every session with its code, newest first.
-pub fn list_remotes() -> Result[List[NetRemoteRow], String] !Db !io = {
-  let rows = query("select r.id, r.remote_id, r.token_id, r.name, r.address, r.host_key, r.created_at, r.expires_at, r.last_seen, coalesce(t.token, '') from net_remotes r left join net_tokens t on t.id = r.token_id order by r.id desc",
-    [], remote_cols() ++ [ColStr])?
-  Ok(map(rows, r => NetRemoteRow { remote = remote_of(r), token = str_at(r, 9) }))
-}
+pub fn list_remotes() -> Result[List[NetRemoteRow], String] !Db !io =
+  query_map("select r.id, r.remote_id, r.token_id, r.name, r.address, r.host_key, r.created_at, r.expires_at, r.last_seen, coalesce(t.token, '') from net_remotes r left join net_tokens t on t.id = r.token_id order by r.id desc",
+    [], remote_cols() ++ [ColStr], r => NetRemoteRow { remote = remote_of(r), token = str_at(r, 9) })
 
 ## Force a session closed by its row id. False when no such session exists.
 pub fn delete_remote(id: Int) -> Result[Bool, String] !Db !io = {

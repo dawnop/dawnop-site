@@ -70,6 +70,60 @@ pub fn scalar_int(q: String, ps: List[SqlV]) -> Result[Int, String] !Db = {
   }
 }
 
+## Bind an optional Int as PInt or PNull.
+pub fn p_opt_int(v: Option[Int]) -> SqlV =
+  match v {
+    Some(n) -> PInt(n)
+    None -> PNull
+  }
+
+## Bind an optional String as PStr or PNull.
+pub fn p_opt_str(v: Option[String]) -> SqlV =
+  match v {
+    Some(s) -> PStr(s)
+    None -> PNull
+  }
+
+## Bind a Bool as SQLite 0/1 PInt.
+pub fn p_bool(b: Bool) -> SqlV = PInt(bool_int(b))
+
+## Query and map every positional row with `f`.
+pub fn query_map[T](q: String, ps: List[SqlV], cols: List[Col], f: fn(List[Cell]) -> T) -> Result[List[T], String] !Db =
+  Ok(map(query(q, ps, cols)?, f))
+
+## Query and map the first positional row with `f`, or None when empty.
+pub fn query_one[T](q: String, ps: List[SqlV], cols: List[Col], f: fn(List[Cell]) -> T) -> Result[Option[T], String] !Db =
+  match get(query(q, ps, cols)?, 0) {
+    Some(r) -> Ok(Some(f(r)))
+    None -> Ok(None)
+  }
+
+## Query by column name and map every row with `f`.
+pub fn query_rows_map[T](q: String, ps: List[SqlV], cols: List[Col], f: fn(Row) -> T) -> Result[List[T], String] !Db =
+  Ok(map(query_rows(q, ps, cols)?, f))
+
+## Query by column name and map the first row with `f`, or None when empty.
+pub fn query_rows_one[T](q: String, ps: List[SqlV], cols: List[Col], f: fn(Row) -> T) -> Result[Option[T], String] !Db =
+  match get(query_rows(q, ps, cols)?, 0) {
+    Some(r) -> Ok(Some(f(r)))
+    None -> Ok(None)
+  }
+
+## True when a scalar count/exists query returns a positive integer.
+pub fn exists_query(q: String, ps: List[SqlV]) -> Result[Bool, String] !Db =
+  Ok(scalar_int(q, ps)? > 0)
+
+## Comma-separated SQL bind placeholders (`"?,?,?"`) for an IN clause of length `n`.
+pub fn sql_placeholders(n: Int) -> String = join(map(range(0, n), _i => "?"), ",")
+
+## Whether `table` already defines column `col`.
+pub fn has_column(table: String, col: String) -> Result[Bool, String] !Db =
+  exists_query("select count(*) from pragma_table_info('${table}') where name = ?", [PStr(col)])
+
+## Additive schema upgrade: add a column when missing from `table`.
+pub fn add_column_if_missing(table: String, col: String, ddl: String) -> Result[Unit, String] !Db =
+  if not has_column(table, col)? { execute("alter table ${table} add column ${ddl}", []) } else { Ok(()) }
+
 fn nested_tx_refusal(m: String) -> Bool = str.contains(m, "within a transaction")
 
 ## Refuse a nested transaction without changing its caller's pending writes.

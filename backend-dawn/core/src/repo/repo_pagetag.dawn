@@ -1,7 +1,7 @@
 # Page and tag write model (M6 knife 9): create/update/delete/reorder pages,
 # rename/merge/cleanup/delete tags. Mirrors app/api/pages.py and tags.py.
 use std/str
-use db/sql.{Db, SqlV, PInt, PStr, ColInt, ColStr, query, exec, last_id, str_at, first_str, first_str_or, first_bool_or, first_int_or, bool_int, row_sig}
+use db/sql.{Db, SqlV, PInt, PStr, ColStr, query, exec, last_id, scalar_int, exists_query, p_bool, str_at, first_str, first_str_or, row_sig}
 use repo/repo_write.{unique_slug, clip}
 
 # ---- pages ----
@@ -26,7 +26,7 @@ pub fn create_page(p: NewPage) -> Result[Int, String] !Db !io = {
   let created_expr = match p.created_at { Some(_x) -> "datetime(?)", None -> "datetime('now')" }
   let created_params: List[SqlV] = match p.created_at { Some(s) -> [PStr(s)], None -> [] }
   let _i = exec("insert into pages (title, slug, type, description, content, nav_visible, nav_order, auto_title, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ${created_expr}, datetime('now'))",
-    [PStr(p.title), PStr(slug), PStr(p.kind), PStr(p.description), PStr(p.content), PInt(bool_int(p.nav_visible)), PInt(p.nav_order), PInt(bool_int(p.auto_title))] ++ created_params)?
+    [PStr(p.title), PStr(slug), PStr(p.kind), PStr(p.description), PStr(p.content), p_bool(p.nav_visible), PInt(p.nav_order), p_bool(p.auto_title)] ++ created_params)?
   last_id()
 }
 
@@ -96,10 +96,8 @@ fn tag_name(id: Int) -> Result[String, String] !Db !io = {
   Ok(first_str_or(rows, ""))
 }
 
-pub fn tag_exists(id: Int) -> Result[Bool, String] !Db !io = {
-  let rows = query("select count(*) from tags where id = ?", [PInt(id)], [ColInt])?
-  Ok(first_bool_or(rows, false))
-}
+pub fn tag_exists(id: Int) -> Result[Bool, String] !Db !io =
+  exists_query("select count(*) from tags where id = ?", [PInt(id)])
 
 ## Rename a tag, regenerating slug. Err on empty name or a duplicate name.
 pub fn rename_tag(id: Int, raw: String) -> Result[Bool, String] !Db !io = {
@@ -135,15 +133,12 @@ pub fn merge_tags(source_id: Int, target_id: Int) -> Result[Int, String] !Db !io
   target_published_count(target_id)
 }
 
-pub fn target_published_count(target_id: Int) -> Result[Int, String] !Db !io = {
-  let rows = query("select count(*) from article_tags where tag_id = ?", [PInt(target_id)], [ColInt])?
-  Ok(first_int_or(rows, 0))
-}
+pub fn target_published_count(target_id: Int) -> Result[Int, String] !Db !io =
+  scalar_int("select count(*) from article_tags where tag_id = ?", [PInt(target_id)])
 
 ## Delete tags used by no article; returns how many were removed.
 pub fn cleanup_tags() -> Result[Int, String] !Db !io = {
-  let rows = query("select count(*) from tags where id not in (select distinct tag_id from article_tags)", [], [ColInt])?
-  let n = first_int_or(rows, 0)
+  let n = scalar_int("select count(*) from tags where id not in (select distinct tag_id from article_tags)", [])?
   let _d = exec("delete from tags where id not in (select distinct tag_id from article_tags)", [])?
   Ok(n)
 }

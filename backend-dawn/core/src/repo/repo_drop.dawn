@@ -7,7 +7,7 @@
 # frozen, so these two get `create table if not exists` here instead. A rollback
 # to FastAPI simply ignores them (its routes do not exist there, so /api/drop
 # answers 404), which is the accepted cost.
-use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Cell, query, exec, execute, with_immediate_tx, require_tx, scalar_int, int_at, str_at, bool_at, first_map, first_bool_or}
+use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Cell, query_map, query_one, exists_query, has_column, exec, execute, with_immediate_tx, require_tx, scalar_int, int_at, str_at, bool_at}
 use repo/repo_fm.{get_row, subtree_rows, ledger_insert, representation_params}
 use util/representation.{Published}
 use util/paths.{full}
@@ -43,7 +43,7 @@ pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   let _p = execute(DDL_PENDING, [])?
   # The user explicitly chose to discard hash-only links. Upgrade atomically;
   # uploaded files and the pending_uploads orphan ledger are left untouched.
-  if scalar_int("select count(*) from pragma_table_info('upload_drops') where name = 'token'", [])? == 0 {
+  if not has_column("upload_drops", "token")? {
     let upgraded: Result[Unit, String] = with_immediate_tx(() => upgrade_tokens())
     upgraded?
   }
@@ -52,7 +52,7 @@ pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
 
 fn upgrade_tokens() -> Result[Unit, String] !Db !io = {
   # A second connection may have completed the upgrade while we waited.
-  if scalar_int("select count(*) from pragma_table_info('upload_drops') where name = 'token'", [])? == 0 {
+  if not has_column("upload_drops", "token")? {
     let _r = exec("delete from drop_pending", [])?
     let _d = exec("delete from upload_drops", [])?
     let _a = execute("alter table upload_drops add column token text not null default ''", [])?
@@ -95,21 +95,15 @@ pub fn insert_drop(token_hash: String, label: String, dir: String, expires_at: I
 
 ## The link whose token hashes to `token_hash`, whatever its state. An exact
 ## match on a fixed-length digest; plaintext is reserved for admin sharing.
-pub fn drop_by_hash(token_hash: String) -> Result[Option[DropRow], String] !Db !io = {
-  let rows = query("select ${DROP_COLS} from upload_drops where token_hash = ?", [PStr(token_hash)], drop_cols())?
-  Ok(first_map(rows, r => drop_of(r)))
-}
+pub fn drop_by_hash(token_hash: String) -> Result[Option[DropRow], String] !Db !io =
+  query_one("select ${DROP_COLS} from upload_drops where token_hash = ?", [PStr(token_hash)], drop_cols(), drop_of)
 
-pub fn drop_by_id(id: Int) -> Result[Option[DropRow], String] !Db !io = {
-  let rows = query("select ${DROP_COLS} from upload_drops where id = ?", [PInt(id)], drop_cols())?
-  Ok(first_map(rows, r => drop_of(r)))
-}
+pub fn drop_by_id(id: Int) -> Result[Option[DropRow], String] !Db !io =
+  query_one("select ${DROP_COLS} from upload_drops where id = ?", [PInt(id)], drop_cols(), drop_of)
 
 ## Every link, newest first.
-pub fn list_drops() -> Result[List[DropRow], String] !Db !io = {
-  let rows = query("select ${DROP_COLS} from upload_drops order by id desc", [], drop_cols())?
-  Ok(map(rows, r => drop_of(r)))
-}
+pub fn list_drops() -> Result[List[DropRow], String] !Db !io =
+  query_map("select ${DROP_COLS} from upload_drops order by id desc", [], drop_cols(), drop_of)
 
 ## Mark a link revoked. False when no such link exists; revoking twice is fine.
 pub fn revoke_drop(id: Int) -> Result[Bool, String] !Db !io = {
@@ -146,8 +140,7 @@ pub fn rel_free(rel: String, own_key: String) -> Result[Bool, String] !Db !io = 
   if len(subtree) > 0 {
     Ok(false)
   } else {
-    let rows = query("select count(*) from drop_pending where rel = ? and key <> ?", [PStr(rel), PStr(own_key)], [ColInt])?
-    Ok(not first_bool_or(rows, false))
+    Ok(not exists_query("select count(*) from drop_pending where rel = ? and key <> ?", [PStr(rel), PStr(own_key)])?)
   }
 }
 
@@ -165,10 +158,8 @@ pub fn reserve_key(key: String, drop_id: Int, rel: String, size_limit: Int) -> R
 
 ## The reservation for `key`, but only when `drop_id` made it. A key another
 ## drop signed, a key the admin signed, and a key nobody signed all answer None.
-pub fn pending_for(key: String, drop_id: Int) -> Result[Option[DropPending], String] !Db !io = {
-  let rows = query("select key, drop_id, rel, size_limit from drop_pending where key = ? and drop_id = ?", [PStr(key), PInt(drop_id)], [ColStr, ColInt, ColStr, ColInt])?
-  Ok(first_map(rows, r => DropPending { key = str_at(r, 0), drop_id = int_at(r, 1), rel = str_at(r, 2), size_limit = int_at(r, 3) }))
-}
+pub fn pending_for(key: String, drop_id: Int) -> Result[Option[DropPending], String] !Db !io =
+  query_one("select key, drop_id, rel, size_limit from drop_pending where key = ? and drop_id = ?", [PStr(key), PInt(drop_id)], [ColStr, ColInt, ColStr, ColInt], r => DropPending { key = str_at(r, 0), drop_id = int_at(r, 1), rel = str_at(r, 2), size_limit = int_at(r, 3) })
 
 ## Remove a key's reservation and its orphan-ledger row. Returns how many
 ## drop_pending rows went (0 or 1). The caller holds the transaction.

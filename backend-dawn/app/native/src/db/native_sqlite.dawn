@@ -62,16 +62,17 @@ fn safe_version(version: String) -> Bool = match map(str.split(version, "."), pa
 }
 
 fn check_engine(c: sqlite.Db) -> Result[String, ForeignError] !io = {
-  let info = sqlite.query(c, "select sqlite_version(), sqlite_source_id()", [], [sqlite.ColText, sqlite.ColText])?
-  match info.rows {
-    [[sqlite.Text(version), sqlite.Text(source)]] -> {
-      if not safe_version(version) {
-        return Err(ForeignError { kind = "site.db.engine", message = "SQLite ${version} refused: requires >= 3.51.3; source_id=${source}", cause = None })
-      }
-      Ok("sqlite_version=${version} sqlite_source_id=${source}")
-    }
-    _ -> Err(ForeignError { kind = "site.db.engine", message = "SQLite engine identity query returned unexpected rows", cause = None })
+  let (version, source) = sqlite.query_one_row(
+    c,
+    "select sqlite_version(), sqlite_source_id()",
+    [],
+    2,
+    (cur, _idx) => Ok((sqlite.cursor_text(cur, 0)?, sqlite.cursor_text(cur, 1)?)),
+  )?
+  if not safe_version(version) {
+    return Err(ForeignError { kind = "site.db.engine", message = "SQLite ${version} refused: requires >= 3.51.3; source_id=${source}", cause = None })
   }
+  Ok("sqlite_version=${version} sqlite_source_id=${source}")
 }
 
 # Memory-only deployment probe. It deliberately does not request WAL or open the business DB.
@@ -194,28 +195,28 @@ fn get_str(data: Bytes, off: Int) -> (String, Int) = {
   (bytes.decode_utf8_lossy(bytes.slice(data, o1, o1 + n)), o1 + n)
 }
 
-fn get_params(data: Bytes, off0: Int) -> (List[SqlV], Int) = {
+fn get_sqlite_params(data: Bytes, off0: Int) -> (List[sqlite.Value], Int) = {
   let (count, o0) = get_i64(data, off0)
   var off = o0
-  var out: List[SqlV] = []
+  var out: List[sqlite.Value] = []
   for _ in 0..count {
     let tag = bytes.at(data, off)
     off = off + 1
     match tag {
-      0 -> { out = out ++ [PNull] }
+      0 -> { out = out ++ [sqlite.Null] }
       1 -> {
         let (v, o1) = get_i64(data, off)
-        out = out ++ [PInt(v)]
+        out = out ++ [sqlite.Integer(v)]
         off = o1
       }
       2 -> {
         let (v, o1) = get_f64(data, off)
-        out = out ++ [PFloat(v)]
+        out = out ++ [sqlite.Real(v)]
         off = o1
       }
       _ -> {
         let (v, o1) = get_str(data, off)
-        out = out ++ [PStr(v)]
+        out = out ++ [sqlite.Text(v)]
         off = o1
       }
     }
@@ -223,16 +224,13 @@ fn get_params(data: Bytes, off0: Int) -> (List[SqlV], Int) = {
   (out, off)
 }
 
-fn get_cols(data: Bytes, off0: Int) -> (List[Col], Int) = {
+fn get_col_tags(data: Bytes, off0: Int) -> List[Int] = {
   let (count, o0) = get_i64(data, off0)
-  var off = o0
-  var out: List[Col] = []
-  for _ in 0..count {
-    let tag = bytes.at(data, off)
-    off = off + 1
-    out = out ++ [match tag { 1 -> ColInt, 2 -> ColFloat, _ -> ColStr }]
+  var out: List[Int] = []
+  for i in 0..count {
+    out = out ++ [bytes.at(data, o0 + i)]
   }
-  (out, off)
+  out
 }
 
 fn enc_err(msg: String) -> Bytes = bytes.buf() |> bytes.put(0) |> put_str(msg) |> bytes.freeze
@@ -240,22 +238,40 @@ fn enc_unit_ok() -> Bytes = bytes.buf() |> bytes.put(1) |> bytes.freeze
 fn enc_int_ok(n: Int) -> Bytes = bytes.buf() |> bytes.put(1) |> put_i64(n) |> bytes.freeze
 fn enc_bool_ok(b: Bool) -> Bytes = bytes.buf() |> bytes.put(1) |> bytes.put(if b { 1 } else { 0 }) |> bytes.freeze
 
-fn enc_qr_ok(qr: QueryResult) -> Bytes = {
-  var b = put_i64(bytes.put(bytes.buf(), 1), len(qr.names))
-  for name in qr.names { b = put_str(b, name) }
-  b = put_i64(b, len(qr.rows))
-  for row in qr.rows {
-    b = put_i64(b, len(row))
-    for c in row {
-      b = match c {
-        VNull -> bytes.put(b, 0)
-        VInt(n) -> put_i64(bytes.put(b, 1), n)
-        VFloat(x) -> put_f64(bytes.put(b, 2), x)
-        VStr(s) -> put_str(bytes.put(b, 3), s)
+# Stream rows directly from sqlite.RowCursor into wire-encoded row bytes,
+# avoiding intermediate sqlite.Value and Cell boxing on the worker hot path.
+fn worker_query(c: sqlite.Db, sql: String, ps: List[sqlite.Value], col_tags: List[Int]) -> Result[Bytes, String] !io = {
+  let ncols = len(col_tags)
+  let rows = result(sqlite.query_rows(c, sql, ps, ncols, (cur, row_idx) => {
+    var names: List[String] = []
+    if row_idx == 0 {
+      for i in 0..ncols {
+        names = names ++ [sqlite.cursor_col_name(cur, i)?]
       }
     }
+    var rb = put_i64(bytes.buf(), ncols)
+    for i in 0..ncols {
+      if sqlite.cursor_is_null(cur, i)? {
+        rb = bytes.put(rb, 0)
+      } else {
+        rb = match col_tags[i] {
+          1 -> put_i64(bytes.put(rb, 1), sqlite.cursor_int(cur, i)?)
+          2 -> put_f64(bytes.put(rb, 2), sqlite.cursor_float(cur, i)?)
+          _ -> put_str(bytes.put(rb, 3), sqlite.cursor_text(cur, i)?)
+        }
+      }
+    }
+    Ok((names, bytes.freeze(rb)))
+  }))?
+  let names = match get(rows, 0) {
+    Some((ns, _)) -> ns
+    None -> []
   }
-  bytes.freeze(b)
+  var b = put_i64(bytes.put(bytes.buf(), 1), len(names))
+  for name in names { b = put_str(b, name) }
+  b = put_i64(b, len(rows))
+  for (_, row_bytes) in rows { b = bytes.put_bytes(b, row_bytes) }
+  Ok(bytes.freeze(b))
 }
 
 fn err_msg(data: Bytes) -> String = {
@@ -319,8 +335,13 @@ fn dec_qr(data: Bytes) -> Result[QueryResult, String] = {
   Ok(QueryResult { names = names, rows = rows })
 }
 
+fn send_reply(rep_ch: domain.Channel, data: Bytes) -> Unit !io = {
+  let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, data))
+  ()
+}
+
 fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) -> Result[Unit, ForeignError] !io = {
-  let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, enc_unit_ok()))
+  send_reply(rep_ch, enc_unit_ok())
   var running = true
   while running {
     let next = domain.with_domain_real(() => domain.chan_recv_bytes(req_ch))
@@ -331,50 +352,44 @@ fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) ->
           running = false
         } else if op == OP_QUERY {
           let (sql, o1) = get_str(cmd, 1)
-          let (ps, o2) = get_params(cmd, o1)
-          let (cols, _o3) = get_cols(cmd, o2)
-          let out = match native_query(c, sql, ps, cols) {
-            Ok(qr) -> enc_qr_ok(qr)
+          let (ps, o2) = get_sqlite_params(cmd, o1)
+          let col_tags = get_col_tags(cmd, o2)
+          send_reply(rep_ch, match worker_query(c, sql, ps, col_tags) {
+            Ok(out) -> out
             Err(m) -> enc_err(m)
-          }
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, out))
+          })
         } else if op == OP_EXECUTE {
           let (sql, o1) = get_str(cmd, 1)
-          let (ps, _o2) = get_params(cmd, o1)
-          let out = match result(sqlite.execute(c, sql, map(ps, value))) {
+          let (ps, _o2) = get_sqlite_params(cmd, o1)
+          send_reply(rep_ch, match result(sqlite.execute(c, sql, ps)) {
             Ok(_) -> enc_unit_ok()
             Err(m) -> enc_err(m)
-          }
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, out))
+          })
         } else if op == OP_CHANGES {
           let (sql, o1) = get_str(cmd, 1)
-          let (ps, _o2) = get_params(cmd, o1)
-          let out = match result(sqlite.execute_changes(c, sql, map(ps, value))) {
+          let (ps, _o2) = get_sqlite_params(cmd, o1)
+          send_reply(rep_ch, match result(sqlite.execute_changes(c, sql, ps)) {
             Ok(n) -> enc_int_ok(n)
             Err(m) -> enc_err(m)
-          }
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, out))
+          })
         } else if op == OP_LAST_ID {
-          let out = match result(sqlite.last_id(c)) {
+          send_reply(rep_ch, match result(sqlite.last_id(c)) {
             Ok(n) -> enc_int_ok(n)
             Err(m) -> enc_err(m)
-          }
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, out))
+          })
         } else if op == OP_BUSY_TIMEOUT {
           let (ms, _o1) = get_i64(cmd, 1)
-          let out = match result(sqlite.busy_timeout(c, ms)) {
+          send_reply(rep_ch, match result(sqlite.busy_timeout(c, ms)) {
             Ok(_) -> enc_unit_ok()
             Err(m) -> enc_err(m)
-          }
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, out))
+          })
         } else if op == OP_IN_TX {
-          let out = match result(sqlite.in_transaction(c)) {
+          send_reply(rep_ch, match result(sqlite.in_transaction(c)) {
             Ok(b) -> enc_bool_ok(b)
             Err(m) -> enc_err(m)
-          }
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, out))
+          })
         } else {
-          let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, enc_err("unknown db op")))
+          send_reply(rep_ch, enc_err("unknown db op"))
         }
       }
       _ -> { running = false }
@@ -384,8 +399,8 @@ fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) ->
 }
 
 fn ensure_wal(c: sqlite.Db, create_wal: Bool) -> Result[Unit, ForeignError] !io = {
-  let current = sqlite.query(c, "PRAGMA journal_mode", [], [sqlite.ColText])?
-  if current.rows == [[sqlite.Text("wal")]] { return Ok(()) }
+  let current = sqlite.query_opt_row(c, "PRAGMA journal_mode", [], 1, (cur, _idx) => sqlite.cursor_text(cur, 0))?
+  if current == Some("wal") { return Ok(()) }
   if not create_wal {
     return Err(ForeignError {
       kind = "site.db.wal",
@@ -393,9 +408,9 @@ fn ensure_wal(c: sqlite.Db, create_wal: Bool) -> Result[Unit, ForeignError] !io 
       cause = None,
     })
   }
-  let switched = sqlite.query(c, "PRAGMA journal_mode=WAL", [], [sqlite.ColText])?
-  match switched.rows {
-    [[sqlite.Text("wal")]] -> ()
+  let switched = sqlite.query_opt_row(c, "PRAGMA journal_mode=WAL", [], 1, (cur, _idx) => sqlite.cursor_text(cur, 0))?
+  match switched {
+    Some("wal") -> ()
     _ -> return Err(ForeignError { kind = "site.db.wal", message = "SQLite did not enter WAL mode", cause = None })
   }
   Ok(())
