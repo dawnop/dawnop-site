@@ -1,7 +1,7 @@
 # Public pastes (Markdown, code, plain text) and short-lived anonymous submission budgets. No reader log.
 use std/map
 use std/str
-use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_map, with_immediate_tx}
+use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Cell, exec, execute, query, query_one, scalar_int, exists_query, add_column_if_missing, p_bool, str_at, int_at, opt_int_at, opt_str_at, bool_at, with_immediate_tx}
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str, paginated}
 use util/hmac.{eq_const}
@@ -29,21 +29,14 @@ pub const LIMITS: List[(String, Int, Int)] = [
   ("allow_permanent", 0, 1),
 ]
 
-# Additive upgrade for databases created before a column existed.
-fn add_column(name: String, ddl: String) -> Result[Unit, String] !Db !io = {
-  let present = scalar_int("select count(*) from pragma_table_info('pastes') where name=?", [PStr(name)])?
-  if present == 0 { execute("alter table pastes add column ${ddl}", [])? }
-  Ok(())
-}
-
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   let _a = execute("create table if not exists pastes (id text primary key, title text not null, content text not null, created_at integer not null, expires_at integer, size_bytes integer not null)", [])?
-  add_column("format", "format text not null default 'markdown'")?
-  add_column("language", "language text")?
-  add_column("visibility", "visibility text not null default 'public'")?
-  add_column("burn_after_read", "burn_after_read integer not null default 0")?
-  add_column("delete_token_hash", "delete_token_hash text")?
-  add_column("password_hash", "password_hash text")?
+  add_column_if_missing("pastes", "format", "format text not null default 'markdown'")?
+  add_column_if_missing("pastes", "language", "language text")?
+  add_column_if_missing("pastes", "visibility", "visibility text not null default 'public'")?
+  add_column_if_missing("pastes", "burn_after_read", "burn_after_read integer not null default 0")?
+  add_column_if_missing("pastes", "delete_token_hash", "delete_token_hash text")?
+  add_column_if_missing("pastes", "password_hash", "password_hash text")?
   let _b = execute("create index if not exists pastes_created on pastes(created_at desc, id desc)", [])?
   let _e = execute("create index if not exists pastes_expiry on pastes(expires_at)", [])?
   let _fts = execute("create virtual table if not exists paste_fts using fts5(title,content,content='pastes',content_rowid='rowid',tokenize='trigram')", [])?
@@ -87,26 +80,22 @@ pub fn locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked", jbool(tr
 # A password-protected paste before its reader unlocked it: metadata only, no body.
 pub fn password_locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked_by_password", jbool(true))])
 
-pub fn by_id(id: String, now: Int, admin: Bool) -> Result[Option[Paste], String] !Db !io = {
-  let rs = query("select id,title,content,${META} from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), PInt(if admin { 1 } else { 0 }), PInt(now)], col_types())?
-  Ok(first_map(rs, r => row(r)))
-}
+pub fn by_id(id: String, now: Int, admin: Bool) -> Result[Option[Paste], String] !Db !io =
+  query_one("select id,title,content,${META} from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), p_bool(admin), PInt(now)], col_types(), row)
 
 # Does the presented token hash match the stored one? Constant time; a paste
 # without a stored hash (created before tokens existed) never matches.
-pub fn token_matches(id: String, token_hash: String) -> Result[Bool, String] !Db !io = {
-  let rs = query("select delete_token_hash from pastes where id=?", [PStr(id)], [ColStr])?
-  Ok(match first_map(rs, r => opt_str_at(r, 0)) { Some(Some(h)) -> token_hash != "" && eq_const(h, token_hash)
-    _ -> false })
-}
+pub fn token_matches(id: String, token_hash: String) -> Result[Bool, String] !Db !io =
+  Ok(match query_one("select delete_token_hash from pastes where id=?", [PStr(id)], [ColStr], r => opt_str_at(r, 0))? {
+    Some(Some(h)) -> token_hash != "" && eq_const(h, token_hash)
+    _ -> false
+  })
 
 # The stored hash of a live paste that has a password: what a guess is checked
 # against and what an unlock token is bound to. None for unknown, expired or
 # unprotected pastes.
-pub fn password_material(id: String, now: Int) -> Result[Option[(Int, Option[Int], String)], String] !Db !io = {
-  let rs = query("select created_at,expires_at,password_hash from pastes where id=? and password_hash is not null and (expires_at is null or expires_at>?)", [PStr(id), PInt(now)], [ColInt, ColInt, ColStr])?
-  Ok(first_map(rs, r => (int_at(r, 0), opt_int_at(r, 1), str_at(r, 2))))
-}
+pub fn password_material(id: String, now: Int) -> Result[Option[(Int, Option[Int], String)], String] !Db !io =
+  query_one("select created_at,expires_at,password_hash from pastes where id=? and password_hash is not null and (expires_at is null or expires_at>?)", [PStr(id), PInt(now)], [ColInt, ColInt, ColStr], r => (int_at(r, 0), opt_int_at(r, 1), str_at(r, 2)))
 
 # Does `unlock` (the X-Paste-Unlock value) open this password-protected paste?
 fn unlocked(secret: String, p: Paste, unlock: String, now: Int) -> Result[Bool, String] !Db !io =
@@ -161,7 +150,8 @@ pub fn delete_with_token(id: String, token_hash: String) -> Result[Bool, String]
 # only listed (visibility public), non-burn pastes.
 pub fn listing(now: Int, admin: Bool, q: String, status: String, after: Int, before: Int, format: String, visibility: String, burn: Int, page: Int, size: Int) -> Result[Json, String] !Db !io = {
   let where = " where (?=1 or expires_at is null or expires_at>?) and (?='' or instr(lower(title),lower(?))>0 or instr(lower(content),lower(?))>0) and (?='' or (?='active' and (expires_at is null or expires_at>?)) or (?='expired' and expires_at<=?) or (?='permanent' and expires_at is null)) and (?=0 or created_at>=?) and (?=0 or created_at<=?) and (?='' or format=?) and (?='' or visibility=?) and (?<0 or burn_after_read=?) and (?=1 or (visibility='public' and burn_after_read=0)) and (?=1 or password_hash is null or instr(lower(title),lower(?))>0)"
-  let ps: List[SqlV] = [PInt(if admin { 1 } else { 0 }), PInt(now), PStr(q), PStr(q), PStr(q), PStr(status), PStr(status), PInt(now), PStr(status), PInt(now), PStr(status), PInt(after), PInt(after), PInt(before), PInt(before), PStr(format), PStr(format), PStr(visibility), PStr(visibility), PInt(burn), PInt(burn), PInt(if admin { 1 } else { 0 }), PInt(if admin { 1 } else { 0 }), PStr(q)]
+  let adm = p_bool(admin)
+  let ps: List[SqlV] = [adm, PInt(now), PStr(q), PStr(q), PStr(q), PStr(status), PStr(status), PInt(now), PStr(status), PInt(now), PStr(status), PInt(after), PInt(after), PInt(before), PInt(before), PStr(format), PStr(format), PStr(visibility), PStr(visibility), PInt(burn), PInt(burn), adm, adm, PStr(q)]
   let indexed = len(code_points(q)) >= 3
   let filter = where ++ (if indexed { " and rowid in (select rowid from paste_fts where paste_fts match ?)" } else { "" })
   let empty: List[SqlV] = []
@@ -169,7 +159,7 @@ pub fn listing(now: Int, admin: Bool, q: String, status: String, after: Int, bef
   let total = scalar_int("select count(*) from pastes${filter}", params)?
   # Never fetch full bodies for a listing. Search inputs and result pages are bounded.
   # A protected paste's body is searched by title only and never summarized for the public.
-  let rs = query("select id,title,case when ?=1 or password_hash is null then substr(content,1,160) else '' end,${META} from pastes${filter} order by created_at desc,id desc limit ? offset ?", [PInt(if admin { 1 } else { 0 })] ++ params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
+  let rs = query("select id,title,case when ?=1 or password_hash is null then substr(content,1,160) else '' end,${META} from pastes${filter} order by created_at desc,id desc limit ? offset ?", [adm] ++ params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
   Ok(paginated(total, page, size, map(rs, r => {
     let p = row(r)
     obj(meta_pairs(p) ++ [("summary", jstr(p.content))])
@@ -189,7 +179,5 @@ pub fn cleanup(now: Int) -> Result[Int, String] !Db !io = {
   Ok(n)
 }
 
-pub fn active_exists(id: String, now: Int) -> Result[Bool, String] !Db !io = {
-  let count = scalar_int("select count(*) from pastes where id=? and (expires_at is null or expires_at>?)", [PStr(id), PInt(now)])?
-  Ok(count > 0)
-}
+pub fn active_exists(id: String, now: Int) -> Result[Bool, String] !Db !io =
+  exists_query("select count(*) from pastes where id=? and (expires_at is null or expires_at>?)", [PStr(id), PInt(now)])

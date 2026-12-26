@@ -1,7 +1,7 @@
 # Page read model (M6 knife 8): nav items, page detail, and a page's article
 # list. Path is derived like the Python model: builtin pages map through a fixed
 # table, everything else is /p/{slug}.
-use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Row, query, query_rows, col_int, col_str, col_bool, col_opt_str, first_named_map, first_int}
+use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Row, query, query_rows_map, query_rows_one, col_int, col_str, col_bool, col_opt_str, first_int}
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_str, jdatetime}
 
@@ -13,35 +13,31 @@ pub fn page_path(kind: String, slug: String) -> String =
     "/p/${slug}"
   }
 
-## GET /api/pages/nav — visible nav items ordered by (nav_order, id).
-pub fn nav() -> Result[List[Json], String] !Db !io = {
-  let rows = query_rows("select id, title, slug, type, nav_order from pages where nav_visible = 1 order by nav_order, id",
-    [], [ColInt, ColStr, ColStr, ColStr, ColInt])?
-  Ok(map(rows, r => {
-    let kind = r.col_str("type")
-    let slug = r.col_str("slug")
-    obj([
-      ("id", jint(r.col_int("id"))),
-      ("title", jstr(r.col_str("title"))),
-      ("slug", jstr(slug)),
-      ("type", jstr(kind)),
-      ("path", jstr(page_path(kind, slug))),
-      ("nav_order", jint(r.col_int("nav_order"))),
-    ])
-  }))
-}
+## GET /api/pages/nav: visible nav items ordered by (nav_order, id).
+pub fn nav() -> Result[List[Json], String] !Db !io =
+  query_rows_map("select id, title, slug, type, nav_order from pages where nav_visible = 1 order by nav_order, id",
+    [], [ColInt, ColStr, ColStr, ColStr, ColInt], r => {
+      let kind = r.col_str("type")
+      let slug = r.col_str("slug")
+      obj([
+        ("id", jint(r.col_int("id"))),
+        ("title", jstr(r.col_str("title"))),
+        ("slug", jstr(slug)),
+        ("type", jstr(kind)),
+        ("path", jstr(page_path(kind, slug))),
+        ("nav_order", jint(r.col_int("nav_order"))),
+      ])
+    })
 
 const PAGE_COLS: String = "id, title, slug, type, description, content, auto_title, nav_visible, nav_order, created_at, updated_at"
 
 fn page_col_types() -> List[Col] =
   [ColInt, ColStr, ColStr, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColStr]
 
-## GET /api/pages/{slug} — full page. None when missing or a builtin page
-## (builtin pages are SPA routes, not content served here — matches FastAPI).
-pub fn by_slug(slug: String) -> Result[Option[Json], String] !Db !io = {
-  let rows = query_rows("select ${PAGE_COLS} from pages where slug = ? and type != 'builtin'", [PStr(slug)], page_col_types())?
-  Ok(first_named_map(rows, r => page_row_json(r)))
-}
+## GET /api/pages/{slug}: full page. None when missing or a builtin page
+## (builtin pages are SPA routes, not content served here, matching FastAPI).
+pub fn by_slug(slug: String) -> Result[Option[Json], String] !Db !io =
+  query_rows_one("select ${PAGE_COLS} from pages where slug = ? and type != 'builtin'", [PStr(slug)], page_col_types(), page_row_json)
 
 fn page_row_json(r: Row) -> Json = {
   let kind = r.col_str("type")
@@ -62,17 +58,13 @@ fn page_row_json(r: Row) -> Json = {
   ])
 }
 
-## Full page by id (any type, including builtin) — for admin create/update/list.
-pub fn by_id_admin(id: Int) -> Result[Option[Json], String] !Db !io = {
-  let rows = query_rows("select ${PAGE_COLS} from pages where id = ?", [PInt(id)], page_col_types())?
-  Ok(first_named_map(rows, r => page_row_json(r)))
-}
+## Full page by id (any type, including builtin), for admin create/update/list.
+pub fn by_id_admin(id: Int) -> Result[Option[Json], String] !Db !io =
+  query_rows_one("select ${PAGE_COLS} from pages where id = ?", [PInt(id)], page_col_types(), page_row_json)
 
-## All pages ordered by (nav_order, id) — the admin list.
-pub fn list_admin() -> Result[List[Json], String] !Db !io = {
-  let rows = query_rows("select ${PAGE_COLS} from pages order by nav_order, id", [], page_col_types())?
-  Ok(map(rows, page_row_json))
-}
+## All pages ordered by (nav_order, id), the admin list.
+pub fn list_admin() -> Result[List[Json], String] !Db !io =
+  query_rows_map("select ${PAGE_COLS} from pages order by nav_order, id", [], page_col_types(), page_row_json)
 
 ## The page id for a slug (for the articles sub-listing). None when missing.
 pub fn id_of(slug: String) -> Result[Option[Int], String] !Db !io = {

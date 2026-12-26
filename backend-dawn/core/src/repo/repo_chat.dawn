@@ -4,7 +4,7 @@
 use std/map
 use std/list
 use std/str
-use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, scalar_int, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_row, first_map, bool_int}
+use db/sql.{Db, SqlV, PInt, PStr, PNull, Col, ColInt, ColStr, Cell, exec, execute, query, query_map, query_one, scalar_int, exists_query, add_column_if_missing, p_opt_int, p_opt_str, p_bool, last_id, str_at, int_at, opt_int_at, opt_str_at, bool_at, first_int_or}
 use repo/repo_chat_att
 use json/value.{Json, JArr}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str}
@@ -120,17 +120,11 @@ const TABLES: List[String] = [
 
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   for ddl in TABLES { execute(ddl, [])? }
-  # Additive upgrade: databases created before "delete" was split from "recall" lack hidden_at.
-  let has_hidden = scalar_int("select count(*) from pragma_table_info('chat_messages') where name='hidden_at'", [])?
-  if has_hidden == 0 { execute("alter table chat_messages add column hidden_at integer", [])? }
-  # Additive upgrade: the keyed lookup of a room password (password-only entry). Rooms whose
-  # password was set before it existed have none until the password is next changed.
-  let has_lookup = scalar_int("select count(*) from pragma_table_info('chat_rooms') where name='pw_lookup'", [])?
-  if has_lookup == 0 { execute("alter table chat_rooms add column pw_lookup text", [])? }
+  # Additive upgrades for databases created before these columns existed.
+  add_column_if_missing("chat_messages", "hidden_at", "hidden_at integer")?
+  add_column_if_missing("chat_rooms", "pw_lookup", "pw_lookup text")?
   execute("create unique index if not exists chat_rooms_pw_lookup on chat_rooms(pw_lookup) where pw_lookup is not null", [])?
-  # Same for the per-room attachment mode (0 off, 1 images, 2 images and files).
-  let has_att = scalar_int("select count(*) from pragma_table_info('chat_rooms') where name='attachments'", [])?
-  if has_att == 0 { execute("alter table chat_rooms add column attachments integer not null default 0", [])? }
+  add_column_if_missing("chat_rooms", "attachments", "attachments integer not null default 0")?
   Ok(())
 }
 
@@ -168,27 +162,19 @@ fn room_row(r: List[Cell]) -> Room = Room { id = int_at(r, 0), slug = str_at(r, 
 
 fn msg_row(r: List[Cell]) -> Message = Message { id = int_at(r, 0), room_id = int_at(r, 1), seq = int_at(r, 2), kind = str_at(r, 3), nick = str_at(r, 4), tag = str_at(r, 5), body = str_at(r, 6), member_digest = str_at(r, 7), source_digest = str_at(r, 8), client_id = str_at(r, 9), created_at = int_at(r, 10), deleted_at = opt_int_at(r, 11), deleted_by = opt_str_at(r, 12), removed_body = opt_str_at(r, 13), hidden_at = opt_int_at(r, 14) }
 
-pub fn room_by_slug(slug: String) -> Result[Option[Room], String] !Db !io = {
-  let rs = query("select ${ROOM_COLS} from chat_rooms where slug=?", [PStr(slug)], room_cols())?
-  Ok(first_map(rs, room_row))
-}
+pub fn room_by_slug(slug: String) -> Result[Option[Room], String] !Db !io =
+  query_one("select ${ROOM_COLS} from chat_rooms where slug=?", [PStr(slug)], room_cols(), room_row)
 
-pub fn room_by_id(id: Int) -> Result[Option[Room], String] !Db !io = {
-  let rs = query("select ${ROOM_COLS} from chat_rooms where id=?", [PInt(id)], room_cols())?
-  Ok(first_map(rs, room_row))
-}
+pub fn room_by_id(id: Int) -> Result[Option[Room], String] !Db !io =
+  query_one("select ${ROOM_COLS} from chat_rooms where id=?", [PInt(id)], room_cols(), room_row)
 
 ## Rooms shown to the public: listed public rooms, in display order. A password
 ## room never appears here, whatever its settings.
-pub fn listed_rooms() -> Result[List[Room], String] !Db !io = {
-  let rs = query("select ${ROOM_COLS} from chat_rooms where listed=1 and kind='public' order by sort_order,id", [], room_cols())?
-  Ok(map(rs, room_row))
-}
+pub fn listed_rooms() -> Result[List[Room], String] !Db !io =
+  query_map("select ${ROOM_COLS} from chat_rooms where listed=1 and kind='public' order by sort_order,id", [], room_cols(), room_row)
 
-pub fn all_rooms() -> Result[List[Room], String] !Db !io = {
-  let rs = query("select ${ROOM_COLS} from chat_rooms order by sort_order,id", [], room_cols())?
-  Ok(map(rs, room_row))
-}
+pub fn all_rooms() -> Result[List[Room], String] !Db !io =
+  query_map("select ${ROOM_COLS} from chat_rooms order by sort_order,id", [], room_cols(), room_row)
 
 # ---- the stored-bytes counter ----
 #
@@ -201,11 +187,8 @@ fn add_stored(delta: Int) -> Result[Unit, String] !Db !io = {
   Ok(())
 }
 
-pub fn stored_bytes() -> Result[Int, String] !Db !io = {
-  let rs = query("select bytes from chat_budgets where day=0 and source='stored'", [], [ColInt])?
-  Ok(match first_row(rs) { Some(r) -> int_at(r, 0)
-    None -> 0 })
-}
+pub fn stored_bytes() -> Result[Int, String] !Db !io =
+  Ok(first_int_or(query("select bytes from chat_budgets where day=0 and source='stored'", [], [ColInt])?, 0))
 
 ## Recompute the counter from the messages themselves.
 pub fn recount_stored() -> Result[Int, String] !Db !io = {
@@ -218,7 +201,7 @@ pub fn recount_stored() -> Result[Int, String] !Db !io = {
 
 ## Advance the room's cursor and return the new value. `new_message` also stamps last_msg_at.
 pub fn bump_seq(room_id: Int, now: Int, new_message: Bool) -> Result[Int, String] !Db !io = {
-  let _n = exec("update chat_rooms set seq=seq+1,updated_at=?,last_msg_at=case when ?=1 then ? else last_msg_at end where id=?", [PInt(now), PInt(if new_message { 1 } else { 0 }), PInt(now), PInt(room_id)])?
+  let _n = exec("update chat_rooms set seq=seq+1,updated_at=?,last_msg_at=case when ?=1 then ? else last_msg_at end where id=?", [PInt(now), p_bool(new_message), PInt(now), PInt(room_id)])?
   scalar_int("select seq from chat_rooms where id=?", [PInt(room_id)])
 }
 
@@ -245,47 +228,32 @@ pub fn touch_message(id: Int, now: Int) -> Result[Option[Int], String] !Db !io =
     }
   }
 
-pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io = {
-  let rs = query("select ${MSG_COLS} from chat_messages where id=?", [PInt(id)], msg_cols())?
-  Ok(first_map(rs, msg_row))
-}
+pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io =
+  query_one("select ${MSG_COLS} from chat_messages where id=?", [PInt(id)], msg_cols(), msg_row)
 
 ## The message a retry of the same client_id already stored, if any.
 pub fn by_client_id(room_id: Int, member_digest: String, client_id: String) -> Result[Option[Message], String] !Db !io =
   if client_id == "" { Ok(None) }
-  else {
-    let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and member_digest=? and client_id=?", [PInt(room_id), PStr(member_digest), PStr(client_id)], msg_cols())?
-    Ok(first_map(rs, msg_row))
-  }
+  else { query_one("select ${MSG_COLS} from chat_messages where room_id=? and member_digest=? and client_id=?", [PInt(room_id), PStr(member_digest), PStr(client_id)], msg_cols(), msg_row) }
 
 ## Time and body of this member's latest message in the room (deleted ones count: slow mode is about posting).
-pub fn last_post(room_id: Int, member_digest: String) -> Result[Option[(Int, String)], String] !Db !io = {
-  let rs = query("select created_at,case when deleted_at is null then body else coalesce(removed_body,'') end from chat_messages where room_id=? and member_digest=? and kind='msg' order by id desc limit 1", [PInt(room_id), PStr(member_digest)], [ColInt, ColStr])?
-  Ok(first_map(rs, r => (int_at(r, 0), str_at(r, 1))))
-}
+pub fn last_post(room_id: Int, member_digest: String) -> Result[Option[(Int, String)], String] !Db !io =
+  query_one("select created_at,case when deleted_at is null then body else coalesce(removed_body,'') end from chat_messages where room_id=? and member_digest=? and kind='msg' order by id desc limit 1", [PInt(room_id), PStr(member_digest)], [ColInt, ColStr], r => (int_at(r, 0), str_at(r, 1)))
 
 ## Latest `limit` messages, oldest first.
-pub fn recent(room_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols())?
-  Ok(list.reverse(map(rs, msg_row)))
-}
+pub fn recent(room_id: Int, limit: Int) -> Result[List[Message], String] !Db !io =
+  Ok(list.reverse(query_map("select ${MSG_COLS} from chat_messages where room_id=? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols(), msg_row)?))
 
 ## Up to `limit` messages older than `before_id`, oldest first.
-pub fn before(room_id: Int, before_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and id<? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols())?
-  Ok(list.reverse(map(rs, msg_row)))
-}
+pub fn before(room_id: Int, before_id: Int, limit: Int) -> Result[List[Message], String] !Db !io =
+  Ok(list.reverse(query_map("select ${MSG_COLS} from chat_messages where room_id=? and id<? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols(), msg_row)?))
 
-pub fn has_older(room_id: Int, id: Int) -> Result[Bool, String] !Db !io = {
-  let n = scalar_int("select exists(select 1 from chat_messages where room_id=? and id<? and hidden_at is null limit 1)", [PInt(room_id), PInt(id)])?
-  Ok(n > 0)
-}
+pub fn has_older(room_id: Int, id: Int) -> Result[Bool, String] !Db !io =
+  exists_query("select exists(select 1 from chat_messages where room_id=? and id<? and hidden_at is null limit 1)", [PInt(room_id), PInt(id)])
 
 ## Messages (new, recalled or deleted) whose seq is past the cursor, in seq order.
-pub fn changes_after(room_id: Int, after_seq: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and seq>? order by seq,id limit ?", [PInt(room_id), PInt(after_seq), PInt(limit)], msg_cols())?
-  Ok(map(rs, msg_row))
-}
+pub fn changes_after(room_id: Int, after_seq: Int, limit: Int) -> Result[List[Message], String] !Db !io =
+  query_map("select ${MSG_COLS} from chat_messages where room_id=? and seq>? order by seq,id limit ?", [PInt(room_id), PInt(after_seq), PInt(limit)], msg_cols(), msg_row)
 
 pub fn count_changes_after(room_id: Int, after_seq: Int) -> Result[Int, String] !Db !io =
   scalar_int("select count(*) from chat_messages where room_id=? and seq>?", [PInt(room_id), PInt(after_seq)])
@@ -350,16 +318,12 @@ pub fn purge_room(room_id: Int, before_id: Option[Int], now: Int) -> Result[Int,
 
 ## The longest ban in force against this source or member in this room: None when
 ## there is none, Some(None) when it is permanent, Some(Some(t)) until time t.
-pub fn active_ban(room_id: Int, source_digest: String, member_digest: String, now: Int) -> Result[Option[Option[Int]], String] !Db !io = {
-  let rs = query("select expires_at from chat_bans where ((scope='source' and digest=?) or (scope='member' and digest=?)) and (room_id is null or room_id=?) and (expires_at is null or expires_at>?) order by expires_at is null desc, expires_at desc limit 1", [PStr(source_digest), PStr(member_digest), PInt(room_id), PInt(now)], [ColInt])?
-  Ok(first_map(rs, r => opt_int_at(r, 0)))
-}
+pub fn active_ban(room_id: Int, source_digest: String, member_digest: String, now: Int) -> Result[Option[Option[Int]], String] !Db !io =
+  query_one("select expires_at from chat_bans where ((scope='source' and digest=?) or (scope='member' and digest=?)) and (room_id is null or room_id=?) and (expires_at is null or expires_at>?) order by expires_at is null desc, expires_at desc limit 1", [PStr(source_digest), PStr(member_digest), PInt(room_id), PInt(now)], [ColInt], r => opt_int_at(r, 0))
 
 ## Did this member already post exactly `body` in the room since `since`?
-pub fn posted_since(room_id: Int, member_digest: String, body: String, since: Int) -> Result[Bool, String] !Db !io = {
-  let n = scalar_int("select count(*) from chat_messages where room_id=? and member_digest=? and kind='msg' and deleted_at is null and body=? and created_at>=?", [PInt(room_id), PStr(member_digest), PStr(body), PInt(since)])?
-  Ok(n > 0)
-}
+pub fn posted_since(room_id: Int, member_digest: String, body: String, since: Int) -> Result[Bool, String] !Db !io =
+  exists_query("select count(*) from chat_messages where room_id=? and member_digest=? and kind='msg' and deleted_at is null and body=? and created_at>=?", [PInt(room_id), PStr(member_digest), PStr(body), PInt(since)])
 
 # ---- JSON ----
 
@@ -467,40 +431,29 @@ pub fn cleanup_finish(now: Int) -> Result[Unit, String] !Db !io = {
 
 # ---- admin: rooms ----
 
-fn opt_p(v: Option[Int]) -> SqlV = match v { Some(n) -> PInt(n)
-  None -> PNull }
-
 pub fn insert_room(slug: String, name: String, topic: String, kind: String, pw_hash: Option[String], pw_lookup: Option[String], pw_changed_at: Option[Int], listed: Bool, slowmode_s: Int, retention_days: Option[Int], max_messages: Option[Int], allow_links: Bool, sort_order: Int, attachments: Int, now: Int) -> Result[Int, String] !Db !io = {
-  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_lookup,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,attachments,created_at,updated_at) values(?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), opt_s(pw_hash), opt_s(pw_lookup), opt_p(pw_changed_at), PInt(bool_int(listed)), PInt(slowmode_s), opt_p(retention_days), opt_p(max_messages), PInt(bool_int(allow_links)), PInt(sort_order), PInt(attachments), PInt(now), PInt(now)])?
+  let _n = exec("insert into chat_rooms(slug,name,topic,kind,pw_hash,pw_lookup,pw_changed_at,listed,state,slowmode_s,retention_days,max_messages,allow_links,sort_order,attachments,created_at,updated_at) values(?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?)", [PStr(slug), PStr(name), PStr(topic), PStr(kind), p_opt_str(pw_hash), p_opt_str(pw_lookup), p_opt_int(pw_changed_at), p_bool(listed), PInt(slowmode_s), p_opt_int(retention_days), p_opt_int(max_messages), p_bool(allow_links), PInt(sort_order), PInt(attachments), PInt(now), PInt(now)])?
   last_id()
 }
-
-fn opt_s(v: Option[String]) -> SqlV = match v { Some(s) -> PStr(s)
-  None -> PNull }
 
 ## Set (Some) or clear (None) the password and its lookup together. Setting makes the room a
 ## password room; clearing makes it public again. The cursor is deliberately left alone: pollers
 ## learn of it from the token recheck.
 pub fn set_password(id: Int, pw_hash: Option[String], pw_lookup: Option[String], now: Int) -> Result[Unit, String] !Db !io = {
   let _n = match pw_hash {
-    Some(h) -> exec("update chat_rooms set kind='password',pw_hash=?,pw_lookup=?,pw_changed_at=?,updated_at=? where id=?", [PStr(h), opt_s(pw_lookup), PInt(now), PInt(now), PInt(id)])?
+    Some(h) -> exec("update chat_rooms set kind='password',pw_hash=?,pw_lookup=?,pw_changed_at=?,updated_at=? where id=?", [PStr(h), p_opt_str(pw_lookup), PInt(now), PInt(now), PInt(id)])?
     None -> exec("update chat_rooms set kind='public',pw_hash=null,pw_lookup=null,updated_at=? where id=?", [PInt(now), PInt(id)])?
   }
   Ok(())
 }
 
 ## The room whose password has this lookup, if any (at most one: the index is unique).
-pub fn room_by_lookup(lookup: String) -> Result[Option[Room], String] !Db !io = {
-  let rs = query("select ${ROOM_COLS} from chat_rooms where pw_lookup=?", [PStr(lookup)], room_cols())?
-  Ok(first_map(rs, room_row))
-}
+pub fn room_by_lookup(lookup: String) -> Result[Option[Room], String] !Db !io =
+  query_one("select ${ROOM_COLS} from chat_rooms where pw_lookup=?", [PStr(lookup)], room_cols(), room_row)
 
 ## The stored lookup of a room; None for a room without one. Tests and the migration note use it.
-pub fn lookup_of(id: Int) -> Result[Option[String], String] !Db !io = {
-  let rs = query("select pw_lookup from chat_rooms where id=?", [PInt(id)], [ColStr])?
-  Ok(match first_row(rs) { Some(r) -> opt_str_at(r, 0)
-    None -> None })
-}
+pub fn lookup_of(id: Int) -> Result[Option[String], String] !Db !io =
+  Ok(unwrap_or(query_one("select pw_lookup from chat_rooms where id=?", [PInt(id)], [ColStr], r => opt_str_at(r, 0))?, None))
 
 ## Invalidate every room token of the room at once; the cursor stays put as above.
 pub fn bump_epoch(id: Int, now: Int) -> Result[Unit, String] !Db !io = {
@@ -510,7 +463,7 @@ pub fn bump_epoch(id: Int, now: Int) -> Result[Unit, String] !Db !io = {
 
 ## Store the editable fields of a room and advance its cursor so pollers see the change.
 pub fn write_room(r: Room, now: Int) -> Result[Unit, String] !Db !io = {
-  let _n = exec("update chat_rooms set name=?,topic=?,listed=?,state=?,slowmode_s=?,retention_days=?,max_messages=?,allow_links=?,sort_order=?,attachments=?,seq=seq+1,updated_at=? where id=?", [PStr(r.name), PStr(r.topic), PInt(bool_int(r.listed)), PStr(r.state), PInt(r.slowmode_s), opt_p(r.retention_days), opt_p(r.max_messages), PInt(bool_int(r.allow_links)), PInt(r.sort_order), PInt(r.attachments), PInt(now), PInt(r.id)])?
+  let _n = exec("update chat_rooms set name=?,topic=?,listed=?,state=?,slowmode_s=?,retention_days=?,max_messages=?,allow_links=?,sort_order=?,attachments=?,seq=seq+1,updated_at=? where id=?", [PStr(r.name), PStr(r.topic), p_bool(r.listed), PStr(r.state), PInt(r.slowmode_s), p_opt_int(r.retention_days), p_opt_int(r.max_messages), p_bool(r.allow_links), PInt(r.sort_order), PInt(r.attachments), PInt(now), PInt(r.id)])?
   Ok(())
 }
 
@@ -578,7 +531,7 @@ pub fn recent_ids_of(scope: String, digest: String, room_id: Option[Int], since:
 pub type Ban = { id: Int, scope: String, digest: String, room_id: Option[Int], room_slug: Option[String], reason: String, created_at: Int, expires_at: Option[Int] }
 
 pub fn insert_ban(scope: String, digest: String, room_id: Option[Int], reason: String, now: Int, expires_at: Option[Int]) -> Result[Int, String] !Db !io = {
-  let _n = exec("insert into chat_bans(scope,digest,room_id,reason,created_at,expires_at) values(?,?,?,?,?,?)", [PStr(scope), PStr(digest), opt_p(room_id), PStr(reason), PInt(now), opt_p(expires_at)])?
+  let _n = exec("insert into chat_bans(scope,digest,room_id,reason,created_at,expires_at) values(?,?,?,?,?,?)", [PStr(scope), PStr(digest), p_opt_int(room_id), PStr(reason), PInt(now), p_opt_int(expires_at)])?
   last_id()
 }
 
@@ -589,10 +542,8 @@ pub fn delete_bans(ids: List[Int]) -> Result[Int, String] !Db !io = {
 }
 
 ## Newest first, expired ones included (cleanup removes them later).
-pub fn bans() -> Result[List[Ban], String] !Db !io = {
-  let rs = query("select b.id,b.scope,b.digest,b.room_id,r.slug,b.reason,b.created_at,b.expires_at from chat_bans b left join chat_rooms r on r.id=b.room_id order by b.id desc limit 500", [], [ColInt, ColStr, ColStr, ColInt, ColStr, ColStr, ColInt, ColInt])?
-  Ok(map(rs, r => Ban { id = int_at(r, 0), scope = str_at(r, 1), digest = str_at(r, 2), room_id = opt_int_at(r, 3), room_slug = opt_str_at(r, 4), reason = str_at(r, 5), created_at = int_at(r, 6), expires_at = opt_int_at(r, 7) }))
-}
+pub fn bans() -> Result[List[Ban], String] !Db !io =
+  query_map("select b.id,b.scope,b.digest,b.room_id,r.slug,b.reason,b.created_at,b.expires_at from chat_bans b left join chat_rooms r on r.id=b.room_id order by b.id desc limit 500", [], [ColInt, ColStr, ColStr, ColInt, ColStr, ColStr, ColInt, ColInt], r => Ban { id = int_at(r, 0), scope = str_at(r, 1), digest = str_at(r, 2), room_id = opt_int_at(r, 3), room_slug = opt_str_at(r, 4), reason = str_at(r, 5), created_at = int_at(r, 6), expires_at = opt_int_at(r, 7) })
 
 pub fn ban_json(b: Ban, now: Int) -> Json = obj([
   ("id", jint(b.id)), ("scope", jstr(b.scope)), ("digest_short", jstr(short(b.digest))), ("room_id", jopt_int(b.room_id)),

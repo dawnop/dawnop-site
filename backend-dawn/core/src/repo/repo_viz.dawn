@@ -1,7 +1,7 @@
 # Viz component model (M6 knife 10): CRUD for the embedded Vue components that
 # ```viz fences mount. slug must match ^[a-z0-9]+(-[a-z0-9]+)*$; source required.
 use std/str
-use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Row, query, query_rows, exec, last_id, str_at, first_map, first_named_map, first_bool_or, col_int, col_str, row_sig}
+use db/sql.{Db, PInt, PStr, Col, ColInt, ColStr, Row, query_one, query_rows_map, query_rows_one, exists_query, exec, last_id, str_at, col_int, col_str, row_sig}
 use json/value.{Json}
 use util/jsonx.{obj, jint, jstr, jdatetime}
 
@@ -36,42 +36,32 @@ fn out_json(r: Row) -> Json =
     ("updated_at", jdatetime(r.col_str("updated_at"))),
   ])
 
-## GET /api/viz — all components (admin, full VizOut). Ordered newest-edited
+## GET /api/viz: all components (admin, full VizOut). Ordered newest-edited
 ## first to match app/api/viz.py (order_by updated_at desc).
-pub fn list_all() -> Result[List[Json], String] !Db !io = {
-  let rows = query_rows("select ${OUT_COLS} from viz_components order by updated_at desc", [], out_col_types())?
-  Ok(map(rows, out_json))
-}
+pub fn list_all() -> Result[List[Json], String] !Db !io =
+  query_rows_map("select ${OUT_COLS} from viz_components order by updated_at desc", [], out_col_types(), out_json)
 
-## Full component by id (VizOut) — create/update response.
-pub fn by_id(id: Int) -> Result[Option[Json], String] !Db !io = {
-  let rows = query_rows("select ${OUT_COLS} from viz_components where id = ?", [PInt(id)], out_col_types())?
-  Ok(first_named_map(rows, r => out_json(r)))
-}
+## Full component by id (VizOut), create/update response.
+pub fn by_id(id: Int) -> Result[Option[Json], String] !Db !io =
+  query_rows_one("select ${OUT_COLS} from viz_components where id = ?", [PInt(id)], out_col_types(), out_json)
 
-## GET /api/viz/{slug} — public component {slug, name, compiled, style}.
-pub fn by_slug_public(slug: String) -> Result[Option[Json], String] !Db !io = {
-  let rows = query("select slug, name, compiled, style from viz_components where slug = ?", [PStr(slug)], [ColStr, ColStr, ColStr, ColStr])?
-  Ok(first_map(rows, r => obj([
+## GET /api/viz/{slug}: public component {slug, name, compiled, style}.
+pub fn by_slug_public(slug: String) -> Result[Option[Json], String] !Db !io =
+  query_one("select slug, name, compiled, style from viz_components where slug = ?", [PStr(slug)], [ColStr, ColStr, ColStr, ColStr], r => obj([
     ("slug", jstr(str_at(r, 0))),
     ("name", jstr(str_at(r, 1))),
     ("compiled", jstr(str_at(r, 2))),
     ("style", jstr(str_at(r, 3))),
-  ])))
-}
+  ]))
 
-pub fn slug_free(slug: String, exclude: Option[Int]) -> Result[Bool, String] !Db !io = {
-  let rows = match exclude {
-    Some(id) -> query("select count(*) from viz_components where slug = ? and id != ?", [PStr(slug), PInt(id)], [ColInt])?
-    None -> query("select count(*) from viz_components where slug = ?", [PStr(slug)], [ColInt])?
-  }
-  Ok(not first_bool_or(rows, false))
-}
+pub fn slug_free(slug: String, exclude: Option[Int]) -> Result[Bool, String] !Db !io =
+  Ok(not match exclude {
+    Some(id) -> exists_query("select count(*) from viz_components where slug = ? and id != ?", [PStr(slug), PInt(id)])?
+    None -> exists_query("select count(*) from viz_components where slug = ?", [PStr(slug)])?
+  })
 
-pub fn viz_exists(id: Int) -> Result[Bool, String] !Db !io = {
-  let rows = query("select count(*) from viz_components where id = ?", [PInt(id)], [ColInt])?
-  Ok(first_bool_or(rows, false))
-}
+pub fn viz_exists(id: Int) -> Result[Bool, String] !Db !io =
+  exists_query("select count(*) from viz_components where id = ?", [PInt(id)])
 
 pub type NewViz = { slug: String, name: String, source: String, compiled: String, style: String }
 
@@ -88,7 +78,7 @@ pub fn set_viz_str(id: Int, col: String, val: String) -> Result[Int, String] !Db
 pub fn touch_viz(id: Int) -> Result[Int, String] !Db !io =
   exec("update viz_components set updated_at = datetime('now') where id = ?", [PInt(id)])
 
-## The editable columns of a component, snapshotted for edit detection —
+## The editable columns of a component, snapshotted for edit detection;
 ## see db/sql.row_sig.
 pub fn viz_sig(id: Int) -> Result[String, String] !Db !io =
   row_sig("viz_components", ["slug", "name", "source", "compiled", "style"], id)

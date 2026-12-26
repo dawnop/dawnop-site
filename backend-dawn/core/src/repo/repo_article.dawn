@@ -1,9 +1,9 @@
 # Article read model (M6 knife 6/8): queries against the shared SQLite plus the
-# row → JSON shaping that must match the FastAPI contract byte-for-byte in
+# row -> JSON shaping that must match the FastAPI contract byte-for-byte in
 # structure. Word count is computed here (CJK chars + [A-Za-z0-9]+ runs), same
 # as the Python model's `word_count` property.
 use std/str
-use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Row, query, query_rows, exec, col_int, col_str, col_bool, col_opt_int, col_opt_str, first_int_or, first_bool}
+use db/sql.{Db, SqlV, PInt, PStr, Col, ColInt, ColStr, Row, query, query_rows, query_rows_map, exec, scalar_int, col_int, col_str, col_bool, col_opt_int, col_opt_str, first_bool}
 use json/value.{Json, JArr}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int, jopt_str, jdatetime}
 
@@ -36,44 +36,43 @@ fn is_alnum(c: Char) -> Bool =
 
 ## The tags of one article as JSON [{id,name,slug}], ordered by name (matches
 ## the relationship's default ordering used by the API).
-pub fn tags_json(article_id: Int) -> Result[List[Json], String] !Db !io = {
-  let rows = query_rows("select t.id, t.name, t.slug from tags t join article_tags at on at.tag_id = t.id where at.article_id = ? order by t.name",
-    [PInt(article_id)], [ColInt, ColStr, ColStr])?
-  Ok(map(rows, r => obj([
-    ("id", jint(r.col_int("id"))),
-    ("name", jstr(r.col_str("name"))),
-    ("slug", jstr(r.col_str("slug"))),
-  ])))
-}
+pub fn tags_json(article_id: Int) -> Result[List[Json], String] !Db !io =
+  query_rows_map("select t.id, t.name, t.slug from tags t join article_tags at on at.tag_id = t.id where at.article_id = ? order by t.name",
+    [PInt(article_id)], [ColInt, ColStr, ColStr], r => obj([
+      ("id", jint(r.col_int("id"))),
+      ("name", jstr(r.col_str("name"))),
+      ("slug", jstr(r.col_str("slug"))),
+    ]))
 
 # ---- article list item (no content) ----
 
 # select list shared by list endpoints. `LIST_COLS` and `list_col_types()` are
 # both in select-list order (the driver still needs the column types in order);
 # cells are read back by NAME (`r.col_str("title")`), so reordering this list no
-# longer silently shifts the accessors — a wrong name panics loudly instead.
+# longer silently shifts the accessors; a wrong name panics loudly instead.
 const LIST_COLS: String = "id, title, slug, summary, published, page_id, views, created_at, updated_at, content, auto_title"
 
 fn list_col_types() -> List[Col] =
   [ColInt, ColStr, ColStr, ColStr, ColInt, ColInt, ColInt, ColStr, ColStr, ColStr, ColInt]
 
+fn article_base_pairs(r: Row, id: Int, tags: List[Json]) -> List[(String, Json)] = [
+  ("id", jint(id)),
+  ("title", jstr(r.col_str("title"))),
+  ("slug", jstr(r.col_str("slug"))),
+  ("summary", jopt_str(r.col_opt_str("summary"))),
+  ("published", jbool(r.col_bool("published"))),
+  ("page_id", jopt_int(r.col_opt_int("page_id"))),
+  ("word_count", jint(word_count(r.col_str("content")))),
+  ("views", jint(r.col_int("views"))),
+  ("tags", JArr(tags)),
+  ("created_at", jdatetime(r.col_str("created_at"))),
+  ("updated_at", jdatetime(r.col_str("updated_at"))),
+]
+
 ## Shape one list row (with its tags) into the ArticleListItem JSON.
 fn list_item_json(r: Row) -> Result[Json, String] !Db !io = {
   let id = r.col_int("id")
-  let tags = tags_json(id)?
-  Ok(obj([
-    ("id", jint(id)),
-    ("title", jstr(r.col_str("title"))),
-    ("slug", jstr(r.col_str("slug"))),
-    ("summary", jopt_str(r.col_opt_str("summary"))),
-    ("published", jbool(r.col_bool("published"))),
-    ("page_id", jopt_int(r.col_opt_int("page_id"))),
-    ("word_count", jint(word_count(r.col_str("content")))),
-    ("views", jint(r.col_int("views"))),
-    ("tags", JArr(tags)),
-    ("created_at", jdatetime(r.col_str("created_at"))),
-    ("updated_at", jdatetime(r.col_str("updated_at"))),
-  ]))
+  Ok(obj(article_base_pairs(r, id, tags_json(id)?)))
 }
 
 fn shape_items(rows: List[Row]) -> Result[List[Json], String] !Db !io = {
@@ -89,21 +88,18 @@ fn shape_items(rows: List[Row]) -> Result[List[Json], String] !Db !io = {
 fn detail_json(r: Row) -> Result[Json, String] !Db !io = {
   let id = r.col_int("id")
   let tags = tags_json(id)?
-  Ok(obj([
-    ("id", jint(id)),
-    ("title", jstr(r.col_str("title"))),
-    ("slug", jstr(r.col_str("slug"))),
-    ("summary", jopt_str(r.col_opt_str("summary"))),
+  Ok(obj(article_base_pairs(r, id, tags) ++ [
     ("content", jstr(r.col_str("content"))),
-    ("published", jbool(r.col_bool("published"))),
     ("auto_title", jbool(r.col_bool("auto_title"))),
-    ("page_id", jopt_int(r.col_opt_int("page_id"))),
-    ("word_count", jint(word_count(r.col_str("content")))),
-    ("views", jint(r.col_int("views"))),
-    ("tags", JArr(tags)),
-    ("created_at", jdatetime(r.col_str("created_at"))),
-    ("updated_at", jdatetime(r.col_str("updated_at"))),
   ]))
+}
+
+fn detail_where(cond: String, ps: List[SqlV]) -> Result[Option[Json], String] !Db !io = {
+  let rows = query_rows("select ${LIST_COLS} from articles a where ${cond}", ps, list_col_types())?
+  match get(rows, 0) {
+    Some(r) -> Ok(Some(detail_json(r)?))
+    None -> Ok(None)
+  }
 }
 
 ## Published articles, newest first, one page. Returns (total, items-json).
@@ -118,8 +114,7 @@ pub fn list_published(tag: Option[String], page: Int, size: Int) -> Result[(Int,
       query_rows("select ${LIST_COLS} from articles a where a.published = 1 order by a.created_at desc limit ? offset ?",
         [PInt(size), PInt(offset)], list_col_types())?
   }
-  let items = shape_items(rows)?
-  Ok((total, items))
+  Ok((total, shape_items(rows)?))
 }
 
 ## Admin list: all articles, optionally filtered by published status, owning list
@@ -134,11 +129,9 @@ pub fn list_admin(pub_filter: Option[Bool], page_id: Option[Int], q: Option[Stri
   let where = if len(c2) == 0 { "" } else { "where ${join(c2, " and ")}" }
   let p0: List[SqlV] = match page_id { Some(id) -> [PInt(id)], None -> [] }
   let params: List[SqlV] = match q_filter(q) { Some(s) -> p0 ++ [PStr("%${s}%")], None -> p0 }
-  let cnt = query("select count(*) from articles a ${where}", params, [ColInt])?
-  let total = first_int_or(cnt, 0)
+  let total = scalar_int("select count(*) from articles a ${where}", params)?
   let rows = query_rows("select ${LIST_COLS} from articles a ${where} order by a.created_at desc limit ? offset ?", params ++ [PInt(size), PInt(offset)], list_col_types())?
-  let items = shape_items(rows)?
-  Ok((total, items))
+  Ok((total, shape_items(rows)?))
 }
 
 # trim `q`; an absent or blank filter means "no title filter" (matches FastAPI's `if q and q.strip()`)
@@ -149,10 +142,10 @@ fn q_filter(q: Option[String]) -> Option[String] = {
 
 ## Admin stats: {total, published, drafts, total_views}.
 pub fn stats() -> Result[Json, String] !Db !io = {
-  let total = scalar0("select count(*) from articles")?
-  let published = scalar0("select count(*) from articles where published = 1")?
-  let drafts = scalar0("select count(*) from articles where published = 0")?
-  let views = scalar0("select coalesce(sum(views), 0) from articles")?
+  let total = scalar_int("select count(*) from articles", [])?
+  let published = scalar_int("select count(*) from articles where published = 1", [])?
+  let drafts = scalar_int("select count(*) from articles where published = 0", [])?
+  let views = scalar_int("select coalesce(sum(views), 0) from articles", [])?
   Ok(obj([
     ("total", jint(total)),
     ("published", jint(published)),
@@ -161,42 +154,28 @@ pub fn stats() -> Result[Json, String] !Db !io = {
   ]))
 }
 
-fn scalar0(q: String) -> Result[Int, String] !Db !io = {
-  let rows = query(q, [], [ColInt])?
-  Ok(first_int_or(rows, 0))
-}
-
 ## Published articles belonging to a page (article_list page), newest first, one
 ## page. Returns (total, items-json). Matches GET /api/pages/{slug}/articles.
 pub fn list_by_page(page_id: Int, page: Int, size: Int) -> Result[(Int, List[Json]), String] !Db !io = {
   let offset = (page - 1) * size
-  let cnt = query("select count(*) from articles where published = 1 and page_id = ?", [PInt(page_id)], [ColInt])?
-  let total = first_int_or(cnt, 0)
+  let total = scalar_int("select count(*) from articles where published = 1 and page_id = ?", [PInt(page_id)])?
   let rows = query_rows("select ${LIST_COLS} from articles a where a.published = 1 and a.page_id = ? order by a.created_at desc limit ? offset ?",
     [PInt(page_id), PInt(size), PInt(offset)], list_col_types())?
-  let items = shape_items(rows)?
-  Ok((total, items))
+  Ok((total, shape_items(rows)?))
 }
 
-fn count_published(tag: Option[String]) -> Result[Int, String] !Db !io = {
-  let rows = match tag {
+fn count_published(tag: Option[String]) -> Result[Int, String] !Db !io =
+  match tag {
     Some(slug) ->
-      query("select count(*) from articles a where a.published = 1 and exists (select 1 from article_tags at join tags t on t.id = at.tag_id where at.article_id = a.id and t.slug = ?)",
-        [PStr(slug)], [ColInt])?
-    None -> query("select count(*) from articles where published = 1", [], [ColInt])?
+      scalar_int("select count(*) from articles a where a.published = 1 and exists (select 1 from article_tags at join tags t on t.id = at.tag_id where at.article_id = a.id and t.slug = ?)",
+        [PStr(slug)])
+    None -> scalar_int("select count(*) from articles where published = 1", [])
   }
-  Ok(first_int_or(rows, 0))
-}
 
 ## Full article detail by id, ignoring the published filter and not bumping
-## views — for the admin get and the create/update responses.
-pub fn by_id_admin(id: Int) -> Result[Option[Json], String] !Db !io = {
-  let rows = query_rows("select ${LIST_COLS} from articles a where a.id = ?", [PInt(id)], list_col_types())?
-  match get(rows, 0) {
-    Some(r) -> Ok(Some(detail_json(r)?))
-    None -> Ok(None)
-  }
-}
+## views; for the admin get and the create/update responses.
+pub fn by_id_admin(id: Int) -> Result[Option[Json], String] !Db !io =
+  detail_where("a.id = ?", [PInt(id)])
 
 ## The published flag for a slug (None when the slug is absent). Drives the
 ## draft-preview / view-bump rules on the public detail endpoint.
@@ -207,13 +186,8 @@ pub fn published_of(slug: String) -> Result[Option[Bool], String] !Db !io = {
 
 ## Full detail for any article by slug, regardless of published state and
 ## without bumping views (draft preview for logged-in admins).
-pub fn by_slug_any(slug: String) -> Result[Option[Json], String] !Db !io = {
-  let rows = query_rows("select ${LIST_COLS} from articles a where a.slug = ?", [PStr(slug)], list_col_types())?
-  match get(rows, 0) {
-    Some(r) -> Ok(Some(detail_json(r)?))
-    None -> Ok(None)
-  }
-}
+pub fn by_slug_any(slug: String) -> Result[Option[Json], String] !Db !io =
+  detail_where("a.slug = ?", [PStr(slug)])
 
 ## Increment a published article's view counter (the detail GET is a write in
 ## the FastAPI contract). No-op for missing/unpublished slugs.
@@ -222,11 +196,5 @@ pub fn bump_views(slug: String) -> Result[Int, String] !Db !io =
 
 ## One published article by slug, full detail (with content). None when missing
 ## or unpublished. Views are bumped by the caller (a write).
-pub fn by_slug(slug: String) -> Result[Option[Json], String] !Db !io = {
-  let rows = query_rows("select ${LIST_COLS} from articles a where a.slug = ? and a.published = 1",
-    [PStr(slug)], list_col_types())?
-  match get(rows, 0) {
-    Some(r) -> Ok(Some(detail_json(r)?))
-    None -> Ok(None)
-  }
-}
+pub fn by_slug(slug: String) -> Result[Option[Json], String] !Db !io =
+  detail_where("a.slug = ? and a.published = 1", [PStr(slug)])

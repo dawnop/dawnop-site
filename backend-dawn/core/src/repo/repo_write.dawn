@@ -3,7 +3,7 @@
 # All writes need the connection to have the FTS `simple` extension loaded
 # (the article_fts triggers use it) — db.connect handles that.
 use std/str
-use db/sql.{Db, SqlV, PInt, PStr, PNull, ColInt, ColStr, query, exec, last_id, int_at, first_bool_or, first_str_or, bool_int, row_sig}
+use db/sql.{Db, SqlV, PInt, PStr, ColInt, ColStr, query, exec, last_id, exists_query, p_opt_int, p_bool, int_at, first_str_or, bool_int, row_sig}
 use util/errkind.{invalid}
 use util/slugify.{slugify}
 
@@ -22,13 +22,11 @@ pub fn unique_slug(table: String, base: String, exclude: Option[Int]) -> Result[
   Ok(candidate)
 }
 
-fn slug_taken(table: String, candidate: String, exclude: Option[Int]) -> Result[Bool, String] !Db !io = {
-  let rows = match exclude {
-    Some(id) -> query("select count(*) from ${table} where slug = ? and id != ?", [PStr(candidate), PInt(id)], [ColInt])?
-    None -> query("select count(*) from ${table} where slug = ?", [PStr(candidate)], [ColInt])?
+fn slug_taken(table: String, candidate: String, exclude: Option[Int]) -> Result[Bool, String] !Db !io =
+  match exclude {
+    Some(id) -> exists_query("select count(*) from ${table} where slug = ? and id != ?", [PStr(candidate), PInt(id)])
+    None -> exists_query("select count(*) from ${table} where slug = ?", [PStr(candidate)])
   }
-  Ok(first_bool_or(rows, false))
-}
 
 # ---- tag resolution (find-or-create by lowercased name) ----
 
@@ -80,10 +78,7 @@ const BAD_PAGE_REF: String = "所属页面不存在或不是文章列表页"
 pub fn validate_page_ref(page_id: Option[Int]) -> Result[Bool, String] !Db !io =
   match page_id {
     None -> Ok(true)
-    Some(id) -> {
-      let rows = query("select count(*) from pages where id = ? and type = 'article_list'", [PInt(id)], [ColInt])?
-      if first_bool_or(rows, false) { Ok(true) } else { Err(invalid(BAD_PAGE_REF)) }
-    }
+    Some(id) -> if exists_query("select count(*) from pages where id = ? and type = 'article_list'", [PInt(id)])? { Ok(true) } else { Err(invalid(BAD_PAGE_REF)) }
   }
 
 # ---- create / update / delete ----
@@ -108,14 +103,10 @@ pub fn create_article(a: NewArticle) -> Result[Int, String] !Db !io = {
   let _v = validate_page_ref(a.page_id)?
   let base = if a.slug_hint == "" { a.title } else { a.slug_hint }
   let slug = unique_slug("articles", base, None)?
-  let pid = match a.page_id {
-    Some(id) -> PInt(id)
-    None -> PNull
-  }
   let created_expr = match a.created_at { Some(_x) -> "datetime(?)", None -> "datetime('now')" }
   let created_params: List[SqlV] = match a.created_at { Some(s) -> [PStr(s)], None -> [] }
   let _i = exec("insert into articles (title, slug, summary, content, published, auto_title, page_id, views, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, 0, ${created_expr}, datetime('now'))",
-    [PStr(a.title), PStr(slug), PStr(a.summary), PStr(a.content), PInt(bool_int(a.published)), PInt(bool_int(a.auto_title)), pid] ++ created_params)?
+    [PStr(a.title), PStr(slug), PStr(a.summary), PStr(a.content), p_bool(a.published), p_bool(a.auto_title), p_opt_int(a.page_id)] ++ created_params)?
   let id = last_id()?
   let ids = resolve_tags(a.tags)?
   let _t = set_article_tags(id, ids)?
@@ -208,13 +199,8 @@ fn set_str(id: Int, col: String, v: String) -> Result[Int, String] !Db !io =
 fn set_int(id: Int, col: String, v: Int) -> Result[Int, String] !Db !io =
   exec("update articles set ${col} = ? where id = ?", [PInt(v), PInt(id)])
 
-fn set_page_id(id: Int, page_id: Option[Int]) -> Result[Int, String] !Db !io = {
-  let pid = match page_id {
-    Some(x) -> PInt(x)
-    None -> PNull
-  }
-  exec("update articles set page_id = ? where id = ?", [pid, PInt(id)])
-}
+fn set_page_id(id: Int, page_id: Option[Int]) -> Result[Int, String] !Db !io =
+  exec("update articles set page_id = ? where id = ?", [p_opt_int(page_id), PInt(id)])
 
 fn set_slug(id: Int, p: ArticlePatch) -> Result[Int, String] !Db !io = {
   let hint = unwrap_or(p.slug, "")
@@ -235,10 +221,8 @@ pub fn delete_article(id: Int) -> Result[Int, String] !Db !io = {
 }
 
 ## Whether an article id exists.
-pub fn article_exists(id: Int) -> Result[Bool, String] !Db !io = {
-  let rows = query("select count(*) from articles where id = ?", [PInt(id)], [ColInt])?
-  Ok(first_bool_or(rows, false))
-}
+pub fn article_exists(id: Int) -> Result[Bool, String] !Db !io =
+  exists_query("select count(*) from articles where id = ?", [PInt(id)])
 
 ## Truncate to at most `n` characters — tag names are capped at 64 like FastAPI's.
 pub fn clip(s: String, n: Int) -> String = if len(s) > n { str.slice(s, 0, n) } else { s }
