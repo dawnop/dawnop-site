@@ -17,7 +17,8 @@ pub fn url_encode(s: String) -> String = url_encode_component(s)
 ## : # [ ] { } > | * & ! % @ ` " ' newline; else bare. (matches _yaml_scalar)
 pub fn yaml_scalar(s: String) -> String =
   if needs_quote(s) {
-    "\"" ++ join(str.split(join(str.split(s, "\\"), "\\\\"), "\""), "\\\"") ++ "\""
+    let escaped = s |> str.split("\\") |> join("\\\\") |> str.split("\"") |> join("\\\"")
+    "\"${escaped}\""
   } else {
     s
   }
@@ -33,10 +34,10 @@ fn needs_quote(s: String) -> Bool = {
   }
 }
 
-fn is_special(c: Char) -> Bool =
-  c == ':' || c == '#' || c == '[' || c == ']' || c == '{' || c == '}' || c == '>' || c == '|' ||
-  c == '*' || c == '&' || c == '!' || c == '%' || c == '@' || c == '`' || c == '"' || c == '\'' ||
-  c == '\n'
+fn is_special(c: Char) -> Bool = match c {
+  ':' | '#' | '[' | ']' | '{' | '}' | '>' | '|' | '*' | '&' | '!' | '%' | '@' | '`' | '"' | '\'' | '\n' -> true
+  _ -> false
+}
 
 ## Build the article's markdown (frontmatter + content). Returns (slug, body).
 pub fn export_markdown(id: Int) -> Result[Option[(String, String)], String] !Db !io = {

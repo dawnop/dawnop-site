@@ -111,8 +111,7 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
   let m = json_body(req)?
   # A password room needs both "kind": "password" and a password; a public one must have neither.
   let pw: Option[String] = match (map.get(m, "kind"), map.get(m, "password")) {
-    (None, None) -> None
-    (Some(JStr("public")), None) -> None
+    (None, None) | (Some(JStr("public")), None) -> None
     (Some(JStr("password")), Some(JStr(p))) -> Some(checked_password(p)?)
     (Some(JStr("password")), _) -> return Err(bad("密码房需要 password 字符串"))
     (Some(JStr("public")), Some(_)) -> return Err(bad("公开房间不能设置密码"))

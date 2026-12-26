@@ -241,16 +241,14 @@ fn req_int(m: Map[String, Json], key: String) -> Result[Int, HttpError] =
 # integer literal is a 422 (1.5 or "20" is not a count).
 fn opt_int_or(m: Map[String, Json], key: String, dflt: Int) -> Result[Int, HttpError] =
   match map.get(m, key) {
-    None -> Ok(dflt)
-    Some(JNull) -> Ok(dflt)
+    None | Some(JNull) -> Ok(dflt)
     Some(JInt(n)) -> Ok(n)
     _ -> Err(http_error(422, "${key} 必须是整数"))
   }
 
 fn opt_str_or(m: Map[String, Json], key: String, dflt: String) -> Result[String, HttpError] =
   match map.get(m, key) {
-    None -> Ok(dflt)
-    Some(JNull) -> Ok(dflt)
+    None | Some(JNull) -> Ok(dflt)
     Some(JStr(s)) -> Ok(s)
     _ -> Err(http_error(422, "${key} 必须是字符串"))
   }

@@ -41,7 +41,10 @@ pub fn valid_text(s: String) -> Bool = fold(code_points(s), true, (ok, c) => {
 
 # Allowed lifetimes in seconds: 1 hour, 1 day, 7 days, 30 days. 0 means never
 # expires and is further gated by the allow_permanent setting.
-pub fn ttl_ok(ttl: Int) -> Bool = ttl == 0 || ttl == 3600 || ttl == 86400 || ttl == 604800 || ttl == 2592000
+pub fn ttl_ok(ttl: Int) -> Bool = match ttl {
+  0 | 3600 | 86400 | 604800 | 2592000 -> true
+  _ -> false
+}
 
 fn one_of(xs: List[String], v: String) -> Bool = fold(xs, false, (acc, x) => acc || x == v)
 

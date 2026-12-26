@@ -207,18 +207,7 @@ fn cpu_boot() -> String !io =
 
 fn cpu_prev_of(s: String) -> Option[(Int, Int)] = {
   let fs = fields_of(s)
-  if len(fs) != 2 {
-    None
-  } else {
-    match parse_int(fs[0]) {
-      Some(busy) ->
-        match parse_int(fs[1]) {
-          Some(total) -> Some((busy, total))
-          None -> None
-        }
-      None -> None
-    }
-  }
+  if len(fs) != 2 { None } else { Some((parse_int(fs[0])?, parse_int(fs[1])?)) }
 }
 
 # (busy, total) jiffies from the aggregate cpu line; idle = idle + iowait

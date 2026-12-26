@@ -39,16 +39,14 @@ pub fn b64url_encode_nopad(s: String) -> String =
 ## Decode URL-safe base64 (padding optional) back to a UTF-8 string. Both bad
 ## base64 and payload bytes that are not UTF-8 refuse: the callers are JWT
 ## segments, which must arrive intact or not at all, never patched with U+FFFD.
-pub fn b64url_decode(s: String) -> Result[String, String] =
+pub fn b64url_decode(s: String) -> Result[String, String] = {
   # Normalize optional padding before decoding.
-  match b64.decode(pad4(s), true) {
-    Err(e) -> Err(e)
-    Ok(raw) ->
-      match bytes.decode_utf8_checked(raw) {
-        Ok(t) -> Ok(t)
-        Err(u) -> Err("payload is not UTF-8 (byte ${u.offset})")
-      }
+  let raw = b64.decode(pad4(s), true)?
+  match bytes.decode_utf8_checked(raw) {
+    Ok(t) -> Ok(t)
+    Err(u) -> Err("payload is not UTF-8 (byte ${u.offset})")
   }
+}
 
 fn pad4(s: String) -> String =
   match len(s) - len(s) / 4 * 4 {

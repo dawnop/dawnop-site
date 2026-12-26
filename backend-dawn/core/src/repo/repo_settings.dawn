@@ -55,18 +55,15 @@ fn key_line_ok(l: String) -> Bool =
 
 pub fn range_of(key: String) -> Option[(Int, Int)] =
   match key {
-    "upload_concurrency" -> Some((1, 8))
-    "download_concurrency" -> Some((1, 8))
+    "upload_concurrency" | "download_concurrency" -> Some((1, 8))
     "storage_quota_gb" -> Some((1, 1024))
     "text_preview_max_kb" -> Some((16, 10240))
     "admin_page_size" -> Some((10, 50))
     "admin_compact" -> Some((0, 1))
-    "drop_expiry_hours" -> Some((1, 720))
-    "drop_max_files" -> Some((1, 1000))
+    "drop_expiry_hours" | "net_token_expiry_hours" -> Some((1, 720))
+    "drop_max_files" | "net_token_uses" -> Some((1, 1000))
     "drop_file_max_mb" -> Some((1, 5120))
     "drop_total_max_mb" -> Some((1, 51200))
-    "net_token_expiry_hours" -> Some((1, 720))
-    "net_token_uses" -> Some((1, 1000))
     _ -> None
   }
 
