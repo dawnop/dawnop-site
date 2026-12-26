@@ -101,6 +101,7 @@ pub fn backup_database(path: String, ext: String, dest: String) -> Result[Unit, 
   # Refuse an old loader before it can even open the source database.
   result(sqlite.with_db(":memory:", check_backup_engine))?
   result(sqlite.with_db(path, c => {
+    sqlite.busy_timeout(c, 5000)?
     check_backup_engine(c)?
     load_simple(c, ext)?
     match with_sqlite(c, () => backup.snapshot(dest)) {
@@ -415,8 +416,11 @@ fn worker_main(path: String, ext: String, create_wal: Bool, query_only: Bool, re
   let req_ch = domain.channel_from_id(req_id)
   let rep_ch = domain.channel_from_id(rep_id)
   let run = sqlite.with_db(path, c => {
-    let _ = check_engine(c)?
+    # Set busy_timeout BEFORE any query: even SELECT sqlite_version() initializes
+    # the SQLite schema reader on a fresh handle and would fail immediately with
+    # SQLITE_BUSY if busy_timeout were still 0ms during a WAL checkpoint.
     sqlite.busy_timeout(c, 5000)?
+    let _ = check_engine(c)?
     ensure_wal(c, create_wal)?
     load_simple(c, ext)?
     if query_only { sqlite.execute(c, "PRAGMA query_only=ON", [])? }
@@ -519,14 +523,10 @@ pub fn config(path: String, ext: String) -> DbConfig =
 ## per-work-unit DbConfig that opens an independent connection for every with_db.
 pub fn with_database[T](path: String, ext: String, migrate: Bool, body: fn(DbConfig) -> T !io, query_only: Bool = false) -> Result[T, String] !io = {
   result(sqlite.with_db(path, c => {
-    let _ = check_engine(c)?
     sqlite.busy_timeout(c, 5000)?
-    let mode = sqlite.query(c, if migrate { "PRAGMA journal_mode=WAL" } else { "PRAGMA journal_mode" }, [], [sqlite.ColText])?
-    if mode.rows != [[sqlite.Text("wal")]] {
-      Err(ForeignError { kind = "site.db.wal", message = "database must be migrated to WAL before serving", cause = None })
-    } else {
-      load_simple(c, ext)
-    }
+    let _ = check_engine(c)?
+    ensure_wal(c, migrate)?
+    load_simple(c, ext)
   }))?
   let db = DbConfig { path = path, ext = ext, connect = (requested, requested_ext) => {
     if requested != path || (requested_ext != "" && requested_ext != ext) { panic("database scope mismatch") }

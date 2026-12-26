@@ -19,6 +19,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -107,6 +108,11 @@ def main():
         try:
             contract_run.wait_health(base, proc)
             Checks(base, db, contract_run.login(base), fake_base, command, env).run()
+        except Exception:
+            log.flush()
+            tail = (work / "server.log").read_text(errors="replace").splitlines()[-60:]
+            print("--- server.log tail ---\n" + "\n".join(tail), file=sys.stderr)
+            raise
         finally:
             fake.shutdown()
             fake.server_close()
