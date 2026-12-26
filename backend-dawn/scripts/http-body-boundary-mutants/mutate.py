@@ -49,8 +49,8 @@ def main() -> int:
         # only the FFI boundary check can be the thing that turns red.
         replace_once(
             qiniu,
-            "use std/char\n",
-            'use std/char\nuse java "java.net.http.HttpRequest.BodyPublishers"\n',
+            "use std/bytes\n",
+            'use std/bytes\nuse java "java.net.http.HttpRequest.BodyPublishers"\n',
         )
         with qiniu.open("a", encoding="utf-8") as f:
             f.write(
