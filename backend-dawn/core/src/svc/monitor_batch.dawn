@@ -35,7 +35,7 @@ fn vault_base(url: String) -> String =
 pub fn first_round(cfg: MonitorConfig, third_cached: Bool, packs_cached: Bool) -> List[MonitorRequest] !io = {
   io.with_clock_real(() => {
     var requests = [plain("vault.alive", get_request(cfg.vault_alive)),
-      plain("vault.config", get_request(vault_base(cfg.vault_alive) ++ "/api/config"))]
+      plain("vault.config", get_request("${vault_base(cfg.vault_alive)}/api/config"))]
     if not third_cached {
       if tc_on(cfg) {
         let args = "{\"InstanceIds\":[\"${cfg.instance}\"]}"
@@ -120,7 +120,7 @@ fn tc_json(replies: List[BatchReply], id: String, action: String) -> Result[Json
 
 fn result_field(key: String, value: Result[Json, String]) -> (String, Json) =
   match value { Ok(j) -> (key, j)
-    Err(m) -> (key ++ "_error", jstr(m)) }
+    Err(m) -> ("${key}_error", jstr(m)) }
 
 fn lighthouse(cfg: MonitorConfig, replies: List[BatchReply]) -> Json =
   if not tc_on(cfg) { obj([("configured", jbool(false))]) }

@@ -618,7 +618,7 @@ pub fn commit_webdav_move(old_rel: String, new_rel: String, overwrite: Bool) -> 
 fn validate_disjoint_subtrees(old_rel: String, new_rel: String) -> Result[Unit, String] =
   if old_rel == "" || new_rel == "" {
     Err(conflict("源与目标都必须是非根路径"))
-  } else if old_rel == new_rel || str.starts_with(new_rel, old_rel ++ "/") || str.starts_with(old_rel, new_rel ++ "/") {
+  } else if old_rel == new_rel || str.starts_with(new_rel, "${old_rel}/") || str.starts_with(old_rel, "${new_rel}/") {
     Err(conflict("源与目标子树重叠：${full(old_rel)} -> ${full(new_rel)}"))
   } else {
     Ok(())

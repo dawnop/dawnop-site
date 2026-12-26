@@ -58,7 +58,7 @@ pub fn download_url(q: Qiniu, origin: String, key: String) -> Result[String, Str
   if not configured(q, origin) || not valid_key(key) {
     return Err("download configuration invalid")
   }
-  let path = "/" ++ join(map(str.split(key, "/"), pct_encode), "/")
+  let path = "/${join(map(str.split(key, "/"), pct_encode), "/")}"
   let base = strip_trailing_slash(origin)
   Ok(private_url(q, base ++ path, now_s() + q.expires))
 }

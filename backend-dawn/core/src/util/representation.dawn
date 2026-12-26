@@ -26,7 +26,7 @@ pub fn stored(value: Published) -> Stored = {
   let v = fields(value)
   Stored { kind = Some(v.kind), key = Some(v.key), profile = Some(v.profile), etag = Some(v.etag), last_modified_s = Some(v.last_modified_s) }
 }
-pub fn profile(origin: String) -> String !io = "identity-v1:" ++ sha256_hex(strip_trailing_slash(origin))
+pub fn profile(origin: String) -> String !io = "identity-v1:${sha256_hex(strip_trailing_slash(origin))}"
 
 pub fn valid_etag(s: String) -> Bool = {
   let t = if str.starts_with(s, "W/") { str.slice(s, 2, len(s)) } else { s }

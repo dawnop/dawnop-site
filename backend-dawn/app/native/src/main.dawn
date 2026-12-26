@@ -252,7 +252,7 @@ fn run_check_qiniu(q: Qiniu) -> Unit !io = {
   if len(missing) > 0 { return fail(2, "check-qiniu: not configured: ${join(missing, ", ")}") }
   io.eprintln("bucket = ${q.bucket}")
   io.eprintln("domain = ${q.domain}")
-  let key = "__smoketest__/" ++ io.with_random_real(uuid_hex) ++ ".txt"
+  let key = "__smoketest__/${io.with_random_real(uuid_hex)}.txt"
   let steps = with_upstream(new_client(), () => check_qiniu(q, key, "dawnop qiniu connectivity check ${key}"))
   for s in steps { io.eprintln("${if s.ok { "ok  " } else { "FAIL" }} ${s.name}: ${s.detail}") }
   if passed(steps) { io.eprintln("PASS: qiniu configuration and connectivity are fine") }

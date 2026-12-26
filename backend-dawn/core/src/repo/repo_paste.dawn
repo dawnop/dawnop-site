@@ -32,7 +32,7 @@ pub const LIMITS: List[(String, Int, Int)] = [
 # Additive upgrade for databases created before a column existed.
 fn add_column(name: String, ddl: String) -> Result[Unit, String] !Db !io = {
   let present = scalar_int("select count(*) from pragma_table_info('pastes') where name=?", [PStr(name)])?
-  if present == 0 { execute("alter table pastes add column " ++ ddl, [])? }
+  if present == 0 { execute("alter table pastes add column ${ddl}", [])? }
   Ok(())
 }
 
@@ -88,7 +88,7 @@ pub fn locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked", jbool(tr
 pub fn password_locked_json(p: Paste) -> Json = obj(meta_pairs(p) ++ [("locked_by_password", jbool(true))])
 
 pub fn by_id(id: String, now: Int, admin: Bool) -> Result[Option[Paste], String] !Db !io = {
-  let rs = query("select id,title,content," ++ META ++ " from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), PInt(if admin { 1 } else { 0 }), PInt(now)], col_types())?
+  let rs = query("select id,title,content,${META} from pastes where id=? and (?=1 or expires_at is null or expires_at>?)", [PStr(id), PInt(if admin { 1 } else { 0 }), PInt(now)], col_types())?
   Ok(first_map(rs, r => row(r)))
 }
 
@@ -165,11 +165,11 @@ pub fn listing(now: Int, admin: Bool, q: String, status: String, after: Int, bef
   let indexed = len(code_points(q)) >= 3
   let filter = where ++ (if indexed { " and rowid in (select rowid from paste_fts where paste_fts match ?)" } else { "" })
   let empty: List[SqlV] = []
-  let params: List[SqlV] = ps ++ (if indexed { [PStr("\"" ++ join(str.split(q, "\""), "\"\"") ++ "\"")] } else { empty })
-  let total = scalar_int("select count(*) from pastes" ++ filter, params)?
+  let params: List[SqlV] = ps ++ (if indexed { [PStr("\"${join(str.split(q, "\""), "\"\"")}\"")] } else { empty })
+  let total = scalar_int("select count(*) from pastes${filter}", params)?
   # Never fetch full bodies for a listing. Search inputs and result pages are bounded.
   # A protected paste's body is searched by title only and never summarized for the public.
-  let rs = query("select id,title,case when ?=1 or password_hash is null then substr(content,1,160) else '' end," ++ META ++ " from pastes" ++ filter ++ " order by created_at desc,id desc limit ? offset ?", [PInt(if admin { 1 } else { 0 })] ++ params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
+  let rs = query("select id,title,case when ?=1 or password_hash is null then substr(content,1,160) else '' end,${META} from pastes${filter} order by created_at desc,id desc limit ? offset ?", [PInt(if admin { 1 } else { 0 })] ++ params ++ [PInt(size), PInt((page - 1) * size)], col_types())?
   Ok(paginated(total, page, size, map(rs, r => {
     let p = row(r)
     obj(meta_pairs(p) ++ [("summary", jstr(p.content))])

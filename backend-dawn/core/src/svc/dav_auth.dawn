@@ -26,7 +26,7 @@ fn version(secret: String, id: Int, username: String, hash: String, created: Str
 ## Malformed hashes are false, preserving the existing login and DAV refusal.
 pub fn verify_password(plain: String, hashed: String) -> Bool = {
   let normalized = if str.starts_with(hashed, "\$2b\$") || str.starts_with(hashed, "\$2y\$") {
-    "\$2a\$" ++ str.slice(hashed, 4, len(hashed))
+    "\$2a\$${str.slice(hashed, 4, len(hashed))}"
   } else { hashed }
   checkpw(plain, normalized)
 }
@@ -109,7 +109,7 @@ fn publish(secret: String, username: String, key: String, owner: String, a: Acco
 
 ## The callback is the real bcrypt in production; tests count that exact work.
 pub fn authenticate(secret: String, username: String, password: String, verify: fn(String, String) -> Bool !Db !io) -> Result[Bool, String] !Db !io.Clock !Random !io = {
-  let key = credential_key(secret, username ++ ":" ++ password)
+  let key = credential_key(secret, "${username}:${password}")
   if cached(secret, username, key)? { return Ok(true) }
   let owner = random_token()
   let started = now()

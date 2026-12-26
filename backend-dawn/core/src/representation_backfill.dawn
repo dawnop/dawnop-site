@@ -51,7 +51,7 @@ fn inventory(db: DbConfig, p: String, page_size: Int) -> Result[Inventory, Strin
 fn schema_fingerprint() -> Result[String, String] !Db !io = {
   check_representation_schema()?
   let rows = query("select name,type from pragma_table_info('files') order by cid", [], [ColStr, ColStr])?
-  Ok(sha256_hex(join(map(rows, row => str_at(row, 0) ++ ":" ++ str_at(row, 1)), ";")))
+  Ok(sha256_hex(join(map(rows, row => "${str_at(row, 0)}:${str_at(row, 1)}"), ";")))
 }
 
 fn save_checkpoint(path: String, cursor: Int) -> Result[Unit, String] !io =

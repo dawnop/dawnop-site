@@ -23,7 +23,7 @@ fn part_ctype(p: mp.MultipartPart) -> String = unwrap_or(mp.part_header(p, "cont
 # reject any part whose header block is not strict UTF-8 so malformed bytes
 # never turn into U+FFFD names or filenames.
 fn headers_valid_utf8(body: Bytes, boundary: String) -> Bool = {
-  let delim = bytes.utf8("--" ++ boundary)
+  let delim = bytes.utf8("--${boundary}")
   let crlf2 = bytes.utf8("\r\n\r\n")
   let n = len(body)
   let dl = len(delim)
@@ -62,7 +62,7 @@ pub fn parse_multipart(body: Bytes, boundary: String) -> List[Part] = {
   }
   let n = len(body)
   let lim = mp.MultipartLimits { ..mp.default_limits(), max_part_bytes = n, max_total_bytes = n }
-  let ct = "multipart/form-data; boundary=\"" ++ boundary ++ "\""
+  let ct = "multipart/form-data; boundary=\"${boundary}\""
   match mp.parse_multipart(ct, body, limits = lim) {
     Ok(form) ->
       map(form.parts, p => Part {

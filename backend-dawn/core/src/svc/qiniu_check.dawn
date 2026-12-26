@@ -91,7 +91,7 @@ fn after_upload(q: Qiniu, key: String, payload: String, want: Int) -> List[Step]
 # Delete the temporary object and confirm qiniu no longer has it (stat 612).
 fn cleanup(q: Qiniu, key: String) -> List[Step] !Upstream !io =
   match delete_obj(q, key) {
-    Err(m) -> [step("delete", false, scrub(q, "", m) ++ " (temporary object ${key} may remain)")]
+    Err(m) -> [step("delete", false, "${scrub(q, "", m)} (temporary object ${key} may remain)")]
     Ok(_) -> match stat(q, key) {
       Err(m) -> [step("delete", false, scrub(q, "", m))]
       Ok(r) -> if r.status == 612 {

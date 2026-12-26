@@ -169,24 +169,24 @@ fn room_row(r: List[Cell]) -> Room = Room { id = int_at(r, 0), slug = str_at(r, 
 fn msg_row(r: List[Cell]) -> Message = Message { id = int_at(r, 0), room_id = int_at(r, 1), seq = int_at(r, 2), kind = str_at(r, 3), nick = str_at(r, 4), tag = str_at(r, 5), body = str_at(r, 6), member_digest = str_at(r, 7), source_digest = str_at(r, 8), client_id = str_at(r, 9), created_at = int_at(r, 10), deleted_at = opt_int_at(r, 11), deleted_by = opt_str_at(r, 12), removed_body = opt_str_at(r, 13), hidden_at = opt_int_at(r, 14) }
 
 pub fn room_by_slug(slug: String) -> Result[Option[Room], String] !Db !io = {
-  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where slug=?", [PStr(slug)], room_cols())?
+  let rs = query("select ${ROOM_COLS} from chat_rooms where slug=?", [PStr(slug)], room_cols())?
   Ok(first_map(rs, room_row))
 }
 
 pub fn room_by_id(id: Int) -> Result[Option[Room], String] !Db !io = {
-  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where id=?", [PInt(id)], room_cols())?
+  let rs = query("select ${ROOM_COLS} from chat_rooms where id=?", [PInt(id)], room_cols())?
   Ok(first_map(rs, room_row))
 }
 
 ## Rooms shown to the public: listed public rooms, in display order. A password
 ## room never appears here, whatever its settings.
 pub fn listed_rooms() -> Result[List[Room], String] !Db !io = {
-  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where listed=1 and kind='public' order by sort_order,id", [], room_cols())?
+  let rs = query("select ${ROOM_COLS} from chat_rooms where listed=1 and kind='public' order by sort_order,id", [], room_cols())?
   Ok(map(rs, room_row))
 }
 
 pub fn all_rooms() -> Result[List[Room], String] !Db !io = {
-  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms order by sort_order,id", [], room_cols())?
+  let rs = query("select ${ROOM_COLS} from chat_rooms order by sort_order,id", [], room_cols())?
   Ok(map(rs, room_row))
 }
 
@@ -246,7 +246,7 @@ pub fn touch_message(id: Int, now: Int) -> Result[Option[Int], String] !Db !io =
   }
 
 pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io = {
-  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where id=?", [PInt(id)], msg_cols())?
+  let rs = query("select ${MSG_COLS} from chat_messages where id=?", [PInt(id)], msg_cols())?
   Ok(first_map(rs, msg_row))
 }
 
@@ -254,7 +254,7 @@ pub fn message_by_id(id: Int) -> Result[Option[Message], String] !Db !io = {
 pub fn by_client_id(room_id: Int, member_digest: String, client_id: String) -> Result[Option[Message], String] !Db !io =
   if client_id == "" { Ok(None) }
   else {
-    let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and member_digest=? and client_id=?", [PInt(room_id), PStr(member_digest), PStr(client_id)], msg_cols())?
+    let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and member_digest=? and client_id=?", [PInt(room_id), PStr(member_digest), PStr(client_id)], msg_cols())?
     Ok(first_map(rs, msg_row))
   }
 
@@ -266,13 +266,13 @@ pub fn last_post(room_id: Int, member_digest: String) -> Result[Option[(Int, Str
 
 ## Latest `limit` messages, oldest first.
 pub fn recent(room_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols())?
+  let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(limit)], msg_cols())?
   Ok(list.reverse(map(rs, msg_row)))
 }
 
 ## Up to `limit` messages older than `before_id`, oldest first.
 pub fn before(room_id: Int, before_id: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and id<? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols())?
+  let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and id<? and hidden_at is null order by id desc limit ?", [PInt(room_id), PInt(before_id), PInt(limit)], msg_cols())?
   Ok(list.reverse(map(rs, msg_row)))
 }
 
@@ -283,7 +283,7 @@ pub fn has_older(room_id: Int, id: Int) -> Result[Bool, String] !Db !io = {
 
 ## Messages (new, recalled or deleted) whose seq is past the cursor, in seq order.
 pub fn changes_after(room_id: Int, after_seq: Int, limit: Int) -> Result[List[Message], String] !Db !io = {
-  let rs = query("select " ++ MSG_COLS ++ " from chat_messages where room_id=? and seq>? order by seq,id limit ?", [PInt(room_id), PInt(after_seq), PInt(limit)], msg_cols())?
+  let rs = query("select ${MSG_COLS} from chat_messages where room_id=? and seq>? order by seq,id limit ?", [PInt(room_id), PInt(after_seq), PInt(limit)], msg_cols())?
   Ok(map(rs, msg_row))
 }
 
@@ -491,7 +491,7 @@ pub fn set_password(id: Int, pw_hash: Option[String], pw_lookup: Option[String],
 
 ## The room whose password has this lookup, if any (at most one: the index is unique).
 pub fn room_by_lookup(lookup: String) -> Result[Option[Room], String] !Db !io = {
-  let rs = query("select " ++ ROOM_COLS ++ " from chat_rooms where pw_lookup=?", [PStr(lookup)], room_cols())?
+  let rs = query("select ${ROOM_COLS} from chat_rooms where pw_lookup=?", [PStr(lookup)], room_cols())?
   Ok(first_map(rs, room_row))
 }
 
@@ -560,16 +560,16 @@ const FILTER: String = " from chat_messages m join chat_rooms r on r.id=m.room_i
 ## `hidden` (deleted only) and `attached` (carries attachments) are -1 = any, 0, 1.
 pub fn admin_page(room: Int, q: String, source: String, member: String, deleted: Int, hidden: Int, attached: Int, page: Int, size: Int) -> Result[(Int, List[(Message, String)]), String] !Db !io = {
   let filt: List[SqlV] = [PInt(room), PInt(room), PStr(q), PStr(q), PStr(q), PStr(source), PStr(source), PStr(member), PStr(member), PInt(deleted), PInt(deleted), PInt(hidden), PInt(hidden), PInt(attached), PInt(attached)]
-  let total = scalar_int("select count(*)" ++ FILTER, filt)?
+  let total = scalar_int("select count(*)${FILTER}", filt)?
   let cols = ["m.id", "m.room_id", "m.seq", "m.kind", "m.nick", "m.tag", "m.body", "m.member_digest", "m.source_digest", "m.client_id", "m.created_at", "m.deleted_at", "m.deleted_by", "m.removed_body", "m.hidden_at", "r.slug"]
-  let rs = query("select " ++ join(cols, ",") ++ FILTER ++ " order by m.id desc limit ? offset ?", filt ++ [PInt(size), PInt((page - 1) * size)], msg_cols() ++ [ColStr])?
+  let rs = query("select ${join(cols, ",")}${FILTER} order by m.id desc limit ? offset ?", filt ++ [PInt(size), PInt((page - 1) * size)], msg_cols() ++ [ColStr])?
   Ok((total, map(rs, r => (msg_row(r), str_at(r, 15)))))
 }
 
 ## Live messages of one source or member, in a room or everywhere, since `since`.
 pub fn recent_ids_of(scope: String, digest: String, room_id: Option[Int], since: Int) -> Result[List[Int], String] !Db !io = {
   let col = if scope == "source" { "source_digest" } else { "member_digest" }
-  let rs = query("select id from chat_messages where " ++ col ++ "=? and kind='msg' and deleted_at is null and created_at>=? and (?=0 or room_id=?) order by id", [PStr(digest), PInt(since), PInt(unwrap_or(room_id, 0)), PInt(unwrap_or(room_id, 0))], [ColInt])?
+  let rs = query("select id from chat_messages where ${col}=? and kind='msg' and deleted_at is null and created_at>=? and (?=0 or room_id=?) order by id", [PStr(digest), PInt(since), PInt(unwrap_or(room_id, 0)), PInt(unwrap_or(room_id, 0))], [ColInt])?
   Ok(map(rs, r => int_at(r, 0)))
 }
 
