@@ -2,7 +2,8 @@
 # FsData serialization, ancestor-dir backfill, and reparent — all pure metadata
 # on the `files` table (rename/move only rewrite paths, never touch qiniu).
 use std/str
-use db/sql.{scalar_int, opt_int_at, SqlV, Db, PInt, PStr, Col, ColInt, ColStr, Cell, query, query_one, exists_query, add_column_if_missing, p_opt_str, p_opt_int, exec, with_immediate_tx, require_tx, int_at, str_at, opt_str_at, bool_at, first_bool_or, first_int_or}
+use db/sql
+use db/sql.{scalar_int, opt_int_at, SqlV, Db, PInt, PStr, Col, ColInt, ColStr, Cell, query, exists_query, add_column_if_missing, exec, with_immediate_tx, require_tx, int_at, str_at, opt_str_at, bool_at, first_bool_or, first_int_or}
 use json/value.{Json, JNull, JInt, JStr, JArr}
 use util/jsonx.{obj, jstr, jbool}
 use util/paths.{STORAGE, full, parent_rel, basename, ext, fm_join, ts, safe_persisted_mime}
@@ -76,7 +77,7 @@ pub fn representation_cas(snapshot: RepresentationSnapshot, value: Published) ->
     let v = fields(value)
     let params = representation_params(value, key, v.size)?
     let s = old.representation
-    let changed = exec("update files set representation_kind=?,representation_key=?,representation_profile=?,representation_etag=?,representation_last_modified_s=?,size=? where id=? and path is ? and is_dir=0 and key is ? and size is ? and updated_at is ? and content_type is ? and representation_kind is ? and representation_key is ? and representation_profile is ? and representation_etag is ? and representation_last_modified_s is ?", params ++ [PInt(v.size), PInt(snapshot.id), PStr(old.path), p_opt_str(old.key), PInt(old.size), PStr(old.updated_at), PStr(old.content_type), p_opt_str(s.kind), p_opt_str(s.key), p_opt_str(s.profile), p_opt_str(s.etag), p_opt_int(s.last_modified_s)])?
+    let changed = exec("update files set representation_kind=?,representation_key=?,representation_profile=?,representation_etag=?,representation_last_modified_s=?,size=? where id=? and path is ? and is_dir=0 and key is ? and size is ? and updated_at is ? and content_type is ? and representation_kind is ? and representation_key is ? and representation_profile is ? and representation_etag is ? and representation_last_modified_s is ?", params ++ [PInt(v.size), PInt(snapshot.id), PStr(old.path), sql.p_opt_str(old.key), PInt(old.size), PStr(old.updated_at), PStr(old.content_type), sql.p_opt_str(s.kind), sql.p_opt_str(s.key), sql.p_opt_str(s.profile), sql.p_opt_str(s.etag), sql.p_opt_int(s.last_modified_s)])?
     Ok(changed == 1)
   })
 
@@ -158,7 +159,7 @@ pub fn search_files(base: String, needle: String, deep: Bool) -> Result[Json, St
 }
 
 pub fn get_row(rel: String) -> Result[Option[FileRow], String] !Db !io =
-  query_one("select ${COLS} from files where path = ?", [PStr(rel)], col_types(), row_of)
+  sql.query_one("select ${COLS} from files where path = ?", [PStr(rel)], col_types(), row_of)
 
 ## True when a path is already taken.
 pub fn taken(rel: String) -> Result[Bool, String] !Db !io =
