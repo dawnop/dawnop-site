@@ -11,25 +11,20 @@ fn is_word(cp: Char) -> Bool = char.is_alnum(cp) || cp == '_'
 ## Slugify a title. Deterministic; does not touch the database.
 pub fn slugify(text: String) -> String = {
   let cps = code_points(str.to_lower(str.trim(text)))
-  let out = collapse(cps, 0, [], false)
+  var out: List[Char] = []
+  var last_dash = false
+  for cp in cps {
+    if is_word(cp) {
+      out = out ++ [cp]
+      last_dash = false
+    } else if not last_dash {
+      out = out ++ ['-']
+      last_dash = true
+    }
+  }
   let stripped = strip_edges(out)
   if len(stripped) == 0 { "article" } else { stripped }
 }
-
-# fold characters, turning non-word runs into single dashes
-fn collapse(cps: List[Char], i: Int, acc: List[Char], last_dash: Bool) -> List[Char] =
-  if i == len(cps) {
-    acc
-  } else {
-    let cp = cps[i]
-    if is_word(cp) {
-      collapse(cps, i + 1, acc ++ [cp], false)
-    } else if last_dash {
-      collapse(cps, i + 1, acc, true)
-    } else {
-      collapse(cps, i + 1, acc ++ ['-'], true)
-    }
-  }
 
 # strip leading/trailing '-' and '_'
 fn strip_edges(cps: List[Char]) -> String = from_code_points(drop_trailing(drop_leading(cps)))

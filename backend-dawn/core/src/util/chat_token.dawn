@@ -38,36 +38,25 @@ fn hex_value(c: Char) -> Int =
 
 fn hex_to_int(h: String) -> Int = fold(code_points(h), 0, (acc, c) => acc * 16 + hex_value(c))
 
-fn base32_6(n: Int) -> String = {
+fn base32_fixed(n: Int, width: Int) -> String = {
   var left = n
   var out = ""
-  var i = 0
-  while i < 6 {
+  for _ in 0..width {
     out = str.slice(ALPHABET, left % 32, left % 32 + 1) ++ out
     left = left / 32
-    i = i + 1
   }
   out
 }
 
 ## Eight Crockford base32 characters from ten hex digits (40 bits); the tail of a generated room slug.
-pub fn slug_tail(hex10: String) -> String = {
-  var left = hex_to_int(str.slice(hex10, 0, 10))
-  var out = ""
-  var i = 0
-  while i < 8 {
-    out = str.slice(ALPHABET, left % 32, left % 32 + 1) ++ out
-    left = left / 32
-    i = i + 1
-  }
-  out
-}
+pub fn slug_tail(hex10: String) -> String =
+  base32_fixed(hex_to_int(str.slice(hex10, 0, 10)), 8)
 
 ## The six-character tag of a member in one room: 30 bits of an HMAC that
 ## depends on the server secret, so it cannot be searched for offline.
 pub fn tag(secret: String, room_id: Int, digest: String) -> String = {
   let mac = hmac_sha256_hex(hmac_sha256_hex(secret, "chat-tag-v1"), "${room_id}:${digest}")
-  base32_6(hex_to_int(str.slice(mac, 0, 8)) / 4)
+  base32_fixed(hex_to_int(str.slice(mac, 0, 8)) / 4, 6)
 }
 
 # ---- password rooms ----

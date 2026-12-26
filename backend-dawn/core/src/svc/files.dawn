@@ -77,27 +77,17 @@ fn gc_unreferenced_on(q: Qiniu, candidate: Option[String]) -> Result[Unit, Strin
     None -> Ok(())
   }
 
-pub fn gc_rows_unreferenced(a: Auth, rows: List[FileRow]) -> Unit !Upstream !io =
-  gc_row_candidates(a, rows, 0)
-
-fn gc_row_candidates(a: Auth, rows: List[FileRow], i: Int) -> Unit !Upstream !io =
-  if i >= len(rows) {
-    ()
-  } else {
-    let _g = gc_unreferenced(a, rows[i].key)
-    gc_row_candidates(a, rows, i + 1)
+pub fn gc_rows_unreferenced(a: Auth, rows: List[FileRow]) -> Unit !Upstream !io = {
+  for row in rows {
+    gc_unreferenced(a, row.key)
   }
+}
 
-pub fn gc_copy_tree_unreferenced(a: Auth, tree: CopyTree) -> Unit !Upstream !io =
-  gc_copied_rows_unreferenced(a, tree.rows, 0)
-
-fn gc_copied_rows_unreferenced(a: Auth, rows: List[CopiedRow], i: Int) -> Unit !Upstream !io =
-  if i >= len(rows) {
-    ()
-  } else {
-    let _g = gc_unreferenced(a, rows[i].copied_key)
-    gc_copied_rows_unreferenced(a, rows, i + 1)
+pub fn gc_copy_tree_unreferenced(a: Auth, tree: CopyTree) -> Unit !Upstream !io = {
+  for row in tree.rows {
+    gc_unreferenced(a, row.copied_key)
   }
+}
 
 ## Duplicate an object under a fresh uuid key; Ok carries the new key. This is
 ## what makes copy (unlike rename/move) a real object-store operation.
@@ -144,108 +134,72 @@ pub fn do_rename(old: String, new_rel: String, cur: String) -> Result[Option[Jso
 fn rename_parent_unchanged(old: String, new_rel: String) -> Bool =
   parent_rel(new_rel) == parent_rel(old)
 
-pub fn do_move(sources: List[String], dest: String, cur: String, i: Int) -> Result[Json, String] !Db !io =
-  {
-    let plans = plan_fm_moves(sources, dest, i, [])?
-    let _m = commit_fm_moves(plans)?
-    fs_data(cur)
-  }
-
-fn plan_fm_moves(sources: List[String], dest: String, i: Int, acc: List[MovePlan]) -> Result[List[MovePlan], String] !Db !io =
-  if i >= len(sources) {
-    Ok(acc)
-  } else {
-    let src = fm_split(sources[i])
-    if src == "" {
-      plan_fm_moves(sources, dest, i + 1, acc)
-    } else {
+pub fn do_move(sources: List[String], dest: String, cur: String, i: Int) -> Result[Json, String] !Db !io = {
+  var plans: List[MovePlan] = []
+  for j in i..len(sources) {
+    let src = fm_split(sources[j])
+    if src != "" {
       let new_rel = fm_join(dest, basename(src))
-      if new_rel == src || str.starts_with(new_rel, "${src}/") {
-        plan_fm_moves(sources, dest, i + 1, acc)
-      } else {
-        let t = taken(new_rel)?
-        if t {
-          Err(conflict("已存在同名项：${basename(new_rel)}"))
-        } else {
-          let plan = prepare_fm_move(src, new_rel)?
-          plan_fm_moves(sources, dest, i + 1, acc ++ [plan])
+      if new_rel != src && not str.starts_with(new_rel, "${src}/") {
+        if taken(new_rel)? {
+          return Err(conflict("已存在同名项：${basename(new_rel)}"))
         }
+        plans = plans ++ [prepare_fm_move(src, new_rel)?]
       }
     }
   }
+  let _m = commit_fm_moves(plans)?
+  fs_data(cur)
+}
 
 # ---- copy (dirs are recreated, files get a fresh qiniu object) ----
 
-pub fn do_copy(q: Qiniu, sources: List[String], dest: String, cur: String, i: Int) -> Result[Json, String] !Random !Upstream !Db !io =
-  {
-    let planned = plan_fm_copies(sources, dest, i, [])?
-    let _u = validate_copy_plan_targets(planned)?
-    let copied = copy_tree_list_objects(q, planned, 0, [])?
-    match commit_fm_copies(copied) {
-      Ok(_) -> fs_data(cur)
-      Err(m) -> {
-        let _gc = gc_copy_trees_on(q, copied, 0)
-        Err(m)
-      }
-    }
-  }
-
-fn plan_fm_copies(sources: List[String], dest: String, i: Int, acc: List[CopyTree]) -> Result[List[CopyTree], String] !Db !io =
-  if i >= len(sources) {
-    Ok(acc)
-  } else {
-    let src = fm_split(sources[i])
-    if src == "" {
-      plan_fm_copies(sources, dest, i + 1, acc)
-    } else {
+pub fn do_copy(q: Qiniu, sources: List[String], dest: String, cur: String, i: Int) -> Result[Json, String] !Random !Upstream !Db !io = {
+  var planned: List[CopyTree] = []
+  for j in i..len(sources) {
+    let src = fm_split(sources[j])
+    if src != "" {
       let new_rel = fm_join(dest, basename(src))
-      if str.starts_with(new_rel, "${src}/") {
-        plan_fm_copies(sources, dest, i + 1, acc)
-      } else {
-        let t = taken(new_rel)?
-        if t {
-          Err(conflict("已存在同名项：${basename(new_rel)}"))
-        } else {
-          let tree = prepare_fm_copy(src, new_rel)?
-          plan_fm_copies(sources, dest, i + 1, acc ++ [tree])
+      if not str.starts_with(new_rel, "${src}/") {
+        if taken(new_rel)? {
+          return Err(conflict("已存在同名项：${basename(new_rel)}"))
         }
+        planned = planned ++ [prepare_fm_copy(src, new_rel)?]
       }
     }
   }
-
-fn copy_tree_list_objects(q: Qiniu, trees: List[CopyTree], i: Int, acc: List[CopyTree]) -> Result[List[CopyTree], String] !Random !Upstream !io =
-  if i >= len(trees) {
-    Ok(acc)
-  } else {
-    match copy_tree_objects(q, trees[i]) {
-      Err(m) -> Err(m)
-      Ok(copied) ->
-        match copy_tree_list_objects(q, trees, i + 1, acc ++ [copied]) {
-          Ok(done) -> Ok(done)
-          Err(m) -> {
-            let _gc = cleanup_copy_tree_direct(q, copied)
-            Err(m)
-          }
-        }
+  let _u = validate_copy_plan_targets(planned)?
+  let copied = copy_tree_list_objects(q, planned)?
+  match commit_fm_copies(copied) {
+    Ok(_) -> fs_data(cur)
+    Err(m) -> {
+      gc_copy_trees_on(q, copied)
+      Err(m)
     }
   }
+}
+
+fn copy_tree_list_objects(q: Qiniu, trees: List[CopyTree]) -> Result[List[CopyTree], String] !Random !Upstream !io = {
+  var acc: List[CopyTree] = []
+  for tree in trees {
+    match copy_tree_objects(q, tree) {
+      Ok(copied) -> { acc = acc ++ [copied] }
+      Err(m) -> {
+        for k in 0..len(acc) {
+          cleanup_copy_tree_direct(q, acc[len(acc) - 1 - k])
+        }
+        return Err(m)
+      }
+    }
+  }
+  Ok(acc)
+}
 
 ## Copy every keyed file in a prepared tree to a fresh object key. Metadata is
 ## not touched here; the caller commits the returned plan as one transaction.
 pub fn copy_tree_objects(q: Qiniu, tree: CopyTree) -> Result[CopyTree, String] !Random !Upstream !io = {
-  let rows = copy_tree_object_rows(q, tree.rows, 0, [])?
-  Ok(CopyTree {
-    source_root = tree.source_root,
-    destination_root = tree.destination_root,
-    rows = rows,
-  })
-}
-
-fn copy_tree_object_rows(q: Qiniu, rows: List[CopiedRow], i: Int, acc: List[CopiedRow]) -> Result[List[CopiedRow], String] !Random !Upstream !io =
-  if i >= len(rows) {
-    Ok(acc)
-  } else {
-    let row = rows[i]
+  var acc: List[CopiedRow] = []
+  for row in tree.rows {
     let copied_result: Result[Option[String], String] = if row.source.is_dir {
       match row.source.key {
         None -> Ok(None)
@@ -257,33 +211,45 @@ fn copy_tree_object_rows(q: Qiniu, rows: List[CopiedRow], i: Int, acc: List[Copi
           if str.trim(key) == "" {
             Err(conflict("复制源文件的对象 key 为空：${full(row.source.path)}"))
           } else {
-            Ok(Some(copy_object(q, key)?))
+            match copy_object(q, key) {
+              Ok(k) -> Ok(Some(k))
+              Err(m) -> Err(m)
+            }
           }
         None -> Err(conflict("复制源文件缺少对象 key：${full(row.source.path)}"))
       }
     }
     match copied_result {
-      Err(m) -> Err(m)
+      Err(m) -> {
+        for k in 0..len(acc) {
+          cleanup_fresh_key(q, acc[len(acc) - 1 - k].copied_key)
+        }
+        return Err(m)
+      }
       Ok(copied_key) -> {
         let representation: Option[Published] = match copied_key {
           None -> None
           Some(key) -> match collect(q, key, row.source.size) {
             Ok(v) -> Some(v)
-            Err(m) -> { cleanup_fresh_key(q, Some(key))
-              return Err(m) }
+            Err(m) -> {
+              cleanup_fresh_key(q, Some(key))
+              for k in 0..len(acc) {
+                cleanup_fresh_key(q, acc[len(acc) - 1 - k].copied_key)
+              }
+              return Err(m)
+            }
           }
         }
-        let copied = CopiedRow { source = row.source, copied_key = copied_key, representation = representation }
-        match copy_tree_object_rows(q, rows, i + 1, acc ++ [copied]) {
-          Ok(done) -> Ok(done)
-          Err(m) -> {
-            let _gc = cleanup_fresh_key(q, copied_key)
-            Err(m)
-          }
-        }
+        acc = acc ++ [CopiedRow { source = row.source, copied_key = copied_key, representation = representation }]
       }
     }
   }
+  Ok(CopyTree {
+    source_root = tree.source_root,
+    destination_root = tree.destination_root,
+    rows = acc,
+  })
+}
 
 fn cleanup_fresh_key(q: Qiniu, candidate: Option[String]) -> Unit !Upstream !io = {
   let _d: Result[Unit, String] = match candidate {
@@ -293,32 +259,19 @@ fn cleanup_fresh_key(q: Qiniu, candidate: Option[String]) -> Unit !Upstream !io 
   ()
 }
 
-fn cleanup_copy_tree_direct(q: Qiniu, tree: CopyTree) -> Unit !Upstream !io =
-  cleanup_copied_rows_direct(q, tree.rows, 0)
-
-fn cleanup_copied_rows_direct(q: Qiniu, rows: List[CopiedRow], i: Int) -> Unit !Upstream !io =
-  if i >= len(rows) {
-    ()
-  } else {
-    let _d = cleanup_fresh_key(q, rows[i].copied_key)
-    cleanup_copied_rows_direct(q, rows, i + 1)
+fn cleanup_copy_tree_direct(q: Qiniu, tree: CopyTree) -> Unit !Upstream !io = {
+  for row in tree.rows {
+    cleanup_fresh_key(q, row.copied_key)
   }
+}
 
-fn gc_copy_trees_on(q: Qiniu, trees: List[CopyTree], i: Int) -> Unit !Upstream !Db !io =
-  if i >= len(trees) {
-    ()
-  } else {
-    let _g = gc_copied_rows_on(q, trees[i].rows, 0)
-    gc_copy_trees_on(q, trees, i + 1)
+fn gc_copy_trees_on(q: Qiniu, trees: List[CopyTree]) -> Unit !Upstream !Db !io = {
+  for tree in trees {
+    for row in tree.rows {
+      let _g: Result[Unit, String] = gc_unreferenced_on(q, row.copied_key)
+    }
   }
-
-fn gc_copied_rows_on(q: Qiniu, rows: List[CopiedRow], i: Int) -> Unit !Upstream !Db !io =
-  if i >= len(rows) {
-    ()
-  } else {
-    let _g: Result[Unit, String] = gc_unreferenced_on(q, rows[i].copied_key)
-    gc_copied_rows_on(q, rows, i + 1)
-  }
+}
 
 # ---- delete ----
 
@@ -337,39 +290,18 @@ pub fn item_paths(m: Map[String, Json]) -> List[String] =
     _ -> []
   }
 
-pub fn do_delete(q: Qiniu, items: List[String], i: Int, acc: List[Json]) -> Result[List[Json], String] !Upstream !Db !io =
-  {
-    let rels = delete_paths(items, i, [])
-    let rows = delete_subtrees(rels)?
-    let deleted = deleted_entries(rows, 0, [])?
-    let _gc = gc_deleted_rows(q, rows, 0)
-    Ok(acc ++ deleted)
+pub fn do_delete(q: Qiniu, items: List[String], i: Int, acc: List[Json]) -> Result[List[Json], String] !Upstream !Db !io = {
+  var rels: List[String] = []
+  for j in i..len(items) {
+    if items[j] != "" { rels = rels ++ [items[j]] }
   }
-
-fn delete_paths(items: List[String], i: Int, acc: List[String]) -> List[String] =
-  if i >= len(items) {
-    acc
-  } else if items[i] == "" {
-    delete_paths(items, i + 1, acc)
-  } else {
-    delete_paths(items, i + 1, acc ++ [items[i]])
+  let rows = delete_subtrees(rels)?
+  let deleted = map(rows, entry_json)
+  for row in rows {
+    let _g: Result[Unit, String] = gc_unreferenced_on(q, row.key)
   }
-
-fn deleted_entries(rows: List[FileRow], i: Int, acc: List[Json]) -> Result[List[Json], String] !io =
-  if i >= len(rows) {
-    Ok(acc)
-  } else {
-    let e = entry_json(rows[i])
-    deleted_entries(rows, i + 1, acc ++ [e])
-  }
-
-fn gc_deleted_rows(q: Qiniu, rows: List[FileRow], i: Int) -> Unit !Upstream !Db !io =
-  if i >= len(rows) {
-    ()
-  } else {
-    let _g: Result[Unit, String] = gc_unreferenced_on(q, rows[i].key)
-    gc_deleted_rows(q, rows, i + 1)
-  }
+  Ok(acc ++ deleted)
+}
 
 pub fn merge_deleted(base: Json, deleted: List[Json]) -> Json =
   match base {

@@ -223,8 +223,7 @@ fn parse_head_block(raw: String) -> Result[HeadResp, ForeignError] = {
     None -> return Err(fault("ResponseError", "invalid metadata status code"))
   }
   var headers: List[(String, String)] = []
-  var i = 1
-  while i < len(lines) {
+  for i in 1..len(lines) {
     let line = lines[i]
     if line != "" {
       match str.split_once(line, ":") {
@@ -237,7 +236,6 @@ fn parse_head_block(raw: String) -> Result[HeadResp, ForeignError] = {
         }
       }
     }
-    i = i + 1
   }
   Ok(HeadResp { status = status, headers = headers })
 }

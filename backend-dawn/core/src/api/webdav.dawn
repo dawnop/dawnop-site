@@ -597,25 +597,28 @@ fn unreserved_octet(n: Int) -> Bool =
 # RFC 3986 treats percent-encoded unreserved octets as equivalent to their
 # literal spelling. Reserved octets stay encoded until segment decoding, so a
 # %2F cannot become a prefix separator.
-fn normalize_destination_unreserved(path: String) -> String =
-  normalize_destination_unreserved_loop(code_points(path), 0, "")
-
-fn normalize_destination_unreserved_loop(cps: List[Char], i: Int, acc: String) -> String =
-  if i >= len(cps) {
-    acc
-  } else {
+fn normalize_destination_unreserved(path: String) -> String = {
+  let cps = code_points(path)
+  var i = 0
+  var out: List[Char] = []
+  while i < len(cps) {
     match percent_octet(cps, i) {
-      Some(n) ->
+      Some(n) -> {
         if unreserved_octet(n) {
-          normalize_destination_unreserved_loop(
-            cps, i + 3, acc ++ str.from_char(char.of(n).expect("an unreserved ASCII byte")))
+          out = out ++ [char.of(n).expect("an unreserved ASCII byte")]
         } else {
-          normalize_destination_unreserved_loop(
-            cps, i + 3, acc ++ str.from_char(cps[i]) ++ str.from_char(cps[i + 1]) ++ str.from_char(cps[i + 2]))
+          out = out ++ [cps[i], cps[i + 1], cps[i + 2]]
         }
-      None -> normalize_destination_unreserved_loop(cps, i + 1, acc ++ str.from_char(cps[i]))
+        i = i + 3
+      }
+      None -> {
+        out = out ++ [cps[i]]
+        i = i + 1
+      }
     }
   }
+  from_code_points(out)
+}
 
 fn strip_destination_prefix(path: String, prefix: String) -> Result[String, HttpError] = {
   let normalized_path = normalize_destination_unreserved(path)
@@ -631,62 +634,64 @@ fn strip_destination_prefix(path: String, prefix: String) -> Result[String, Http
   }
 }
 
-fn percent_run(cps: List[Char], i: Int, acc: List[Int]) -> (List[Int], Int) =
-  match percent_octet(cps, i) {
-    Some(n) -> percent_run(cps, i + 3, acc ++ [n])
-    None -> (acc, i)
-  }
-
 fn utf8_continuation(n: Int) -> Bool = n >= 128 && n <= 191
 
-fn utf8_percent_bytes_valid(bs: List[Int], i: Int) -> Bool =
-  if i >= len(bs) {
-    true
-  } else {
+fn utf8_percent_bytes_valid(bs: List[Int]) -> Bool = {
+  var i = 0
+  while i < len(bs) {
     let b0 = bs[i]
     if b0 <= 127 {
-      utf8_percent_bytes_valid(bs, i + 1)
+      i = i + 1
     } else if b0 >= 194 && b0 <= 223 {
-      i + 1 < len(bs) && utf8_continuation(bs[i + 1]) &&
-        utf8_percent_bytes_valid(bs, i + 2)
+      if i + 1 >= len(bs) || not utf8_continuation(bs[i + 1]) { return false }
+      i = i + 2
     } else if b0 == 224 {
-      i + 2 < len(bs) && bs[i + 1] >= 160 && bs[i + 1] <= 191 &&
-        utf8_continuation(bs[i + 2]) && utf8_percent_bytes_valid(bs, i + 3)
+      if i + 2 >= len(bs) || bs[i + 1] < 160 || bs[i + 1] > 191 || not utf8_continuation(bs[i + 2]) { return false }
+      i = i + 3
     } else if (b0 >= 225 && b0 <= 236) || (b0 >= 238 && b0 <= 239) {
-      i + 2 < len(bs) && utf8_continuation(bs[i + 1]) &&
-        utf8_continuation(bs[i + 2]) && utf8_percent_bytes_valid(bs, i + 3)
+      if i + 2 >= len(bs) || not utf8_continuation(bs[i + 1]) || not utf8_continuation(bs[i + 2]) { return false }
+      i = i + 3
     } else if b0 == 237 {
-      i + 2 < len(bs) && bs[i + 1] >= 128 && bs[i + 1] <= 159 &&
-        utf8_continuation(bs[i + 2]) && utf8_percent_bytes_valid(bs, i + 3)
+      if i + 2 >= len(bs) || bs[i + 1] < 128 || bs[i + 1] > 159 || not utf8_continuation(bs[i + 2]) { return false }
+      i = i + 3
     } else if b0 == 240 {
-      i + 3 < len(bs) && bs[i + 1] >= 144 && bs[i + 1] <= 191 &&
-        utf8_continuation(bs[i + 2]) && utf8_continuation(bs[i + 3]) &&
-        utf8_percent_bytes_valid(bs, i + 4)
+      if i + 3 >= len(bs) || bs[i + 1] < 144 || bs[i + 1] > 191 || not utf8_continuation(bs[i + 2]) || not utf8_continuation(bs[i + 3]) { return false }
+      i = i + 4
     } else if b0 >= 241 && b0 <= 243 {
-      i + 3 < len(bs) && utf8_continuation(bs[i + 1]) &&
-        utf8_continuation(bs[i + 2]) && utf8_continuation(bs[i + 3]) &&
-        utf8_percent_bytes_valid(bs, i + 4)
+      if i + 3 >= len(bs) || not utf8_continuation(bs[i + 1]) || not utf8_continuation(bs[i + 2]) || not utf8_continuation(bs[i + 3]) { return false }
+      i = i + 4
     } else if b0 == 244 {
-      i + 3 < len(bs) && bs[i + 1] >= 128 && bs[i + 1] <= 143 &&
-        utf8_continuation(bs[i + 2]) && utf8_continuation(bs[i + 3]) &&
-        utf8_percent_bytes_valid(bs, i + 4)
+      if i + 3 >= len(bs) || bs[i + 1] < 128 || bs[i + 1] > 143 || not utf8_continuation(bs[i + 2]) || not utf8_continuation(bs[i + 3]) { return false }
+      i = i + 4
     } else {
-      false
+      return false
     }
   }
+  true
+}
 
-fn valid_percent_utf8(s: String) -> Bool =
-  valid_percent_utf8_loop(code_points(s), 0)
-
-fn valid_percent_utf8_loop(cps: List[Char], i: Int) -> Bool =
-  if i >= len(cps) {
-    true
-  } else if cps[i] != '%' {
-    valid_percent_utf8_loop(cps, i + 1)
-  } else {
-    let (run, next) = percent_run(cps, i, [])
-    len(run) > 0 && utf8_percent_bytes_valid(run, 0) && valid_percent_utf8_loop(cps, next)
+fn valid_percent_utf8(s: String) -> Bool = {
+  let cps = code_points(s)
+  var i = 0
+  while i < len(cps) {
+    if cps[i] != '%' {
+      i = i + 1
+    } else {
+      var run: List[Int] = []
+      while true {
+        match percent_octet(cps, i) {
+          Some(n) -> {
+            run = run ++ [n]
+            i = i + 3
+          }
+          None -> break
+        }
+      }
+      if len(run) == 0 || not utf8_percent_bytes_valid(run) { return false }
+    }
   }
+  true
+}
 
 # single percent-decode of one path segment, like Python's unquote: %XX resolves,
 # a literal '+' stays '+' (percent_decode leaves it alone; java.net.URLDecoder,
@@ -719,13 +724,13 @@ fn xml10_char_allowed(c: Char) -> Bool = {
     (n >= 65536 && n <= 1114111)
 }
 
-fn decode_destination_segments(segs: List[String], i: Int, acc: List[String]) -> Result[List[String], HttpError] !io =
-  if i >= len(segs) {
-    Ok(acc)
-  } else {
-    let decoded = pct_decode_seg(segs[i])?
-    decode_destination_segments(segs, i + 1, acc ++ [decoded])
+fn decode_destination_segments(segs: List[String]) -> Result[List[String], HttpError] = {
+  var acc: List[String] = []
+  for seg in segs {
+    acc = acc ++ [pct_decode_seg(seg)?]
   }
+  Ok(acc)
+}
 
 # The rel a Destination header names. Three outcomes, so three shapes: Err = the
 # header named something no object can be (400), Ok(None) = no Destination at
@@ -741,7 +746,7 @@ fn dest_rel(req: Request) -> Result[Option[String], HttpError] !io =
       let path = destination_path(req, d, u)?
       let prefix = dav_prefix(req)
       let stripped = strip_destination_prefix(path, prefix)?
-      let decoded = decode_destination_segments(path_segs(stripped), 0, [])?
+      let decoded = decode_destination_segments(path_segs(stripped))?
       Ok(Some(join_rel(decoded)?))
     }
   }

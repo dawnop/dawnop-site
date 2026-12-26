@@ -599,20 +599,15 @@ def main() -> int:
     elif args.mutant == "repo-subtree-shape-fail-open":
         replace_once(
             repo,
-            "fn validate_subtree_rows(rows: List[FileRow], old_rel: String, i: Int) -> Result[Unit, String] !io =\n"
-            "  if i >= len(rows) {\n"
-            "    Ok(())\n"
-            "  } else {\n"
-            "    let path = rows[i].path\n"
-            "    let checked: Result[Unit, String] =\n"
-            "      if path == old_rel {\n"
-            "        Ok(())\n"
-            "      } else {\n"
-            "        validate_internal_parent(rows, old_rel, parent_rel(path))\n"
-            "      }\n"
-            "    let _v = checked?\n"
-            "    validate_subtree_rows(rows, old_rel, i + 1)\n"
-            "  }\n",
+            "fn validate_subtree_rows(rows: List[FileRow], old_rel: String, i: Int) -> Result[Unit, String] !io = {\n"
+            "  for j in i..len(rows) {\n"
+            "    let path = rows[j].path\n"
+            "    if path != old_rel {\n"
+            "      validate_internal_parent(rows, old_rel, parent_rel(path))?\n"
+            "    }\n"
+            "  }\n"
+            "  Ok(())\n"
+            "}\n",
             "fn validate_subtree_rows(_rows: List[FileRow], _old_rel: String, _i: Int) -> Result[Unit, String] !io =\n"
             "  Ok(())\n",
         )
@@ -1079,7 +1074,7 @@ def main() -> int:
         )
         replace_once(
             repo,
-            "fn delete_subtree_list_tx(rels: List[String], i: Int, acc: List[FileRow]) -> Result[List[FileRow], String] !Db !io =\n",
+            "fn delete_subtree_list_tx(rels: List[String], i: Int, acc: List[FileRow]) -> Result[List[FileRow], String] !Db !io = {\n",
             "fn mutant_delete_subtree_root_blind_tx(rel: String) -> Result[List[FileRow], String] !Db !io =\n"
             '  if rel == "" {\n'
             "    Ok([])\n"
@@ -1097,7 +1092,7 @@ def main() -> int:
             "    mutant_delete_subtree_list_root_blind_tx(rels, i + 1, acc ++ rows)\n"
             "  }\n"
             "\n"
-            "fn delete_subtree_list_tx(rels: List[String], i: Int, acc: List[FileRow]) -> Result[List[FileRow], String] !Db !io =\n",
+            "fn delete_subtree_list_tx(rels: List[String], i: Int, acc: List[FileRow]) -> Result[List[FileRow], String] !Db !io = {\n",
         )
     elif args.mutant == "webdav-precondition-map-as-conflict":
         replace_once(
