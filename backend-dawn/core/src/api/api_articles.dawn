@@ -1,27 +1,23 @@
 # Protected admin handlers (M6 knife 9): article CRUD, admin list, stats. Every
-# handler authenticates first via auth.current_user; the request body is JSON
+# route authenticates first via guard_routes; the request body is JSON
 # (create/update). Writes run on a connection with the FTS extension loaded.
 use std/str
 use db/sql.{Db}
-use web/types.{Request, HttpError, Handler, http_error, as_http, as_http_with, json_ok, json_response, text, raw, with_header, param_segs, query, query_int_bounded, body_text}
+use web/types.{Request, HttpError, Handler, http_error, as_http_with, json_ok, json_response, text, raw, with_header, query}
 use svc/export.{export_markdown, url_encode}
 use web/router.{Route, route_get, route_post, route_put, route_delete}
 use json/value.{Json}
-use util/jsonx.{paginated, fastapi_errors}
+use util/jsonx.{paginated}
 use db/runtime.{with_db}
-use svc/auth.{Auth, guarded}
-use util/jsonread.{body_obj, has, str_or, opt_str, bool_or, opt_int, str_list}
+use api/api_util.{db_ok, qint, param_int_422}
+use svc/auth.{Auth, guard_routes}
+use util/jsonread.{json_map, has, present, str_or, opt_str, bool_or, opt_int, str_list}
 use repo/repo_article
 use repo/repo_write.{NewArticle, ArticlePatch, create_article, update_article, delete_article}
 use util/errkind.{KInvalid, split_kind}
 
-# A `{name}` path capture, or "" when the route table and the handler disagree.
-# web3 holds a capture as the segments it matched; every route here is a single
-# `{name}`, which always has exactly one.
-fn param(req: Request, name: String) -> String = unwrap_or(get(param_segs(req, name), 0), "")
-
-# An optional integer query param: absent → None, present-and-numeric → Some,
-# present-but-non-integer → 422 (matches FastAPI's `int | None` Query coercion).
+# An optional integer query param: absent -> None, present-and-numeric -> Some,
+# present-but-non-integer -> 422 (matches FastAPI's `int | None` Query coercion).
 fn opt_query_int(req: Request, name: String) -> Result[Option[Int], HttpError] =
   match query(req, name) {
     None -> Ok(None)
@@ -31,12 +27,11 @@ fn opt_query_int(req: Request, name: String) -> Result[Option[Int], HttpError] =
     }
   }
 
-## GET /api/articles/admin — all articles, optional ?published= filter.
+## GET /api/articles/admin: all articles, optional ?published= filter.
 pub fn list_admin(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () => {
-    let page = query_int_bounded(req, "page", 1, 1, -1, fmt = fastapi_errors())?
-    let size = query_int_bounded(req, "size", 10, 1, 100, fmt = fastapi_errors())?
+  req => {
+    let page = qint(req, "page", 1, 1, -1)?
+    let size = qint(req, "size", 10, 1, 100)?
     let pub_filter: Option[Bool] = match query(req, "published") {
       Some("true") -> Some(true)
       Some("false") -> Some(false)
@@ -44,54 +39,48 @@ pub fn list_admin(a: Auth) -> Handler =
     }
     let page_id = opt_query_int(req, "page_id")?
     let q = query(req, "q")
-    let (total, items) = as_http(with_db(a.db, () => repo_article.list_admin(pub_filter, page_id, q, page, size)), 500)?
+    let (total, items) = db_ok(a.db, () => repo_article.list_admin(pub_filter, page_id, q, page, size))?
     Ok(json_ok(paginated(total, page, size, items)))
-  })
+  }
 
-## GET /api/articles/admin/stats — counts and total views.
+## GET /api/articles/admin/stats: counts and total views.
 pub fn admin_stats(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () =>
-      Ok(json_ok(as_http(with_db(a.db, () => repo_article.stats()), 500)?)))
+  _req =>
+  Ok(json_ok(db_ok(a.db, () => repo_article.stats())?))
 
-## GET /api/articles/admin/{article_id} — one article (any status).
+## GET /api/articles/admin/{article_id}: one article (any status).
 pub fn admin_get(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () =>
-      match parse_int(param(req, "article_id")) {
-        Some(id) ->
-          match as_http(with_db(a.db, () => repo_article.by_id_admin(id)), 500)? {
-            Some(j) -> Ok(json_ok(j))
-            None -> Err(http_error(404, "文章不存在"))
-          }
-        None -> Err(http_error(422, "article_id must be an integer"))
-      })
+  req => {
+    let id = param_int_422(req, "article_id")?
+    match db_ok(a.db, () => repo_article.by_id_admin(id))? {
+      Some(j) -> Ok(json_ok(j))
+      None -> Err(http_error(404, "文章不存在"))
+    }
+  }
 
-## POST /api/articles — create; returns the created article (201).
+## POST /api/articles: create; returns the created article (201).
 pub fn create(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () =>
-      {
-        let m = as_http(body_obj(body_text(req)?), 422)?
-        if not has(m, "title") || str.trim(str_or(m, "title", "")) == "" {
-          Err(http_error(422, "标题不能为空"))
-        } else if over_len(str_or(m, "title", "")) || over_len(str_or(m, "slug", "")) {
-          Err(http_error(422, "标题或 slug 长度超出 255"))
-        } else {
-          let na = NewArticle {
-            title = str.trim(str_or(m, "title", "")),
-            slug_hint = str_or(m, "slug", ""),
-            summary = str_or(m, "summary", ""),
-            content = str_or(m, "content", ""),
-            published = bool_or(m, "published", false),
-            auto_title = bool_or(m, "auto_title", false),
-            page_id = opt_int(m, "page_id"),
-            tags = str_list(m, "tags"),
-            created_at = opt_str(m, "created_at"),
-          }
-          Ok(json_response(201, as_http_with(with_db(a.db, () => create_then_read(na)), classify)?))
-        }
-      })
+  req => {
+    let m = json_map(req)?
+    if not has(m, "title") || str.trim(str_or(m, "title", "")) == "" {
+      Err(http_error(422, "标题不能为空"))
+    } else if over_len(str_or(m, "title", "")) || over_len(str_or(m, "slug", "")) {
+      Err(http_error(422, "标题或 slug 长度超出 255"))
+    } else {
+      let na = NewArticle {
+        title = str.trim(str_or(m, "title", "")),
+        slug_hint = str_or(m, "slug", ""),
+        summary = str_or(m, "summary", ""),
+        content = str_or(m, "content", ""),
+        published = bool_or(m, "published", false),
+        auto_title = bool_or(m, "auto_title", false),
+        page_id = opt_int(m, "page_id"),
+        tags = str_list(m, "tags"),
+        created_at = opt_str(m, "created_at"),
+      }
+      Ok(json_response(201, as_http_with(with_db(a.db, () => create_then_read(na)), classify)?))
+    }
+  }
 
 # title/slug carry Field(max_length=255); an over-length value is a 422 in FastAPI
 fn over_len(s: String) -> Bool = len(s) > 255
@@ -104,37 +93,25 @@ fn create_then_read(na: NewArticle) -> Result[Json, String] !Db !io = {
   }
 }
 
-## PUT /api/articles/{article_id} — partial update; returns the updated article.
+## PUT /api/articles/{article_id}: partial update; returns the updated article.
 pub fn update(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () =>
-      match parse_int(param(req, "article_id")) {
-        Some(id) ->
-          {
-            let m = as_http(body_obj(body_text(req)?), 422)?
-            # PATCH validation mirrors ArticleUpdate: a present title must be
-            # non-blank (min_length=1 + _clean_title), title/slug ≤255.
-            if has(m, "title") && str.trim(str_or(m, "title", "")) == "" {
-              Err(http_error(422, "标题不能为空"))
-            } else if over_len(str_or(m, "title", "")) || over_len(str_or(m, "slug", "")) {
-              Err(http_error(422, "标题或 slug 长度超出 255"))
-            } else {
-              let p = patch_of(m)
-              match as_http_with(with_db(a.db, () => update_then_read(id, p)), classify)? {
-                Some(j) -> Ok(json_ok(j))
-                None -> Err(http_error(404, "文章不存在"))
-              }
-            }
-          }
-        None -> Err(http_error(422, "article_id must be an integer"))
-      })
-
-# Wrap a field's read in the presence of its key. The readers below fall back to
-# a default for a key that is present but null or of the wrong type, so the two
-# answers have to stay separate: `{"tags": null}` is Some([]), which clears the
-# tags, while an absent "tags" is None and leaves them alone.
-fn present[T](m: Map[String, Json], key: String, v: T) -> Option[T] =
-  if has(m, key) { Some(v) } else { None }
+  req => {
+    let id = param_int_422(req, "article_id")?
+    let m = json_map(req)?
+    # PATCH validation mirrors ArticleUpdate: a present title must be
+    # non-blank (min_length=1 + _clean_title), title/slug <=255.
+    if has(m, "title") && str.trim(str_or(m, "title", "")) == "" {
+      Err(http_error(422, "标题不能为空"))
+    } else if over_len(str_or(m, "title", "")) || over_len(str_or(m, "slug", "")) {
+      Err(http_error(422, "标题或 slug 长度超出 255"))
+    } else {
+      let p = patch_of(m)
+      match as_http_with(with_db(a.db, () => update_then_read(id, p)), classify)? {
+        Some(j) -> Ok(json_ok(j))
+        None -> Err(http_error(404, "文章不存在"))
+      }
+    }
+  }
 
 fn patch_of(m: Map[String, Json]) -> ArticlePatch =
   ArticlePatch {
@@ -154,36 +131,26 @@ fn update_then_read(id: Int, p: ArticlePatch) -> Result[Option[Json], String] !D
   if ok { repo_article.by_id_admin(id) } else { Ok(None) }
 }
 
-## GET /api/articles/{article_id}/export — Markdown file with YAML frontmatter.
+## GET /api/articles/{article_id}/export: Markdown file with YAML frontmatter.
 pub fn export_md(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () =>
-      match parse_int(param(req, "article_id")) {
-        Some(id) ->
-          match as_http(with_db(a.db, () => export_markdown(id)), 500)? {
-            Some(pair) -> {
-              let (slug, body) = pair
-              Ok(with_header(
-                raw(200, "text/markdown; charset=utf-8", body),
-                "Content-Disposition", "attachment; filename*=UTF-8''${url_encode(slug)}.md"))
-            }
-            None -> Err(http_error(404, "文章不存在"))
-          }
-        None -> Err(http_error(422, "article_id must be an integer"))
-      })
+  req => {
+    let id = param_int_422(req, "article_id")?
+    match db_ok(a.db, () => export_markdown(id))? {
+      Some((slug, body)) ->
+        Ok(with_header(
+          raw(200, "text/markdown; charset=utf-8", body),
+          "Content-Disposition", "attachment; filename*=UTF-8''${url_encode(slug)}.md"))
+      None -> Err(http_error(404, "文章不存在"))
+    }
+  }
 
-## DELETE /api/articles/{article_id} — 204 on success.
+## DELETE /api/articles/{article_id}: 204 on success.
 pub fn remove(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () =>
-      match parse_int(param(req, "article_id")) {
-        Some(id) ->
-          {
-            let n = as_http(with_db(a.db, () => delete_article(id)), 500)?
-            if n == 0 { Err(http_error(404, "文章不存在")) } else { Ok(text(204, "")) }
-          }
-        None -> Err(http_error(422, "article_id must be an integer"))
-      })
+  req => {
+    let id = param_int_422(req, "article_id")?
+    let n = db_ok(a.db, () => delete_article(id))?
+    if n == 0 { Err(http_error(404, "文章不存在")) } else { Ok(text(204, "")) }
+  }
 
 # page_id validation failures are 400, everything else 500
 fn classify(m: String) -> HttpError = {
@@ -196,7 +163,7 @@ fn classify(m: String) -> HttpError = {
 
 ## The admin article routes (protected). Static admin paths precede /{id}.
 pub fn routes(a: Auth) -> List[Route] =
-  [
+  guard_routes(a, [
     route_get("/api/articles/admin", list_admin(a)),
     route_get("/api/articles/admin/stats", admin_stats(a)),
     route_get("/api/articles/admin/{article_id}", admin_get(a)),
@@ -204,4 +171,4 @@ pub fn routes(a: Auth) -> List[Route] =
     route_post("/api/articles", create(a)),
     route_put("/api/articles/{article_id}", update(a)),
     route_delete("/api/articles/{article_id}", remove(a)),
-  ]
+  ])

@@ -31,7 +31,7 @@ use qiniu/rs.{stat}
 use qiniu/stats.{kodo_series, last_nonzero, field, int_of}
 use svc/monitor.{respack_cached}
 use util/runtime_ttl.{TtlCell, cache_get, cache_put, now_s}
-use json/value.{Json, JNull, JObj, JStr, JNum, JInt}
+use json/value.{Json, JNull, JObj, JStr, JInt}
 use json/render.{render}
 use json/parser.{parse}
 
@@ -563,18 +563,7 @@ fn reg_mime(stat_body: String, ct_hint: String, rel: String) -> String !io = {
   if mt != "" { mt } else if ct_hint != "" { ct_hint } else { guess_mime(rel) }
 }
 
-# read a numeric/string field out of qiniu's stat JSON
-fn stat_int(body: String, key: String) -> Int !io =
-  match parse(body) {
-    Ok(JObj(m)) ->
-      match map.get(m, key) {
-        Some(JInt(n)) -> n
-        Some(JNum(x)) -> to_int(x)
-        _ -> 0
-      }
-    _ -> 0
-  }
-
+# read a string field out of qiniu's stat JSON
 fn stat_str(body: String, key: String) -> String !io =
   match parse(body) {
     Ok(JObj(m)) ->

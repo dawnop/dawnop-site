@@ -149,6 +149,15 @@ pub fn guarded_flexible(a: Auth, req: Request, body: fn() -> Result[Response, Ht
   body()
 }
 
+## Wrap a route's handler with `guarded`, preserving method, pattern, tags,
+## body limit, and any pre-body guard.
+pub fn guard_route(a: Auth, r: Route) -> Route =
+  Route { ..r, handler = req => guarded(a, req, () => (r.handler)(req)) }
+
+## Wrap every route in `rs` with `guarded`.
+pub fn guard_routes(a: Auth, rs: List[Route]) -> List[Route] =
+  map(rs, r => guard_route(a, r))
+
 ## The credential an `Authorization: <scheme> <credential>` header carries, or ""
 ## if it is not the wanted scheme. `want` must be lowercase; the scheme on the
 ## wire is compared case-insensitively (RFC 7235 §2.1 makes it case-insensitive,

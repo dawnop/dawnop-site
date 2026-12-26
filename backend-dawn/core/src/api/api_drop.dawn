@@ -19,15 +19,16 @@ use util/http_runtime.{HttpCell, with_upstream}
 use std/map
 use std/list
 use std/char
-use web/types.{Request, Response, HttpError, Handler, Guard, http_error, json_ok, json_response, body_text, headers_all, param}
+use web/types.{Request, Response, HttpError, Handler, Guard, http_error, json_ok, json_response, headers_all, param}
 use web/router.{Route, route_get, route_post, route_put, tagged, body_limit, guarded as route_guarded}
-use json/value.{Json, JNull, JInt, JStr, JArr}
+use json/value.{Json, JArr, JObj}
 use util/jsonx.{obj, jstr, jint, jbool, jdatetime}
-use util/jsonread.{body_obj}
+use util/jsonread.{json_map, req_str, req_int, opt_int_or, opt_str_or}
 use util/http.{Upstream}
 use util/errkind.{KConflict, KUpstream, KTimeout, split_kind}
 use util/paths.{fm_split, full, basename}
-use svc/auth.{Auth, guarded}
+use api/api_util.{single_header}
+use svc/auth.{Auth, guard_routes}
 use repo/repo_drop.{DropRow}
 use svc/drop.{Refusal, NotFound, Gone, TooLarge, Invalid, Unprocessable, LengthRequired, NoFreeName,
   DropErr, Refused, Failed, DropStatus, DropSpec, drop_info, grant_direct, register_direct, put_file, put_precheck,
@@ -108,11 +109,7 @@ fn lift_public[T](r: Result[T, DropErr]) -> Result[T, HttpError] !io =
 # put the token somewhere else learns nothing more than that it is not here.
 # Two copies of the header are a malformed request, not a choice to make.
 fn drop_token(req: Request) -> Result[String, HttpError] =
-  match headers_all(req, "x-drop-token") {
-    [] -> Ok("")
-    [t] -> Ok(t)
-    _ -> Err(http_error(400, "X-Drop-Token 只能出现一次"))
-  }
+  single_header(req, "x-drop-token", "X-Drop-Token 只能出现一次")
 
 # A route closure is the innermost thing that owns a whole unit of work, so the
 # production Clock, Random and Upstream handlers are installed here (util/clock and
@@ -149,7 +146,7 @@ pub fn info(a: Auth, cl: HttpCell) -> Handler =
 pub fn upload_token(a: Auth, cl: HttpCell) -> Handler =
   public(cl, req => {
     let token = drop_token(req)?
-    let m = body_map(req)?
+    let m = json_map(req)?
     let name = req_str(m, "name")?
     let size = req_int(m, "size")?
     let g = lift_public(grant_direct(a, token, name, size))?
@@ -165,10 +162,9 @@ pub fn upload_token(a: Auth, cl: HttpCell) -> Handler =
 pub fn register(a: Auth, cl: HttpCell) -> Handler =
   public(cl, req => {
     let token = drop_token(req)?
-    let m = body_map(req)?
+    let m = json_map(req)?
     let key = req_str(m, "key")?
-    let done = lift_public(register_direct(a, token, key))?
-    let (name, size) = done
+    let (name, size) = lift_public(register_direct(a, token, key))?
     Ok(receipt(name, size))
   })
 
@@ -219,40 +215,6 @@ fn declared_length(req: Request) -> Option[Int] =
 fn is_decimal(s: String) -> Bool =
   s != "" && len(s) <= 18 && list.all(code_points(s), c => char.code(c) >= 0x30 && char.code(c) <= 0x39)
 
-fn body_map(req: Request) -> Result[Map[String, Json], HttpError] !io =
-  match body_obj(body_text(req)?) {
-    Ok(m) -> Ok(m)
-    Err(e) -> Err(http_error(422, e))
-  }
-
-fn req_str(m: Map[String, Json], key: String) -> Result[String, HttpError] =
-  match map.get(m, key) {
-    Some(JStr(s)) -> Ok(s)
-    _ -> Err(http_error(422, "${key} 必须是字符串"))
-  }
-
-fn req_int(m: Map[String, Json], key: String) -> Result[Int, HttpError] =
-  match map.get(m, key) {
-    Some(JInt(n)) -> Ok(n)
-    _ -> Err(http_error(422, "${key} 必须是整数"))
-  }
-
-# An optional integer: absent or null takes the default, anything but an
-# integer literal is a 422 (1.5 or "20" is not a count).
-fn opt_int_or(m: Map[String, Json], key: String, dflt: Int) -> Result[Int, HttpError] =
-  match map.get(m, key) {
-    None | Some(JNull) -> Ok(dflt)
-    Some(JInt(n)) -> Ok(n)
-    _ -> Err(http_error(422, "${key} 必须是整数"))
-  }
-
-fn opt_str_or(m: Map[String, Json], key: String, dflt: String) -> Result[String, HttpError] =
-  match map.get(m, key) {
-    None | Some(JNull) -> Ok(dflt)
-    Some(JStr(s)) -> Ok(s)
-    _ -> Err(http_error(422, "${key} 必须是字符串"))
-  }
-
 # ---- the admin's door ----
 
 fn drop_json(d: DropRow, status: DropStatus) -> Json =
@@ -274,64 +236,60 @@ fn drop_json(d: DropRow, status: DropStatus) -> Json =
 ## POST /api/fm/drops: create a link. 201 with its reusable sharing token.
 pub fn create_ep(a: Auth) -> Handler =
   req =>
-  guarded(a, req, () => {
-    io.with_clock_real(() => {
-      let m = body_map(req)?
-      let dir = req_str(m, "dir")?
-      let s = DropSpec {
-        dir = fm_split(dir),
-        label = opt_str_or(m, "label", "")?,
-        expires_in_s = opt_int_or(m, "expires_in_s", DEFAULT_EXPIRES_S)?,
-        max_files = opt_int_or(m, "max_files", DEFAULT_MAX_FILES)?,
-        max_file_bytes = opt_int_or(m, "max_file_bytes", DEFAULT_MAX_FILE_BYTES)?,
-        max_total_bytes = opt_int_or(m, "max_total_bytes", DEFAULT_MAX_TOTAL_BYTES)?,
-      }
-      let made = lift(with_random_real(() => create_drop(a, s)))?
-      let (d, _token) = made
-      let status = lift(drop_status(a, d))?
-      Ok(json_response(201, drop_json(d, status)))
-    })
+  io.with_clock_real(() => {
+    let m = json_map(req)?
+    let dir = req_str(m, "dir")?
+    let s = DropSpec {
+      dir = fm_split(dir),
+      label = opt_str_or(m, "label", "")?,
+      expires_in_s = opt_int_or(m, "expires_in_s", DEFAULT_EXPIRES_S)?,
+      max_files = opt_int_or(m, "max_files", DEFAULT_MAX_FILES)?,
+      max_file_bytes = opt_int_or(m, "max_file_bytes", DEFAULT_MAX_FILE_BYTES)?,
+      max_total_bytes = opt_int_or(m, "max_total_bytes", DEFAULT_MAX_TOTAL_BYTES)?,
+    }
+    let (d, _token) = lift(with_random_real(() => create_drop(a, s)))?
+    let status = lift(drop_status(a, d))?
+    Ok(json_response(201, drop_json(d, status)))
   })
 
 ## GET /api/fm/drops: every link with its state and token, newest first. Admin only.
 pub fn list_ep(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () => {
-    io.with_clock_real(() => {
-      let rows = lift(list_all(a))?
-      Ok(json_ok(obj([("items", JArr(map(rows, pair => {
-        let (d, status) = pair
-        drop_json(d, status)
-      })))])))
-    })
+  _req =>
+  io.with_clock_real(() => {
+    let rows = lift(list_all(a))?
+    Ok(json_ok(obj([("items", JArr(map(rows, pair => {
+      let (d, status) = pair
+      drop_json(d, status)
+    })))])))
   })
+
+fn ok_json() -> Response = json_ok(JObj(map.from([("ok", jbool(true))])))
 
 ## POST /api/fm/drops/revoke {id}.
 pub fn revoke_ep(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () => {
-    let m = body_map(req)?
+  req => {
+    let m = json_map(req)?
     let id = req_int(m, "id")?
     let _r = lift(revoke(a, id))?
-    Ok(json_ok(obj([("ok", jbool(true))])))
-  })
+    Ok(ok_json())
+  }
 
 ## POST /api/fm/drops/delete {id}.
 pub fn delete_ep(a: Auth) -> Handler =
-  req =>
-  guarded(a, req, () => {
-    let m = body_map(req)?
+  req => {
+    let m = json_map(req)?
     let id = req_int(m, "id")?
     let _r = lift(remove(a, id))?
-    Ok(json_ok(obj([("ok", jbool(true))])))
-  })
+    Ok(ok_json())
+  }
 
 pub fn routes(a: Auth, cl: HttpCell) -> List[Route] =
-  [
+  guard_routes(a, [
     route_get("/api/fm/drops", list_ep(a)),
     route_post("/api/fm/drops", create_ep(a)),
     route_post("/api/fm/drops/revoke", revoke_ep(a)),
     route_post("/api/fm/drops/delete", delete_ep(a)),
+  ]) ++ [
     route_get("/api/drop", info(a, cl)),
     route_post("/api/drop/upload-token", upload_token(a, cl)),
     route_post("/api/drop/register", register(a, cl)),

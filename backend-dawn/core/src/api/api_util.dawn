@@ -1,0 +1,32 @@
+# Shared HTTP plumbing across core/src/api handlers.
+use db/runtime.{DbConfig, with_db}
+use db/sql.{Db}
+use util/jsonx.{fastapi_errors}
+use web/types.{Request, HttpError, http_error, as_http, headers_all, opt_param_int, param_segs, query_int_bounded}
+
+## Run a DB action and map any database error to HTTP 500.
+pub fn db_ok[T](db: DbConfig, body: fn() -> Result[T, String] !Db !io) -> Result[T, HttpError] !io =
+  as_http(with_db(db, body), 500)
+
+## Bounded integer query parameter using FastAPI error wording.
+pub fn qint(req: Request, name: String, dflt: Int, lo: Int, hi: Int) -> Result[Int, HttpError] =
+  query_int_bounded(req, name, dflt, lo, hi, fmt = fastapi_errors())
+
+## Required integer path capture, answering 422 when non-numeric.
+pub fn param_int_422(req: Request, name: String) -> Result[Int, HttpError] =
+  match opt_param_int(req, name) {
+    Some(n) -> Ok(n)
+    None -> Err(http_error(422, "${name} must be an integer"))
+  }
+
+## Single path segment capture, or "" when absent.
+pub fn path_seg(req: Request, name: String) -> String =
+  unwrap_or(get(param_segs(req, name), 0), "")
+
+## Optional single-occurrence header: absent -> "", repeated -> 400.
+pub fn single_header(req: Request, name: String, dup_msg: String) -> Result[String, HttpError] =
+  match headers_all(req, name) {
+    [] -> Ok("")
+    [v] -> Ok(v)
+    _ -> Err(http_error(400, dup_msg))
+  }
