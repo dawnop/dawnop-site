@@ -1182,6 +1182,11 @@ def main() -> int:
         # a stored content type reaches the qiniu multipart header block as written
         replace_once(
             qiniu_rs,
+            "    safe_persisted_mime(mime),\n",
+            "    mime,\n",
+        )
+        replace_once(
+            qiniu_rs,
             'Content-Type: ${safe_persisted_mime(mime)}${nl}${nl}"',
             'Content-Type: ${mime}${nl}${nl}"',
         )
@@ -1191,8 +1196,12 @@ def main() -> int:
         # "the part declared no type"
         replace_once(
             multipart,
-            'fn part_ctype(headers: String) -> String = unwrap_or(part_header(headers, "content-type"), "")\n',
-            'fn part_ctype(headers: String) -> String = unwrap_or(between(headers, "Content-Type: ", crlf()), "")\n',
+            'fn part_ctype(p: mp.MultipartPart) -> String = unwrap_or(mp.part_header(p, "content-type"), "")\n',
+            "fn part_ctype(p: mp.MultipartPart) -> String =\n"
+            '  fold(p.headers, "", (acc, h) => {\n'
+            "    let (k, v) = h\n"
+            '    if acc != "" { acc } else if k == "Content-Type" { v } else { "" }\n'
+            "  })\n",
         )
     elif args.mutant == "fm-persisted-mime-passthrough":
         # save reuses the row's stored type without the outbound boundary, so a

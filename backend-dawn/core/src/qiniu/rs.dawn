@@ -3,6 +3,7 @@
 # Pure Dawn over the http client — the official SDK drags okhttp+gson, so this
 # hand-rolls the three verbs fm needs.
 use std/bytes
+use web/multipart as mp
 use util/http.{HttpResp, RequestBody, Upstream, post, post_bytes, file_body, post_body, fetch}
 use util/paths.{safe_persisted_mime}
 use qiniu/creds.{Qiniu}
@@ -50,8 +51,19 @@ pub fn upload_bytes(q: Qiniu, key: String, content: Bytes, mime: String, deadlin
 fn ok_status(r: HttpResp, what: String) -> Result[Unit, String] =
   if r.status == 200 { Ok(()) } else { Err("${what}: qiniu ${r.status} ${r.body}") }
 
-fn multipart(token: String, key: String, content: Bytes, mime: String) -> Bytes =
-  bytes.utf8(mp_head(token, key, mime)) ++ content ++ bytes.utf8(mp_tail())
+fn multipart(token: String, key: String, content: Bytes, mime: String) -> Bytes = {
+  let b = mp.add_file(
+    mp.add_field(mp.add_field(mp.builder(BOUNDARY), "token", token), "key", key),
+    "file",
+    key,
+    safe_persisted_mime(mime),
+    content,
+  )
+  match mp.build_multipart(b) {
+    Ok((_, body)) -> body
+    Err(_) -> bytes.utf8(mp_head(token, key, mime)) ++ content ++ bytes.utf8(mp_tail())
+  }
+}
 
 # The multipart framing around the file part, split out so the streaming upload
 # can put a file between the two without ever concatenating it into one buffer.

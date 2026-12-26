@@ -1,44 +1,22 @@
 # Pure conditional owner for the explicit local empty representation only.
 use std/str
-use std/list
-use util/representation.{Published, fields, valid_etag, EMPTY_ETAG}
+use util/representation.{Published, fields, EMPTY_ETAG}
 use util/time.{parse_http_date, http_date}
+use web/multipart as mp
 use web/types.{Request, Response, HttpError, http_error, raw, with_header, headers_all}
 
-fn ows(c: Char) -> Bool = c == ' ' || c == '\t'
-
-fn tags(s: String) -> Option[List[String]] = {
-  if s == "*" { return Some(["*"]) }
-  var result: List[String] = []
-  var i = 0
-  while i < len(s) {
-    while i < len(s) && ows(str.at(s, i)) { i = i + 1 }
-    let start = i
-    if i + 2 <= len(s) && str.slice(s, i, i + 2) == "W/" { i = i + 2 }
-    if i >= len(s) || str.at(s, i) != '"' { return None }
-    i = i + 1
-    while i < len(s) && str.at(s, i) != '"' { i = i + 1 }
-    if i >= len(s) { return None }
-    i = i + 1
-    let value = str.slice(s, start, i)
-    if not valid_etag(value) { return None }
-    result = result ++ [value]
-    while i < len(s) && ows(str.at(s, i)) { i = i + 1 }
-    if i < len(s) {
-      if str.at(s, i) != ',' { return None }
-      i = i + 1
-      if i == len(s) { return None }
-    }
-  }
-  if len(result) == 0 { None } else { Some(result) }
-}
-
-fn supplied_tags(req: Request, name: String) -> Result[Option[List[String]], HttpError] = {
+fn supplied_header(req: Request, name: String) -> Result[Option[String], HttpError] = {
   let hs = headers_all(req, name)
   if len(hs) == 0 { return Ok(None) }
   if len(hs) != 1 { return Err(http_error(400, "invalid conditional header")) }
-  match tags(str.trim(hs[0])) { Some(v) -> Ok(Some(v))
-    None -> Err(http_error(400, "invalid conditional header")) }
+  let t = str.trim(hs[0])
+  if str.starts_with(t, ",") || str.ends_with(t, ",") {
+    return Err(http_error(400, "invalid conditional header"))
+  }
+  match mp.parse_etag_list(t) {
+    Some(_) -> Ok(Some(t))
+    None -> Err(http_error(400, "invalid conditional header"))
+  }
 }
 
 fn date(req: Request, name: String) -> Option[Int] = {
@@ -47,16 +25,28 @@ fn date(req: Request, name: String) -> Option[Int] = {
 }
 
 pub fn status(req: Request, modified_s: Int) -> Result[Int, HttpError] = {
-  let im = supplied_tags(req, "if-match")?
-  match im {
-    Some(ts) -> if not list.any(ts, t => t == "*" || t == EMPTY_ETAG) { return Ok(412) }
-    None -> match date(req, "if-unmodified-since") { Some(t) -> if modified_s > t { return Ok(412) }
-      None -> () }
+  let current = mp.parse_etag(EMPTY_ETAG)
+  match supplied_header(req, "if-match")? {
+    Some(v) ->
+      match mp.eval_conditional("GET", current, Some(v), None, None) {
+        mp.PreconditionFailed412 -> return Ok(412)
+        _ -> ()
+      }
+    None -> match date(req, "if-unmodified-since") {
+      Some(t) -> if modified_s > t { return Ok(412) }
+      None -> ()
+    }
   }
-  match supplied_tags(req, "if-none-match")? {
-    Some(ts) -> if list.any(ts, t => t == "*" || t == EMPTY_ETAG || t == "W/" ++ EMPTY_ETAG) { return Ok(304) }
-    None -> match date(req, "if-modified-since") { Some(t) -> if modified_s <= t { return Ok(304) }
-      None -> () }
+  match supplied_header(req, "if-none-match")? {
+    Some(v) ->
+      match mp.eval_conditional("GET", current, None, Some(v), None) {
+        mp.NotModified304 -> return Ok(304)
+        _ -> ()
+      }
+    None -> match date(req, "if-modified-since") {
+      Some(t) -> if modified_s <= t { return Ok(304) }
+      None -> ()
+    }
   }
   Ok(200)
 }
