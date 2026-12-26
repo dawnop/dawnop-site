@@ -4,6 +4,7 @@
 use std/str
 use std/char
 use std/list
+use fspath/fspath
 use web/types.{HttpError, http_error}
 use util/time.{parse_local}
 
@@ -57,13 +58,9 @@ pub fn parent_rel(rel: String) -> String =
   }
 
 pub fn basename(rel: String) -> String =
-  if rel == "" {
-    ""
-  } else {
-    match str.last_index_of(rel, "/") {
-      Some(i) -> str.slice(rel, i + 1, len(rel))
-      None -> rel
-    }
+  match str.last_index_of(rel, "/") {
+    Some(i) -> str.slice(rel, i + 1, len(rel))
+    None -> rel
   }
 
 pub fn fm_join(parent: String, name: String) -> String = if parent == "" { name } else { "${parent}/${name}" }
@@ -172,11 +169,7 @@ pub fn require_admissible_names(path: String) -> Result[Unit, HttpError] =
     NameDotSegment -> Err(http_error(400, "名称不能是 . 或 .."))
   }
 
-pub fn ext(name: String) -> String =
-  match str.last_index_of(name, ".") {
-    Some(i) -> if i > 0 { str.slice(name, i + 1, len(name)) } else { "" }
-    None -> ""
-  }
+pub fn ext(name: String) -> String = unwrap_or(fspath.extension(name), "")
 
 ## Whether an extension may be carried into an object key. Only a short ASCII
 ## alphanumeric one is; anything else gets a bare uuid. The key is ours, and the
@@ -200,7 +193,7 @@ pub fn key_ext_ok(e: String) -> Bool =
 ## application/octet-stream while the same file saved from the text editor was
 ## stored as text/csv. One table, one answer.
 pub fn guess_mime(name: String) -> String =
-  match ext(basename(name)) {
+  match ext(name) {
     "png" -> "image/png"
     "jpg" -> "image/jpeg"
     "jpeg" -> "image/jpeg"
