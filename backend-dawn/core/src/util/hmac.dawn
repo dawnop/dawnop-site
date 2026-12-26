@@ -1,23 +1,12 @@
-# HMAC (RFC 2104) over raw bytes, for the two hashes this backend signs with.
-# It replaces javax.crypto.Mac. Keys and digests stay `Bytes` end to end, so the
-# Tencent TC3 chain (each digest keys the next) needs no hex round trip. Both
-# hashes have a 64-byte block, which is the only parameter HMAC needs from them.
+# HMAC (RFC 2104) over raw bytes and constant-time equality.
+# HMAC-SHA256 and constant-time comparison delegate to `sha2/hmac`; HMAC-SHA1
+# stays as a thin wrapper over `web/ws.sha1_digest` for Qiniu's QBox wire format.
 use std/bytes
-use sha2/sha256
-use util/sha1
+use sha2/hmac as sha2_hmac
+use web/ws.{sha1_digest}
 
 const BLOCK: Int = 64
 
-## SHA-256 as raw bytes. The sha2 package only renders hex, so the digest is
-## parsed back; the hex is always 64 valid digits, so the empty arm is dead.
-fn sha256_raw(b: Bytes) -> Bytes =
-  match bytes.from_hex(sha256.hex(b)) {
-    Some(d) -> d
-    None -> bytes.utf8("")
-  }
-
-# key ^ pad_byte, with the key zero-extended to one block (hashed first when it
-# is longer than a block), followed by the message.
 fn pad_with(key: Bytes, pad_byte: Int, msg: Bytes) -> Bytes = {
   var out = bytes.buf()
   var i = 0
@@ -29,34 +18,14 @@ fn pad_with(key: Bytes, pad_byte: Int, msg: Bytes) -> Bytes = {
   bytes.freeze(bytes.put_bytes(out, msg))
 }
 
-fn mac(hash: fn(Bytes) -> Bytes, key: Bytes, msg: Bytes) -> Bytes = {
-  let k = if len(key) > BLOCK { hash(key) } else { key }
-  hash(pad_with(k, 0x5c, hash(pad_with(k, 0x36, msg))))
-}
-
 ## HMAC-SHA256, 32 raw bytes.
-pub fn mac_sha256(key: Bytes, msg: Bytes) -> Bytes = mac(sha256_raw, key, msg)
+pub fn mac_sha256(key: Bytes, msg: Bytes) -> Bytes = sha2_hmac.hmac_sha256(key, msg)
 
-## HMAC-SHA1, 20 raw bytes.
-pub fn mac_sha1(key: Bytes, msg: Bytes) -> Bytes = mac(sha1.digest, key, msg)
-
-fn hex_of(key: String, msg: String, f: fn(Bytes, Bytes) -> Bytes) -> String =
-  bytes.to_hex(f(bytes.utf8(key), bytes.utf8(msg)))
-
-## Constant-time equality of two strings (signature comparison). It always
-## walks the longer input, so neither the position of the first difference nor
-## which input is shorter changes how much work is done.
-pub fn eq_const(a: String, b: String) -> Bool = {
-  let x = bytes.utf8(a)
-  let y = bytes.utf8(b)
-  let n = if len(x) > len(y) { len(x) } else { len(y) }
-  var diff = len(x) ^ len(y)
-  var i = 0
-  while i < n {
-    let p = if i < len(x) { bytes.at(x, i) } else { 0 }
-    let q = if i < len(y) { bytes.at(y, i) } else { 0 }
-    diff = diff | (p ^ q)
-    i = i + 1
-  }
-  diff == 0
+## HMAC-SHA1, 20 raw bytes (Qiniu QBox signature).
+pub fn mac_sha1(key: Bytes, msg: Bytes) -> Bytes = {
+  let k = if len(key) > BLOCK { sha1_digest(key) } else { key }
+  sha1_digest(pad_with(k, 0x5c, sha1_digest(pad_with(k, 0x36, msg))))
 }
+
+## Constant-time equality of two strings (signature comparison).
+pub fn eq_const(a: String, b: String) -> Bool = sha2_hmac.equal(bytes.utf8(a), bytes.utf8(b))

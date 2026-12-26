@@ -1,61 +1,32 @@
+# JWT HS256 (M6 knife 7), interoperable with PyJWT, backed by `web/auth`.
 use std/io
-# JWT HS256 (M6 knife 7), interoperable with PyJWT: same secret, same claims
-# ({sub, exp}). Dawn-issued tokens verify under PyJWT and vice versa — the
-# signature covers the exact "header.payload" string, so byte layout need not
-# match, only the algorithm and secret.
-use std/str
+use std/bytes
 use std/map
-use util/crypto.{hmac_sha256_b64url_nopad, b64url_encode_nopad, b64url_decode}
-use util/hmac.{eq_const}
 use util/clock.{now_s}
-use json/value.{JObj, JNum, JInt, JStr}
-use util/jsonread.{parse_text}
-
-const HEADER_JSON: String = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+use json/value.{JObj, JInt, JStr}
+use web/auth.{jwt_sign_json, jwt_verify_json, auth_error_text, InvalidSignature, TokenExpired}
 
 ## The verified claims. `ver` is "" when the token carries no `v` claim.
 pub type Claims = { sub: String, ver: String }
 
-## Sign a token for `sub` bound to account version `ver` (hex, so it needs no
-## JSON escaping; see svc/auth.token_version), valid for `exp_minutes`.
+## Sign a token for `sub` bound to account version `ver`, valid for `exp_minutes`.
 pub fn sign(secret: String, sub: String, ver: String, exp_minutes: Int) -> String !io.Clock = {
-  let head = b64url_encode_nopad(HEADER_JSON)
   let exp = now_s() + exp_minutes * 60
-  let payload = b64url_encode_nopad("{\"sub\":\"${sub}\",\"exp\":${exp},\"v\":\"${ver}\"}")
-  let signing_input = "${head}.${payload}"
-  let sig = hmac_sha256_b64url_nopad(secret, signing_input)
-  "${signing_input}.${sig}"
-}
-
-## Verify a token's signature and expiry; Ok carries the claims.
-pub fn verify(secret: String, token: String) -> Result[Claims, String] !io.Clock = {
-  let parts = str.split(token, ".")
-  if len(parts) != 3 {
-    Err("malformed token")
-  } else {
-    let signing_input = "${parts[0]}.${parts[1]}"
-    let expected = hmac_sha256_b64url_nopad(secret, signing_input)
-    if not eq_const(expected, parts[2]) {
-      Err("bad signature")
-    } else {
-      let payload = b64url_decode(parts[1])?
-      claims_of(payload)
-    }
+  let claims = JObj(map.from([("sub", JStr(sub)), ("exp", JInt(exp)), ("v", JStr(ver))]))
+  match jwt_sign_json(claims, bytes.utf8(secret)) {
+    Ok(tok) -> tok
+    Err(e) -> panic(auth_error_text(e))
   }
 }
 
-fn claims_of(payload_json: String) -> Result[Claims, String] !io.Clock = {
-  let j = parse_text(payload_json)?
-  match j {
-    JObj(m) -> {
-      # exp is an integer unix time; PyJWT emits it without a fraction, so it
-      # parses as JInt now (JNum kept for any float-encoded producer)
-      let exp_ok: Result[Bool, String] = match map.get(m, "exp") {
-        Some(JInt(t)) -> if now_s() < t { Ok(true) } else { Err("token expired") }
-        Some(JNum(t)) -> if to_float(now_s()) < t { Ok(true) } else { Err("token expired") }
-        _ -> Err("no exp claim")
+## Verify a token's signature and expiry; Ok carries the claims.
+pub fn verify(secret: String, token: String) -> Result[Claims, String] !io.Clock =
+  match jwt_verify_json(token, bytes.utf8(secret), now_s()) {
+    Ok(JObj(m)) -> {
+      match map.get(m, "exp") {
+        Some(_) -> ()
+        None -> return Err("no exp claim")
       }
-      let _e = exp_ok?
       let sub = match map.get(m, "sub") {
         Some(JStr(s)) -> s
         _ -> return Err("no sub claim")
@@ -66,6 +37,8 @@ fn claims_of(payload_json: String) -> Result[Claims, String] !io.Clock = {
       }
       Ok(Claims { sub = sub, ver = ver })
     }
-    _ -> Err("payload is not an object")
+    Ok(_) -> Err("payload is not an object")
+    Err(InvalidSignature) -> Err("bad signature")
+    Err(TokenExpired(_, _)) -> Err("token expired")
+    Err(_) -> Err("malformed token")
   }
-}
