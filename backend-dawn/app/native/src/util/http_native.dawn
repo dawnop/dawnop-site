@@ -42,7 +42,7 @@ const BATCH_CONCURRENCY: Int = 16
 pub type HttpNativeConfig = { temp_parent: String }
 
 fn fault(kind: String, message: String) -> ForeignError =
-  ForeignError { kind = "site.http." ++ kind, message = message, cause = None }
+  ForeignError { kind = "site.http.${kind}", message = message, cause = None }
 
 # Map reactor/TLS/net timeouts to a kind ending in "TimeoutException" so
 # core/src/util/http.dawn routes them to 504 KTimeout. Never leak URLs or secrets.
@@ -50,7 +50,7 @@ fn map_err(e: ForeignError) -> ForeignError =
   if outbound_is_timeout(e) {
     ForeignError { kind = "site.http.TimeoutException", message = "outbound deadline expired", cause = None }
   } else {
-    ForeignError { kind = "site.http.TransferError", message = "outbound HTTP request failed (" ++ e.kind ++ ")", cause = None }
+    ForeignError { kind = "site.http.TransferError", message = "outbound HTTP request failed (${e.kind})", cause = None }
   }
 
 fn ca_file_from_env() -> Option[String] !io =
@@ -293,15 +293,15 @@ fn head_exchange_skip_1xx(out_req: OutboundRequest) -> Result[HeadResp, ForeignE
     }
   }
   with held <- bracket(conn, head_conn_close)
-  var req_lines = ["HEAD " ++ parsed.target ++ " HTTP/1.1", "Host: " ++ parsed.host_header]
+  var req_lines = ["HEAD ${parsed.target} HTTP/1.1", "Host: ${parsed.host_header}"]
   for (k, v) in out_req.headers {
     let lk = str.to_lower(k)
     if lk != "host" && lk != "connection" {
-      req_lines = req_lines ++ [k ++ ": " ++ v]
+      req_lines = req_lines ++ ["${k}: ${v}"]
     }
   }
   req_lines = req_lines ++ ["Connection: close"]
-  head_conn_write(held, bytes.utf8(join(req_lines, "\r\n") ++ "\r\n\r\n"))?
+  head_conn_write(held, bytes.utf8("${join(req_lines, "\r\n")}\r\n\r\n"))?
   read_head_skip_1xx(held)
 }
 
@@ -351,7 +351,7 @@ fn bytes_reply(req: OutReq) -> Result[BytesResp, ForeignError] !io = {
 
 fn cleanup_idempotent(dir: String) -> Unit !io =
   io.with_fs_real(() => {
-    let _ = io.delete(dir ++ "/body")
+    let _ = io.delete("${dir}/body")
     let _ = io.delete(dir)
     ()
   })
@@ -360,9 +360,9 @@ fn stream_reply(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, Foreig
   let out_req = build_request(req, 0)?
   let dir = match io.with_fs_real(() => io.temp_dir(cfg.temp_parent, "site-http-")) {
     Ok(d) -> d
-    Err(e) -> return Err(fault("HostError", "cannot create staging directory: " ++ e.kind))
+    Err(e) -> return Err(fault("HostError", "cannot create staging directory: ${e.kind}"))
   }
-  let body_path = dir ++ "/body"
+  let body_path = "${dir}/body"
   let tried = catch_panic(() => catch_fault(() =>
       with_reactor(() => {
         let total_ms = req.budget_s * 1000
@@ -419,10 +419,10 @@ fn format_headers(hdrs: Map[String, List[String]]) -> String = {
   var lines: List[String] = []
   for (k, vs) in map.entries(hdrs) {
     for v in vs {
-      lines = lines ++ [k ++ ": " ++ v]
+      lines = lines ++ ["${k}: ${v}"]
     }
   }
-  if len(lines) == 0 { "" } else { join(lines, "\r\n") ++ "\r\n" }
+  if len(lines) == 0 { "" } else { "${join(lines, "\r\n")}\r\n" }
 }
 
 type PreparedBatch = {

@@ -20,7 +20,7 @@ fn row(r: List[Cell]) -> Att = Att { id = int_at(r, 0), room_id = int_at(r, 1), 
 fn marks(n: Int) -> String = join(map(range(0, n), _i => "?"), ",")
 
 pub fn by_id(id: Int) -> Result[Option[Att], String] !Db !io = {
-  let rs = query("select " ++ COLS ++ " from chat_attachments where id=?", [PInt(id)], cols())?
+  let rs = query("select ${COLS} from chat_attachments where id=?", [PInt(id)], cols())?
   Ok(first_map(rs, row))
 }
 
@@ -28,7 +28,7 @@ pub fn by_id(id: Int) -> Result[Option[Att], String] !Db !io = {
 pub fn of_messages(message_ids: List[Int]) -> Result[List[Att], String] !Db !io =
   if len(message_ids) == 0 { Ok([]) }
   else {
-    let rs = query("select " ++ COLS ++ " from chat_attachments where message_id in (" ++ marks(len(message_ids)) ++ ") order by id", map(message_ids, i => PInt(i)), cols())?
+    let rs = query("select ${COLS} from chat_attachments where message_id in (${marks(len(message_ids))}) order by id", map(message_ids, i => PInt(i)), cols())?
     Ok(map(rs, row))
   }
 
@@ -92,7 +92,7 @@ pub fn mirrored(key: String) -> Result[Bool, String] !Db !io =
 pub fn mirrored_keys(keys: List[String]) -> Result[List[String], String] !Db !io =
   if len(keys) == 0 { Ok([]) }
   else {
-    let rs = query("select key from files where key in (" ++ marks(len(keys)) ++ ")", map(keys, k => PStr(k)), [ColStr])?
+    let rs = query("select key from files where key in (${marks(len(keys))})", map(keys, k => PStr(k)), [ColStr])?
     Ok(map(rs, r => str_at(r, 0)))
   }
 
@@ -114,7 +114,7 @@ pub fn posted_same_since(room_id: Int, member_digest: String, body: String, hash
   let ps: List[SqlV] = [PInt(room_id), PStr(member_digest), PStr(body), PInt(since), PInt(n)]
   if n == 0 { Ok(scalar_int(base, ps)? > 0) }
   else {
-    let sql = base ++ " and (select count(distinct a.hash) from chat_attachments a where a.message_id=m.id and a.hash in (" ++ marks(n) ++ "))=" ++ to_string(n)
+    let sql = "${base} and (select count(distinct a.hash) from chat_attachments a where a.message_id=m.id and a.hash in (${marks(n)}))=${n}"
     Ok(scalar_int(sql, ps ++ map(hashes, h => PStr(h)))? > 0)
   }
 }
@@ -173,7 +173,7 @@ pub fn cleanup_step(now: Int, cap: Int, upload_ttl_s: Int, draft_hours: Int) -> 
 ## Rows of the delete queue after `after_id`, oldest first. The cursor lets one run walk past a
 ## row whose object cannot be deleted instead of asking for it again.
 pub fn purging_after(after_id: Int, cap: Int) -> Result[List[Att], String] !Db !io = {
-  let rs = query("select " ++ COLS ++ " from chat_attachments where state='purging' and id>? order by id limit ?", [PInt(after_id), PInt(cap)], cols())?
+  let rs = query("select ${COLS} from chat_attachments where state='purging' and id>? order by id limit ?", [PInt(after_id), PInt(cap)], cols())?
   Ok(map(rs, row))
 }
 
@@ -226,7 +226,7 @@ pub fn drop_gone(cap: Int) -> Result[Int, String] !Db !io =
 ## Recompute the byte counter from the rows; the incremental updates drift when a process
 ## dies between a delete and its bookkeeping.
 pub fn recount_stored() -> Result[Int, String] !Db !io = {
-  let n = scalar_int("select coalesce(sum(size),0) from chat_attachments where state in " ++ COUNTED, [])?
+  let n = scalar_int("select coalesce(sum(size),0) from chat_attachments where state in ${COUNTED}", [])?
   let _w = exec("insert into chat_budgets(day,source,count,bytes,minute,minute_count) values(0,'att-stored',0,?,0,0) on conflict(day,source) do update set bytes=excluded.bytes", [PInt(n)])?
   Ok(n)
 }
@@ -242,9 +242,9 @@ fn filter_params(f: Filter) -> List[SqlV] = [PInt(f.room_id), PInt(f.room_id), P
 ## One page of attachments, newest first. `room_id` 0 and empty strings mean "any".
 pub fn admin_page(f: Filter, page: Int, size: Int) -> Result[(Int, List[Att]), String] !Db !io = {
   let ps = filter_params(f)
-  let total = scalar_int("select count(*)" ++ ADMIN_FILTER, ps)?
-  let aliased = join(map(str.split(COLS, ","), c => "a." ++ c), ",")
-  let rs = query("select " ++ aliased ++ ADMIN_FILTER ++ " order by a.id desc limit ? offset ?", ps ++ [PInt(size), PInt((page - 1) * size)], cols())?
+  let total = scalar_int("select count(*)${ADMIN_FILTER}", ps)?
+  let aliased = join(map(str.split(COLS, ","), c => "a.${c}"), ",")
+  let rs = query("select ${aliased}${ADMIN_FILTER} order by a.id desc limit ? offset ?", ps ++ [PInt(size), PInt((page - 1) * size)], cols())?
   Ok((total, map(rs, row)))
 }
 
@@ -252,7 +252,7 @@ pub fn admin_page(f: Filter, page: Int, size: Int) -> Result[(Int, List[Att]), S
 pub fn mirror_paths(keys: List[String]) -> Result[Map[String, String], String] !Db !io =
   if len(keys) == 0 { Ok(map.from([])) }
   else {
-    let rs = query("select key,path from files where key in (" ++ marks(len(keys)) ++ ")", map(keys, k => PStr(k)), [ColStr, ColStr])?
+    let rs = query("select key,path from files where key in (${marks(len(keys))})", map(keys, k => PStr(k)), [ColStr, ColStr])?
     Ok(map.from(map(rs, r => (str_at(r, 0), str_at(r, 1)))))
   }
 
@@ -283,7 +283,7 @@ pub fn unblock_hashes(hashes: List[String]) -> Result[Int, String] !Db !io = {
 
 ## Attachments held (ready through purging), and those asked for since `since`.
 pub fn counts(since: Int) -> Result[(Int, Int), String] !Db !io = {
-  let n = scalar_int("select count(*) from chat_attachments where state in " ++ COUNTED, [])?
+  let n = scalar_int("select count(*) from chat_attachments where state in ${COUNTED}", [])?
   let today = scalar_int("select count(*) from chat_attachments where created_at>=?", [PInt(since)])?
   Ok((n, today))
 }

@@ -79,7 +79,7 @@ pub const PW_MAX_LEN: Int = 128
 ## A room token is `<exp>.<mac>`; nothing longer than this can be one.
 pub const TOKEN_MAX_BYTES: Int = 100
 
-fn password_key(plain: String) -> String !io = sha256_hex("chat-password-v1:" ++ plain)
+fn password_key(plain: String) -> String !io = sha256_hex("chat-password-v1:${plain}")
 
 ## The stored hash of `plain` under a 16-byte random `salt`.
 pub fn hash_password(plain: String, salt: Bytes) -> String !io = bcrypt.hash_with_salt(password_key(plain), salt, PW_COST)
@@ -90,7 +90,7 @@ pub fn check_password(plain: String, hashed: String) -> Bool !io = bcrypt.checkp
 ## The keyed lookup of a password, hex: how a password alone finds its room. An HMAC under the
 ## server secret with its own domain prefix, so the column cannot be searched offline and is no
 ## use without the secret; bcrypt over pw_hash is still checked before a token is minted.
-pub fn pw_lookup(secret: String, plain: String) -> String = hmac_sha256_hex(secret, "chat-pw-lookup-v1:" ++ plain)
+pub fn pw_lookup(secret: String, plain: String) -> String = hmac_sha256_hex(secret, "chat-pw-lookup-v1:${plain}")
 
 ## bcrypt cost 10 of a throwaway password: what a guess at no room is checked against.
 pub const DUMMY_HASH: String = "\$2a\$10\$W0ffbEPzZUz3a0DqbAyvLehFcAPK49FV/T.OEKNtzBHTKrlkZSLDy"
@@ -107,7 +107,7 @@ fn room_mac(secret: String, room_id: Int, created_at: Int, pw_hash: Option[Strin
 
 ## A token for the room row (id, created_at, pw_hash, epoch) valid until `exp` (unix seconds).
 pub fn mint_room(secret: String, room_id: Int, created_at: Int, pw_hash: Option[String], epoch: Int, exp: Int) -> String !io =
-  "${exp}." ++ room_mac(secret, room_id, created_at, pw_hash, epoch, exp)
+  "${exp}.${room_mac(secret, room_id, created_at, pw_hash, epoch, exp)}"
 
 ## Is `token` an unexpired token minted for exactly this room row? Only meaningful
 ## for a password room; callers do not ask about public rooms. A token is good

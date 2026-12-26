@@ -159,7 +159,7 @@ pub type Granted = { id: Int, key: String, token: String, expires_at: Int, up_ho
 # A budget key per source and day that cannot be matched back to the source, kept apart
 # from the message budgets by its prefix (cleanup drops spent days of all of them).
 fn att_source_key(secret: String, source: String, day: Int) -> String =
-  "att-s:" ++ hmac_sha256_hex(hmac_sha256_hex(secret, "chat-att-budget-key-v1"), "${day}:${source}")
+  "att-s:${hmac_sha256_hex(hmac_sha256_hex(secret, "chat-att-budget-key-v1"), "${day}:${source}")}"
 
 ## The write half of POST .../attachments: admission, validation, budgets and the rows, in one
 ## immediate transaction. Ok(Err(refusal)) is an expected refusal and wrote nothing. The room row
@@ -426,9 +426,9 @@ fn urls_of(q: Qiniu, a: Att, deadline: Int) -> List[(String, Json)] =
   if a.kind == "image" {
     [("width", jopt_int(a.width)), ("height", jopt_int(a.height)),
       ("thumb_url", jstr(url_pair(q, a, THUMB_FOP, deadline))), ("view_url", jstr(url_pair(q, a, VIEW_FOP, deadline))),
-      ("download_url", jstr(url_pair(q, a, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg"), deadline)))]
+      ("download_url", jstr(url_pair(q, a, "${DOWNLOAD_FOP}&attname=${pct_encode("${stem(a.name)}.jpg")}", deadline)))]
   } else {
-    [("mime", jstr(a.mime)), ("download_url", jstr(url_pair(q, a, "?attname=" ++ pct_encode(a.name), deadline)))]
+    [("mime", jstr(a.mime)), ("download_url", jstr(url_pair(q, a, "?attname=${pct_encode(a.name)}", deadline)))]
   }
 
 fn bookkeeping(a: Att) -> List[(String, Json)] =
@@ -523,8 +523,8 @@ pub fn can_delete(q: Qiniu) -> Bool = q.ak != "" && q.sk != "" && q.bucket != ""
 # this free of the clock.
 fn cdn_urls(q: Qiniu, a: Att) -> List[String] = {
   let forms = if a.kind == "image" {
-    ["", THUMB_FOP, VIEW_FOP, DOWNLOAD_FOP ++ "&attname=" ++ pct_encode(stem(a.name) ++ ".jpg")]
-  } else { ["", "?attname=" ++ pct_encode(a.name)] }
+    ["", THUMB_FOP, VIEW_FOP, "${DOWNLOAD_FOP}&attname=${pct_encode("${stem(a.name)}.jpg")}"]
+  } else { ["", "?attname=${pct_encode(a.name)}"] }
   map(forms, s => url_pair(q, a, s, REFRESH_DEADLINE))
 }
 

@@ -441,7 +441,7 @@ pub fn hash_with_salt(plain: String, salt: Bytes, cost: Int) -> String = {
   let key = bytes.freeze(bytes.put(bytes.put_bytes(bytes.buf(), bytes.utf8(plain)), 0))
   let out = hash_raw(key, salt, cost)
   let salt_list = bytes_list(salt)
-  "\$2a\$" ++ two_digits(cost) ++ "\$" ++ encode64(salt_list, 16) ++ encode64(out, 23)
+  "\$2a\$${two_digits(cost)}\$${encode64(salt_list, 16)}${encode64(out, 23)}"
 }
 
 fn bytes_list(b: Bytes) -> List[Int] = {

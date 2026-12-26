@@ -25,7 +25,7 @@ pub fn source_group(ip: String) -> Result[String, String] !io =
   } else {
     match parse_literal(ip) {
       None -> Err("来源地址无效")
-      Some(b) -> Ok(if len(b) == 16 { "v6:" ++ hex_prefix(b, 8) } else { "v4:" ++ hex_prefix(b, 4) })
+      Some(b) -> Ok(if len(b) == 16 { "v6:${hex_prefix(b, 8)}" } else { "v4:${hex_prefix(b, 4)}" })
     }
   }
 
@@ -184,7 +184,7 @@ fn unlock_keys(secret: String, source: String, id: String, now: Int) -> (String,
   let day = now / 86400
   let hour = now / 3600
   let key = hmac_sha256_hex(secret, "paste-unlock-budget-v1")
-  ("unlock-p:" ++ hmac_sha256_hex(key, "${day}:${id}:${source}"), "unlock-s:" ++ hmac_sha256_hex(key, "${day}:${source}"), "unlock-f:" ++ hmac_sha256_hex(key, "${hour}:${id}"))
+  ("unlock-p:${hmac_sha256_hex(key, "${day}:${id}:${source}")}", "unlock-s:${hmac_sha256_hex(key, "${day}:${source}")}", "unlock-f:${hmac_sha256_hex(key, "${hour}:${id}")}")
 }
 
 # Undo the optimistic failure charge of a guess that was right.

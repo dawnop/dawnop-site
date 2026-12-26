@@ -85,7 +85,7 @@ fn xml_escape(s: String) -> String = {
 # :8001/dav access (no header) defaults to /dav.
 fn dav_prefix(req: Request) -> String = {
   let raw = header_or(req, "x-dav-prefix", "/dav")
-  let p = "/" ++ path_join(raw)
+  let p = "/${path_join(raw)}"
   if p == "/" { "" } else { p }
 }
 
@@ -126,11 +126,11 @@ fn href(prefix: String, rel: String, is_dir: Bool) -> String !io = {
   let path = join(map(path_segs(rel), url_encode), "/")
   let base =
     if path == "" {
-      if prefix != "" { prefix ++ "/" } else { "/" }
+      if prefix != "" { "${prefix}/" } else { "/" }
     } else {
       "${prefix}/${path}"
     }
-  if is_dir && not str.ends_with(base, "/") { base ++ "/" } else { base }
+  if is_dir && not str.ends_with(base, "/") { "${base}/" } else { base }
 }
 
 # ---- PROPFIND XML ----
@@ -626,7 +626,7 @@ fn strip_destination_prefix(path: String, prefix: String) -> Result[String, Http
     Ok(normalized_path)
   } else if normalized_path == normalized_prefix {
     Ok("")
-  } else if str.starts_with(normalized_path, normalized_prefix ++ "/") {
+  } else if str.starts_with(normalized_path, "${normalized_prefix}/") {
     Ok(str.slice(normalized_path, len(normalized_prefix), len(normalized_path)))
   } else {
     Err(http_error(400, "Destination 不在 WebDAV 根下"))
@@ -824,7 +824,7 @@ fn move_or_copy(a: Auth, req: Request, rel: String, is_move: Bool) -> Result[Res
               # admission check lands here and not on `rel`, which only
               # addresses the source
               let _n = require_admissible_names(dst)?
-              if dst == rel || str.starts_with(dst, rel ++ "/") {
+              if dst == rel || str.starts_with(dst, "${rel}/") {
                 Err(http_error(409, "不能移动/复制到自身或子目录"))
               } else {
                 mc_check_dst(a, rel, dst, is_move, overwrite)
@@ -914,7 +914,7 @@ fn copy_subtree(a: Auth, rel: String, dst: String, overwrite: Bool) -> Result[Su
 
 fn lock_response(req: Request, rel: String) -> Response !Random !io = {
   let prefix = dav_prefix(req)
-  let token = "opaquelocktoken:" ++ uuid()
+  let token = "opaquelocktoken:${uuid()}"
   let body =
     "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock>" ++
     "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>" ++

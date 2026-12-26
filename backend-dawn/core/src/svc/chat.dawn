@@ -296,7 +296,7 @@ fn join_keys(secret: String, source: String, slug: String, now: Int) -> (String,
   let day = now / 86400
   let hour = now / 3600
   let key = hmac_sha256_hex(secret, "chat-join-budget-v1")
-  ("join-p:" ++ hmac_sha256_hex(key, "${day}:${slug}:${source}"), "join-s:" ++ hmac_sha256_hex(key, "${day}:${source}"), "join-f:" ++ hmac_sha256_hex(key, "${hour}:${slug}"))
+  ("join-p:${hmac_sha256_hex(key, "${day}:${slug}:${source}")}", "join-s:${hmac_sha256_hex(key, "${day}:${source}")}", "join-f:${hmac_sha256_hex(key, "${hour}:${slug}")}")
 }
 
 # Is a counter row at its minute or day ceiling? Gives the retry delay when it is.

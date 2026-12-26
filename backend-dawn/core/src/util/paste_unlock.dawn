@@ -24,7 +24,7 @@ pub const COST: Int = 10
 pub const MIN_LEN: Int = 6
 pub const MAX_LEN: Int = 128
 
-fn password_key(plain: String) -> String = sha256_hex("paste-password-v1:" ++ plain)
+fn password_key(plain: String) -> String = sha256_hex("paste-password-v1:${plain}")
 
 ## The stored hash of `plain` under a 16-byte random `salt`.
 pub fn hash_password(plain: String, salt: Bytes) -> String = bcrypt.hash_with_salt(password_key(plain), salt, COST)
@@ -40,7 +40,7 @@ fn mac(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -
 
 ## A token for `id` valid until `exp` (unix seconds).
 pub fn mint(secret: String, id: String, created_at: Int, pw_hash: String, exp: Int) -> String =
-  "${exp}." ++ mac(secret, id, created_at, pw_hash, exp)
+  "${exp}.${mac(secret, id, created_at, pw_hash, exp)}"
 
 ## Is `token` an unexpired token minted for exactly this paste and password hash?
 pub fn valid(secret: String, id: String, created_at: Int, pw_hash: String, token: String, now: Int) -> Bool =

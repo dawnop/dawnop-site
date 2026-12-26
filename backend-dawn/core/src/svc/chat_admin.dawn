@@ -56,7 +56,7 @@ pub fn valid_password(p: String) -> Bool = {
 }
 
 ## A generated slug: "r-" and eight Crockford base32 characters from ten random hex digits.
-pub fn random_slug(hex10: String) -> String = "r-" ++ chat_token.slug_tail(hex10)
+pub fn random_slug(hex10: String) -> String = "r-${chat_token.slug_tail(hex10)}"
 
 fn password_in_use() -> Refusal = no(409, "该密码已被其他房间使用")
 

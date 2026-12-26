@@ -80,7 +80,7 @@ pub fn parse_local(s: String) -> Option[Int] =
   if len(s) != 19 || str.slice(s, 10, 11) != " " {
     None
   } else {
-    match tlib.parse_rfc3339(s ++ "+08:00") {
+    match tlib.parse_rfc3339("${s}+08:00") {
       Ok(dt) ->
         match tlib.to_instant(dt) {
           Ok(inst) -> Some(inst.unix_secs)

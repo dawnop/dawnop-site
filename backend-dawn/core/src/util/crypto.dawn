@@ -51,8 +51,8 @@ pub fn b64url_decode(s: String) -> Result[String, String] = {
 fn pad4(s: String) -> String =
   match len(s) - len(s) / 4 * 4 {
     0 -> s
-    2 -> s ++ "=="
-    3 -> s ++ "="
+    2 -> "${s}=="
+    3 -> "${s}="
     _ -> s # length % 4 == 1 is never valid base64; let the decoder report it
   }
 
