@@ -1222,13 +1222,12 @@ def main() -> int:
             "    strip_slashes(str.trim(after))\n",
         )
     elif args.mutant == "json-duplicate-members-fail-open":
-        # the silent "one of the two wins" the duplicate rule replaced: the
-        # per-object scope never records the names it walked past, so every
-        # membership test answers no
+        # the silent "one of the two wins" the duplicate rule replaced: parsing
+        # with LastWins silently overwrites earlier members of the same name
         replace_once(
             jsonread,
-            "            scan_members(src, cursor.next(src, k), map.insert(seen, name, true))\n",
-            "            scan_members(src, cursor.next(src, k), seen)\n",
+            "  match parser.parse(body, duplicates = parser.Reject) {\n",
+            "  match parser.parse(body, duplicates = parser.LastWins) {\n",
         )
     elif args.mutant == "config-range-falls-back-to-default":
         # the shape this rule replaced: a stated value the bound rejects quietly
