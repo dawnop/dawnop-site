@@ -1298,6 +1298,7 @@ def main():
                     "DAWN_DOWNLOAD_ORIGIN=" + invalid_origin,
                 )
             )
+            candidate.restart()
             before = len(tls.seen)
             r = fetch(candidate.port, token)
             check(
@@ -1306,6 +1307,7 @@ def main():
             )
         candidate.quiesce()
         candidate_env.write_text(configured)
+        candidate.restart()
         before = len(plain.seen)
         r = fetch(
             stage.port,

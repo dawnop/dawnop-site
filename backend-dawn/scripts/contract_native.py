@@ -107,9 +107,11 @@ class NativeServer:
         return result
 
     def start(self):
-        trace = self.work / "exec-daemon.log"
-        self.log = (self.work / "stderr-daemon.log").open("wb")
+        index = self.sequence
         self.sequence += 1
+        trace = self.work / f"exec-daemon-{index}.log"
+        self.stderr_path = self.work / f"stderr-daemon-{index}.log"
+        self.log = self.stderr_path.open("wb")
         self.proc = subprocess.Popen(
             [
                 self.strace,
@@ -133,7 +135,7 @@ class NativeServer:
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 self.log.flush()
-                detail = (self.work / "stderr-daemon.log").read_text(errors="replace")
+                detail = self.stderr_path.read_text(errors="replace")
                 raise AssertionError(
                     f"native daemon exited early with {self.proc.returncode}:\n{detail}"
                 )
@@ -144,6 +146,35 @@ class NativeServer:
             except OSError:
                 time.sleep(0.05)
         raise AssertionError(f"native daemon did not become healthy on {base}")
+
+    def _stop_daemon(self):
+        if self.proc is None:
+            return None
+        try:
+            if self.proc.poll() is None:
+                self._signal_daemon(signal.SIGTERM)
+            exit_code = self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait(timeout=5)
+            raise AssertionError(
+                "native daemon did not exit cleanly within 15s of SIGTERM"
+            ) from None
+        finally:
+            if self.log is not None:
+                self.log.close()
+                self.log = None
+            self.proc = None
+        if exit_code != 0:
+            detail = self.stderr_path.read_text(errors="replace")
+            raise AssertionError(
+                f"native daemon exited {exit_code} on SIGTERM (expected 0):\n{detail}"
+            )
+        return exit_code
+
+    def restart(self):
+        self._stop_daemon()
+        self.start()
 
     def quiesce(self):
         if self.proc is not None and self.proc.poll() is not None:
@@ -168,27 +199,7 @@ class NativeServer:
             self.proc.send_signal(sig)
 
     def close(self):
-        exit_code = None
-        if self.proc is not None:
-            try:
-                if self.proc.poll() is None:
-                    self._signal_daemon(signal.SIGTERM)
-                exit_code = self.proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait(timeout=5)
-                raise AssertionError(
-                    "native daemon did not exit cleanly within 15s of SIGTERM"
-                ) from None
-            finally:
-                if self.log is not None:
-                    self.log.close()
-                    self.log = None
-            if exit_code != 0:
-                detail = (self.work / "stderr-daemon.log").read_text(errors="replace")
-                raise AssertionError(
-                    f"native daemon exited {exit_code} on SIGTERM (expected 0):\n{detail}"
-                )
+        exit_code = self._stop_daemon()
         count = audit_execs(self.work)
         return {
             "processes": self.sequence,
