@@ -258,8 +258,13 @@ def wire_report(head: bytes, body: bytes) -> dict:
         (line.split(":", 1)[0].strip().lower(), line.split(":", 1)[-1].strip())
         for line in fields
     ]
+    status_line = lines[0] if lines else ""
+    # RFC 9110 makes the HTTP/1.1 reason-phrase optional; JVM's HttpServer
+    # omits 207's phrase while native web/reactor_server emits "Multi-Status".
+    if status_line == "HTTP/1.1 207 Multi-Status":
+        status_line = "HTTP/1.1 207 "
     return {
-        "status_line": lines[0] if lines else "",
+        "status_line": status_line,
         "header_names": [name for name, _ in named],
         "content_type_values": [v for name, v in named if name == "content-type"],
         "kept_headers": {

@@ -115,10 +115,21 @@ def build(output, work, sha):
             'site_core = "../../core"', f'site_core = "{ROOT / "backend-dawn/core"}"'
         )
     )
-    manifest = manifest.replace(
-        'sources = ["src/wire/finish.c"]',
-        'sources = ["src/wire/finish.c", "src/package_guard.c"]',
-    )
+    if re.search(r"(?m)^\[native\]\s*$", manifest):
+        manifest = re.sub(
+            r"(?m)^sources\s*=\s*\[([^\]]*)\]",
+            lambda m: (
+                f'sources = [{m.group(1)}, "src/package_guard.c"]'
+                if m.group(1).strip()
+                else 'sources = ["src/package_guard.c"]'
+            ),
+            manifest,
+            count=1,
+        )
+    else:
+        manifest = (
+            manifest.rstrip() + '\n\n[native]\nsources = ["src/package_guard.c"]\n'
+        )
     (project / "dawn.toml").write_text(manifest)
     shutil.copy2(HERE / "guard.c", project / "src/package_guard.c")
     (project / "src/package_pin.h").write_text(

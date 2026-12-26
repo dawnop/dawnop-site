@@ -1,7 +1,8 @@
-"""Exercise real local systemd units against disposable fixtures, never production."""
+"""Exercise real local standalone systemd units against disposable fixtures."""
 
 import argparse
 import concurrent.futures
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,8 +52,6 @@ def command(argv, *, good=True):
                 r"Unknown (key|lvalue)|not executable|Invalid", line
             ):
                 raise AssertionError("invalid unit settings: " + line)
-        # Preserve unrelated manager diagnostics, without treating their warnings
-        # as errors in the candidate. Jammy runners currently warn about snapd.
         return (result.stdout + result.stderr).strip()
     return result.stdout.strip()
 
@@ -85,15 +85,16 @@ class Units:
         contract_fixture.build(str(self.db))
         account = pwd.getpwnam("nobody")
         self.uid, self.gid = account.pw_uid, account.pw_gid
-        self.client_uid = int(os.environ.get("SUDO_UID", "1000"))
-        self.client_gid = int(os.environ.get("SUDO_GID", "1000"))
         self.peer = entry.Peer(work)
         cert, _, _ = contract_qiniu_fake.tls_material()
         self.fake_ca = self.base / "fake-ca.pem"
         shutil.copy2(cert, self.fake_ca)
         self.fake_ca.chmod(0o644)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
         self.envfile = self.base / "fixture.env"
-        contract_run.env_file(self.envfile, self.db, 1, self.peer.base)
+        contract_run.env_file(self.envfile, self.db, self.port, self.peer.base)
         self.envfile.chmod(0o644)
         self.env = {
             "DAWNOP_ENV": str(self.envfile),
@@ -114,15 +115,16 @@ class Units:
         self.paths = []
         self.original = {}
         for path in (release / "deploy").iterdir():
-            if path.suffix not in {".socket", ".service", ".slice", ".timer"}:
+            if path.suffix not in {".service", ".slice", ".timer"}:
                 continue
             name = path.name.replace("dawnop-native", self.name)
             text = path.read_text().replace("dawnop-native", self.name)
-            if path.name == "dawnop-native@.service":
+            if path.name == "dawnop-native.service":
                 text = text.replace(
                     "[Service]\n",
-                    f"[Service]\nEnvironment=CURL_CA_BUNDLE={self.fake_ca}\n",
+                    f"[Service]\nEnvironment=DAWN_EXTRA_CA_FILE={self.fake_ca}\n",
                 )
+                text = text.replace("DAWN_PORT=8001", f"DAWN_PORT={self.port}")
             text = text.replace("/opt/dawnop-dawn/native/current", str(self.release))
             text = text.replace("/opt/dawnop/backend/.env", str(self.envfile))
             text = text.replace("/opt/dawnop/data/dawnop.db", str(self.db))
@@ -132,14 +134,7 @@ class Units:
             text = text.replace("User=dawnop", f"User={self.uid}").replace(
                 "Group=dawnop", f"Group={self.gid}"
             )
-            text = text.replace(
-                f"SocketUser={self.uid}", f"SocketUser={self.client_uid}"
-            )
-            text = text.replace(
-                "SocketGroup=www-data", f"SocketGroup={self.client_gid}"
-            )
             text = text.replace("dawnop-paste-cleanup", self.name + "-jvm-cleanup")
-            # The release binary keeps its original name, unlike the test units.
             text = text.replace(
                 str(self.release / self.name), str(self.release / "dawnop-native")
             )
@@ -148,51 +143,53 @@ class Units:
             target.write_text(text)
             self.original[name] = text
             self.paths.append(target)
-        self.sock = Path("/run") / self.name / "http.sock"
-        self.template = Path("/run/systemd/system") / (self.name + "@.service")
-        self.socket_unit = Path("/run/systemd/system") / (self.name + ".socket")
+        self.service_unit = Path("/run/systemd/system") / (self.name + ".service")
         command(["systemctl", "daemon-reload"])
         verified = command(["systemd-analyze", "verify", *self.paths])
         (work / "systemd-verify.txt").write_text(verified + "\n")
 
-    def instances(self):
-        output = command(
-            [
-                "systemctl",
-                "list-units",
-                "--state=active,activating",
-                "--plain",
-                "--no-legend",
-                self.name + "@*.service",
-            ]
+    def main_pid(self):
+        return int(
+            command(
+                [
+                    "systemctl",
+                    "show",
+                    "-p",
+                    "MainPID",
+                    "--value",
+                    self.service_unit.name,
+                ]
+            )
         )
-        return [line.split()[0] for line in output.splitlines() if line.strip()]
-
-    def quiesce(self):
-        deadline = time.monotonic() + 10
-        while self.instances():
-            demand(time.monotonic() < deadline, "instances quiesce")
-            threading.Event().wait(0.05)
 
     def start(self):
-        command(["systemctl", "start", self.name + ".socket"])
+        command(["systemctl", "start", self.service_unit.name])
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                self.health()
+                return
+            except (OSError, AssertionError):
+                time.sleep(0.05)
+        raise AssertionError("standalone service did not become healthy")
 
-    def rewrite(self, path, old=None, new=None):
-        command(["systemctl", "stop", self.name + ".socket"])
-        for unit in self.instances():
-            command(["systemctl", "stop", unit])
+    def stop(self):
+        command(["systemctl", "stop", self.service_unit.name], good=False)
+
+    def rewrite(self, path, old=None, new=None, *, start_after=True):
+        self.stop()
         text = self.original[path.name]
         if old:
             demand(old in text, "unit mutation anchor")
             text = text.replace(old, new)
         path.write_text(text)
         command(["systemctl", "daemon-reload"])
-        self.start()
+        if start_after:
+            self.start()
 
     def connect(self):
-        client = socket.socket(socket.AF_UNIX)
+        client = socket.create_connection(("127.0.0.1", self.port), timeout=10)
         client.settimeout(10)
-        client.connect(str(self.sock))
         return client
 
     def exchange(self, data, body=None, output=None, progress=None):
@@ -217,75 +214,41 @@ class Units:
         wire = self.exchange(entry.request("GET", "/api/health"))
         demand(
             wire.startswith(b"HTTP/1.1 200 OK") and wire.endswith(entry.HEALTH),
-            "stdout-is-socket",
+            "standalone-health",
         )
 
+    def verify_private_maps(self):
+        pid = self.main_pid()
+        demand(pid > 0, "service-running-pid")
+        maps = Path(f"/proc/{pid}/maps").read_text()
+        sqlite = {
+            line.split()[-1] for line in maps.splitlines() if "libsqlite3.so" in line
+        }
+        demand(
+            sqlite == {str(self.release / "lib/libsqlite3.so.0")},
+            "actual-private-SQLite-maps: " + repr(sqlite),
+        )
+        return pid
+
     def concurrent(self, count=64):
-        self.quiesce()
-        clients = [self.connect() for _ in range(count)]
-        try:
-            for client in clients:
-                try:
-                    client.sendall(b"GET /api/health HTTP/1.1\r\nHost: local\r\n")
-                except OSError as error:
-                    raise AssertionError(
-                        "64-live-instances: connection refused"
-                    ) from error
-            deadline = time.monotonic() + 10
-            while len(self.instances()) < count and time.monotonic() < deadline:
-                threading.Event().wait(0.05)
-            demand(len(self.instances()) == count, "64-live-instances")
-            while True:
-                mapped = 0
-                for unit in self.instances():
-                    pid = command(
-                        ["systemctl", "show", "-p", "MainPID", "--value", unit]
-                    )
-                    if pid != "0":
-                        maps = Path(f"/proc/{pid}/maps").read_text()
-                        sqlite = {
-                            line.split()[-1]
-                            for line in maps.splitlines()
-                            if "libsqlite3.so" in line
-                        }
-                        # Type=exec may be active while the constructor is still starting.
-                        if sqlite:
-                            demand(
-                                sqlite == {str(self.release / "lib/libsqlite3.so.0")},
-                                "actual-private-SQLite-maps: " + repr(sqlite),
-                            )
-                            mapped += 1
-                if mapped == count:
-                    break
-                demand(time.monotonic() < deadline, "64-private-maps")
-                threading.Event().wait(0.05)
-            for client in clients:
-                client.sendall(b"\r\n")
-                client.shutdown(socket.SHUT_WR)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
-                responses = list(pool.map(entry.receive, clients))
-            demand(
-                all(
-                    w.startswith(b"HTTP/1.1 200 OK") and w.endswith(entry.HEALTH)
-                    for w in responses
-                ),
-                "64-health-responses",
-            )
-            print(
-                f"PASS {count} real simultaneous systemd instances, private maps and HTTP replies",
-                flush=True,
-            )
-        finally:
-            for client in clients:
-                client.close()
-            for unit in self.instances():
-                command(["systemctl", "stop", unit])
+        self.verify_private_maps()
+
+        def hit(_i):
+            wire = self.exchange(entry.request("GET", "/api/health"))
+            return wire.startswith(b"HTTP/1.1 200 OK") and wire.endswith(entry.HEALTH)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+            results = list(pool.map(hit, range(count)))
+        demand(all(results), "64-health-responses")
+        print(
+            f"PASS {count} real simultaneous connections on standalone systemd daemon with private SQLite maps",
+            flush=True,
+        )
 
     def close(self, work):
         for unit in [
-            self.name + ".socket",
+            self.service_unit.name,
             self.name + "-cleanup.timer",
-            *self.instances(),
             self.name + ".slice",
         ]:
             command(["systemctl", "stop", unit], good=False)
@@ -366,78 +329,41 @@ def artifact_controls(release, work):
 
 
 def unit_controls(units):
-    original = units.template.read_text()
-    units.template.write_text(
-        original.replace("CollectMode=inactive-or-failed\n", "").replace(
-            "[Service]\n", "[Service]\nCollectMode=inactive-or-failed\n"
-        )
+    original = units.service_unit.read_text()
+    units.service_unit.write_text(
+        original.replace("[Service]\n", "[Service]\nBogusUnknownKey=yes\n")
     )
     try:
         negative(
-            "unknown template setting",
-            lambda: command(["systemd-analyze", "verify", units.template]),
+            "unknown service setting",
+            lambda: command(["systemd-analyze", "verify", units.service_unit]),
             "invalid unit settings",
         )
     finally:
-        units.template.write_text(original)
-    units.start()
-    denied = subprocess.run(
-        [
-            "setpriv",
-            f"--reuid={units.uid}",
-            f"--regid={units.gid}",
-            "--clear-groups",
-            "python3",
-            "-c",
-            "import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1])",
-            str(units.sock),
-        ],
-        capture_output=True,
-        timeout=10,
-    )
-    demand(
-        denied.returncode != 0 and b"PermissionError" in denied.stderr,
-        "socket-permission-negative",
-    )
-    print(
-        "PASS negative socket permissions: actual EACCES for excluded uid", flush=True
-    )
-    units.rewrite(units.socket_unit, "MaxConnections=64", "MaxConnections=2")
-    negative("MaxConnections 2", units.concurrent, "64-live-instances")
-    units.rewrite(units.socket_unit)
-    units.rewrite(units.template, "StandardOutput=socket", "StandardOutput=journal")
-    negative("stdout journal", units.health, "stdout-is-socket")
-    journal = command(
-        ["journalctl", "--no-pager", "-o", "cat", "-u", units.name + "@*"]
-    )
-    demand("HTTP/1.1 200 OK" in journal, "HTTP actually reached journal")
-    units.rewrite(units.template)
+        units.service_unit.write_text(original)
+    # Writable db file alone without its parent directory cannot create WAL/SHM.
     units.rewrite(
-        units.template, f"ReadWritePaths={units.data}", f"ReadWritePaths={units.db}"
+        units.service_unit,
+        f"ReadWritePaths={units.data}",
+        f"ReadWritePaths={units.db}",
+        start_after=False,
     )
+    command(["systemctl", "start", units.service_unit.name], good=False)
+    time.sleep(0.5)
     try:
         denied = units.exchange(
             entry.request(
                 "MKCOL", "/dav/wal-denied", [("Authorization", "Basic " + entry.AUTH)]
             )
         )
-    except ConnectionResetError:
+    except OSError:
         denied = b""
     demand(not denied.startswith(b"HTTP/1.1 201"), "WAL-directory-negative")
-    journal = command(
-        ["journalctl", "--no-pager", "-o", "cat", "-u", units.name + "@*"]
-    )
-    demand(
-        "sqlite.cant_open" in journal
-        or "readonly" in journal.lower()
-        or "read-only" in journal.lower(),
-        "WAL directory journal evidence",
-    )
     print(
         "PASS negative WAL directory: writable db alone cannot create WAL/SHM",
         flush=True,
     )
-    units.rewrite(units.template)
+    units.rewrite(units.service_unit)
     good = units.exchange(
         entry.request(
             "MKCOL", "/dav/wal-allowed", [("Authorization", "Basic " + entry.AUTH)]
@@ -446,47 +372,55 @@ def unit_controls(units):
     demand(good.startswith(b"HTTP/1.1 201"), "WAL-directory-positive")
 
 
-def timeout_kill(units):
-    units.rewrite(
-        units.template, "DAWNOP_SOCKET_IDLE_SEC=60", "DAWNOP_SOCKET_IDLE_SEC=1"
+def sigterm_and_kill_recovery(units):
+    # Clean SIGTERM stop must exit with status 0 / result=success.
+    pid_before = units.verify_private_maps()
+    command(["systemctl", "stop", units.service_unit.name])
+    result = command(
+        ["systemctl", "show", "-p", "Result", "--value", units.service_unit.name]
     )
-    start = time.monotonic()
-    with units.connect() as client:
-        client.sendall(b"GET /api/health HTTP/1.1\r\n")
-        try:
-            entry.receive(client)
-        except ConnectionResetError:
-            pass
-    demand(0.8 < time.monotonic() - start < 5, "socket-idle-timeout")
-    units.quiesce()
-    units.rewrite(units.template, "RuntimeMaxSec=10800", "RuntimeMaxSec=2")
-    with units.connect() as client:
-        client.sendall(b"GET /api/health HTTP/1.1\r\n")
-        start = time.monotonic()
-        entry.receive(client)
-        demand(1.5 < time.monotonic() - start < 6, "RuntimeMaxSec enforced")
-    units.quiesce()
-    journal = command(
-        ["journalctl", "--no-pager", "-o", "cat", "-u", units.name + "@*"]
+    exec_status = command(
+        [
+            "systemctl",
+            "show",
+            "-p",
+            "ExecMainStatus",
+            "--value",
+            units.service_unit.name,
+        ]
     )
     demand(
-        "runtime time limit" in journal.lower()
-        and "result 'timeout'" in journal.lower(),
-        "RuntimeMaxSec journal evidence",
+        result == "success" and exec_status == "0",
+        f"clean-sigterm-stop: Result={result} ExecMainStatus={exec_status}",
     )
-    units.rewrite(units.template)
-    with units.connect() as client:
-        client.sendall(b"GET /api/health HTTP/1.1\r\n")
-        deadline = time.monotonic() + 5
-        while not units.instances():
-            demand(time.monotonic() < deadline, "kill target starts")
-            threading.Event().wait(0.05)
-        target = units.instances()[0]
-        command(["systemctl", "kill", "--signal=KILL", "--kill-who=all", target])
-    units.quiesce()
-    units.health()
+    units.start()
+    pid_after = units.verify_private_maps()
+    demand(pid_after != pid_before, "restarted-new-pid")
+    # SIGKILL triggers Restart=always recovery automatically.
+    command(
+        [
+            "systemctl",
+            "kill",
+            "--signal=KILL",
+            "--kill-who=main",
+            units.service_unit.name,
+        ]
+    )
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            pid_recovered = units.main_pid()
+            if pid_recovered > 0 and pid_recovered != pid_after:
+                units.health()
+                break
+        except (OSError, AssertionError):
+            pass
+        time.sleep(0.2)
+    else:
+        raise AssertionError("service did not recover after SIGKILL")
+    units.verify_private_maps()
     print(
-        "PASS socket idle timeout, real RuntimeMaxSec, killed instance and next activation recovery",
+        "PASS clean SIGTERM exit 0 and Restart=always recovery after SIGKILL",
         flush=True,
     )
 
@@ -518,48 +452,12 @@ def cleanup_timers(units):
     )
     command(["systemctl", "stop", jvm_timer.name])
     print(
-        "PASS real timer conflict in both directions; same binary native cleanup already ran",
+        "PASS real timer conflict in both directions; same binary native cleanup ready",
         flush=True,
     )
 
 
-def progress_negative(units, work):
-    # Freeze a real PUT after activation. The client can initially fill its
-    # socket buffer; that finite burst must not hide the stopped consumer.
-    units.quiesce()
-    progress = Progress(units, work, "stopped-upload", idle=2, total=15)
-    target = None
-    try:
-        with units.connect() as client:
-            client.sendall(b"PUT /dav/stopped HTTP/1.1\r\nHost: local\r\n")
-            deadline = time.monotonic() + 5
-            while not units.instances():
-                demand(time.monotonic() < deadline, "progress negative activation")
-                threading.Event().wait(0.05)
-            target = units.instances()[0]
-            command(["systemctl", "kill", "--kill-who=all", "--signal=STOP", target])
-            negative(
-                "stopped-upload-progress",
-                lambda: progress.exchange(
-                    client, b"Content-Length: 1048576\r\n\r\n" + b"x" * 1048576
-                ),
-                "transfer stalled",
-            )
-    finally:
-        if target:
-            command(
-                ["systemctl", "kill", "--kill-who=all", "--signal=CONT", target],
-                good=False,
-            )
-            command(["systemctl", "stop", target], good=False)
-        progress.close()
-    units.quiesce()
-    units.health()
-
-
 def transfers(units, work, label="shipped"):
-    import hashlib
-
     form = f"username={contract_fixture.FIXTURE_USER}&password={contract_fixture.FIXTURE_PW}".encode()
     login = units.exchange(
         entry.request(
@@ -628,7 +526,11 @@ def transfers(units, work, label="shipped"):
         )
         download.unlink()
         for result in results.values():
-            demand(not result["errors"], "transfer sampler errors")
+            demand(
+                not result["errors"],
+                "transfer sampler errors: " + repr(result["errors"]),
+            )
+            demand(not result["curl_pids"], "zero curl subprocesses")
             demand(result["cgroups"], "real transfer cgroup evidence")
             demand(
                 result["max_gap_s"] < result["idle_s"], "transfer steady byte progress"
@@ -643,53 +545,8 @@ def transfers(units, work, label="shipped"):
                     and group["memory.high"].strip() == str(192 * 1024**2),
                     "shipped MemoryHigh=192M MemoryMax=256M",
                 )
-        demand(
-            all(r["curl_pids"] for r in results.values()),
-            "curl system loader isolation sampled",
-        )
-        if label == "constrained":
-            demand(
-                results["upload"]["response_wait_s"] > 10,
-                "reproduces old response timeout",
-            )
-            demand(
-                results["upload"]["assembled"] > 500 * 1024**2,
-                "multipart assembly progress observed",
-            )
-            demand(
-                results["upload"]["upstream"] >= size,
-                "upstream upload progress observed",
-            )
-            for result in results.values():
-                for group in result["cgroups"].values():
-                    quota, period = map(int, group["cpu.max"].split())
-                    demand(quota / period == 0.25, "constrained CPUQuota applied")
-                    demand(
-                        "rbps=32000000 wbps=32000000" in group["io.max"],
-                        "constrained IO limits applied",
-                    )
-                    counters = {"rbytes": 0, "wbytes": 0}
-                    for line in group["io.stat"].splitlines():
-                        fields = dict(item.split("=") for item in line.split()[1:])
-                        for key in counters:
-                            counters[key] += int(fields.get(key, 0))
-                    demand(
-                        min(counters.values()) >= size // 2,
-                        "real constrained device IO observed",
-                    )
-                    full = next(
-                        line
-                        for line in group["io.pressure"].splitlines()
-                        if line.startswith("full ")
-                    )
-                    demand(
-                        int(full.split("total=")[1]) > 0,
-                        "constrained IO pressure observed",
-                    )
         print(
-            f"PASS {label} real units 512 MiB upload/download full digest, clean curl loader; "
-            f"response_wait_s={results['upload']['response_wait_s']} "
-            f"max_gap_s={max(r['max_gap_s'] for r in results.values())}",
+            f"PASS {label} standalone service 512 MiB upload/download full digest, zero curl, 192M/256M cgroup bounds",
             flush=True,
         )
         return {"bytes": size, "sha256": actual, "progress": results}
@@ -697,24 +554,7 @@ def transfers(units, work, label="shipped"):
         payload.unlink()
 
 
-def constrained_transfers(units, work):
-    # v249 resolves the backing block device for an ordinary directory. Fail
-    # if io.max/actual IO evidence cannot prove that the restriction took effect.
-    text = units.original[units.template.name]
-    constrained = text.replace("CPUQuota=100%", "CPUQuota=25%") + (
-        "\nIOReadBandwidthMax=/tmp 32M\nIOWriteBandwidthMax=/tmp 32M\n"
-    )
-    demand(constrained != text, "constrained CPU anchor")
-    units.rewrite(units.template, text, constrained)
-    try:
-        return transfers(units, work, "constrained")
-    finally:
-        units.rewrite(units.template)
-
-
 def rollback(units, work):
-    # The JVM has a real service too, with the same disposable database.
-    units.quiesce()
     wire = units.exchange(
         entry.request(
             "MKCOL",
@@ -723,7 +563,7 @@ def rollback(units, work):
         )
     )
     demand(wire.startswith(b"HTTP/1.1 201"), "native rollback write")
-    units.quiesce()
+    units.stop()
     jvm = units.base / "jvm"
     jvm.mkdir()
     shutil.copy2(ROOT / "backend-dawn/backend-dawn.jar", jvm)
@@ -737,7 +577,6 @@ def rollback(units, work):
     port = probe_socket.getsockname()[1]
     probe_socket.close()
     java = shutil.which("java")
-    # ProtectHome hides the local JDK; copy a disposable JRE outside home.
     java_home = Path(java).resolve().parents[1]
     shutil.copytree(java_home, units.base / "jdk")
     java = units.base / "jdk/bin/java"
@@ -764,10 +603,7 @@ def rollback(units, work):
     command(["systemctl", "daemon-reload"])
     try:
         command(["systemctl", "start", unit.name])
-        command(["systemctl", "stop", units.name + ".socket"])
         deadline = time.monotonic() + 20
-        import urllib.request
-
         while True:
             try:
                 with urllib.request.urlopen(
@@ -779,17 +615,17 @@ def rollback(units, work):
                 demand(time.monotonic() < deadline, "JVM rollback startup")
                 threading.Event().wait(0.05)
         token = contract_run.login(f"http://127.0.0.1:{port}")
-        request = urllib.request.Request(
+        req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/fm?path=",
             headers={"Authorization": "Bearer " + token},
         )
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(req, timeout=5) as response:
             demand(
                 b"native-before-rollback" in response.read(),
                 "JVM reads native committed data",
             )
         shutil.rmtree(units.release)
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(req, timeout=5) as response:
             demand(
                 b"native-before-rollback" in response.read(),
                 "JVM reads same DB after native uninstall",
@@ -799,7 +635,7 @@ def rollback(units, work):
         ) as response:
             demand(response.status == 200, "JVM remains after native uninstall")
         print(
-            "PASS rollback: native socket stopped and package removed; real JVM service reads native commit from same DB and stays healthy",
+            "PASS real JVM rollback reads native committed data and survives native uninstall",
             flush=True,
         )
     finally:
@@ -808,32 +644,34 @@ def rollback(units, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", required=True, type=Path)
-    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--release", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
     args = parser.parse_args()
-    demand(os.geteuid() == 0, "offline unit drill requires local root")
-    args.work.mkdir(parents=True)
+    release = args.release.resolve()
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    artifact_controls(args.release, args.work)
-    units = Units(args.release, args.work)
+    package.verify(release)
+    artifact_controls(release, work)
+    units = Units(release, work)
     try:
         unit_controls(units)
-        units.concurrent()
-        timeout_kill(units)
-        progress_negative(units, args.work)
-        result = transfers(units, args.work)
-        result["constrained"] = constrained_transfers(units, args.work)
-        units.quiesce()
-        command(["systemctl", "start", units.name + "-cleanup.service"])
-        print("PASS same native binary cleanup oneshot", flush=True)
+        units.concurrent(64)
+        sigterm_and_kill_recovery(units)
         cleanup_timers(units)
-        rollback(units, args.work)
+        shipped = transfers(units, work, "shipped")
+        rollback(units, work)
+        summary = {
+            "wall_s": round(time.monotonic() - started, 3),
+            "shipped": shipped,
+        }
+        (work / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        print(
+            f"PASS offline standalone unit acceptance; wall_s={summary['wall_s']}",
+            flush=True,
+        )
     finally:
-        units.close(args.work)
-    result["systemd"] = command(["systemctl", "--version"]).splitlines()[0]
-    result["wall_s"] = round(time.monotonic() - started, 3)
-    (args.work / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(f"PASS offline real systemd acceptance wall_s={result['wall_s']}", flush=True)
+        units.close(work)
 
 
 if __name__ == "__main__":

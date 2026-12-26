@@ -29,6 +29,7 @@ import contract_fixture
 import contract_qiniu
 import contract_qiniu_fake
 import contract_run
+import prepare_k2_sqlite
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -58,6 +59,7 @@ def member(n):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--native-binary", type=pathlib.Path)
     opts = parser.parse_args()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", opts.port))
@@ -84,11 +86,21 @@ def main():
         env.update(
             DAWNOP_ENV=str(work / "test.env"), TZ="UTC", NO_PROXY="*", no_proxy="*"
         )
-        command = [
-            shutil.which("java"),
-            "-jar",
-            str(ROOT / "backend-dawn/backend-dawn.jar"),
-        ]
+        if opts.native_binary is not None:
+            binary = opts.native_binary.resolve()
+            command = [str(binary)]
+            sqlite_dir = prepare_k2_sqlite.ensure_sqlite_dir(binary)
+            if sqlite_dir is not None:
+                existing = env.get("LD_LIBRARY_PATH", "")
+                env["LD_LIBRARY_PATH"] = (
+                    f"{sqlite_dir}:{existing}" if existing else str(sqlite_dir)
+                )
+        else:
+            command = [
+                shutil.which("java"),
+                "-jar",
+                str(ROOT / "backend-dawn/backend-dawn.jar"),
+            ]
         log = (work / "server.log").open("wb")
         base = f"http://127.0.0.1:{port}"
         proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -100,7 +112,9 @@ def main():
             fake.server_close()
             if proc.poll() is None:
                 proc.terminate()
-                proc.wait(timeout=10)
+                rc = proc.wait(timeout=15)
+                if opts.native_binary is not None and rc != 0:
+                    raise AssertionError(f"native daemon exited {rc} on SIGTERM")
             log.close()
 
 

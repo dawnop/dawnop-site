@@ -7,7 +7,7 @@ use site_core/representation_backfill.{Options, run, Document, serialize}
 use site_core/qiniu/creds.{Qiniu}
 use site_core/util/download_handoff.{configured}
 use db/native_sqlite.{with_database}
-use util/http_curl.{with_upstream, CurlConfig}
+use util/http_native.{with_upstream, HttpNativeConfig}
 use site_core/db/runtime.{DbConfig, with_db}
 use site_core/db/sql.{execute as execute_sql}
 use site_core/backup.{require_engine}
@@ -41,7 +41,8 @@ fn process(input: String) -> Result[Document, String] !io = {
     domain = required(m, "domain")?, expires = 3600, rs_host = required(m, "rs_host")?, up_host = required(m, "rs_host")?, fusion_host = "" }
   if not configured(q, q.domain) { return Err("invalid representation configuration") }
   let path = required(m, "db")?
-  let result: Result[Document, String] = with_database(path, "", false, db => process_db(db, q, options, required_or(m, "temp_parent")))?
+  let query_only = options.phase != "apply" && options.phase != "resume"
+  let result: Result[Document, String] = with_database(path, "", false, db => process_db(db, q, options, required_or(m, "temp_parent")), query_only = query_only)?
   result
 }
 
@@ -50,7 +51,7 @@ fn process_db(db: DbConfig, q: Qiniu, options: Options, temp: String) -> Result[
   if options.phase != "apply" && options.phase != "resume" {
     with_db(db, () => execute_sql("PRAGMA query_only=ON", []))?
   }
-  with_upstream(CurlConfig { temp_parent = temp }, () => run(db, q, options))
+  with_upstream(HttpNativeConfig { temp_parent = temp }, () => run(db, q, options))
 }
 
 fn required_or(m: Map[String, Document], name: String) -> String = str_or(m, name, "")

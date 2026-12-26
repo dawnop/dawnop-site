@@ -362,8 +362,12 @@ jobs:
       - uses: ./.github/actions/dawn-native-env
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: native single exchange wire resources and negative controls
+      - name: native standalone daemon wire resources and negative controls
         run: backend-dawn/scripts/native-entry/run.sh --work "${RUNNER_TEMP}/native-entry"
+      - name: native chat long polling and admission budgets
+        run: python3 backend-dawn/scripts/check-chat.py --native-binary "${RUNNER_TEMP}/native-entry/dawnop-native"
+      - name: native operational subcommands
+        run: python3 backend-dawn/scripts/ops-cli/run.py --native-binary "${RUNNER_TEMP}/native-entry/dawnop-native"
 
   # One leg per nginx: the distribution's stock binary, and the pinned 1.31.3
   # built from source (about 22 s of compile) that replicates every protocol

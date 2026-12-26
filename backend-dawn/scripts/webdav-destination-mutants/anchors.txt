@@ -20,4 +20,5 @@ backend-dawn/scripts/golden/edge.json
 backend-dawn/scripts/golden/qiniu.json
 backend-dawn/scripts/golden/read.json
 backend-dawn/scripts/golden/webdav.json
+backend-dawn/scripts/prepare_k2_sqlite.py
 backend-dawn/test/jvm/api/webdav.dawn

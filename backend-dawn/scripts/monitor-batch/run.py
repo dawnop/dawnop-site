@@ -41,8 +41,8 @@ def build(work, arm, backend=BACKEND):
         manifest = manifest.replace(
             "[deps]\n", f'[deps]\nsite_sqlite = "{backend / "app/native"}"\n'
         )
-        owner = "use site_sqlite/util/http_curl.{with_upstream, CurlConfig}"
-        body = "with_upstream(CurlConfig { temp_parent = argv[3] }, () => main_scenario(argv))"
+        owner = "use site_sqlite/util/http_native.{with_upstream, HttpNativeConfig}"
+        body = "with_upstream(HttpNativeConfig { temp_parent = argv[3] }, () => main_scenario(argv))"
         compiler = Path(run([ROOT / "scripts/fetch-dawn-native.sh"])[0].stdout.strip())
         artifact = work / "consumer"
     else:
@@ -123,19 +123,8 @@ def invoke(command, work, base, name, env, mode="", owner=None):
             "fake completion order must differ"
         )
     if work.name == "native":
-        rows = calls.read_text().splitlines()[before:]
-        expected = (
-            2
-            if name == "monitor" and mode not in ("domains-fail", "empty", "warm")
-            else 1
-        )
-        assert len(rows) == expected, ("one-curl-per-round", name, mode, rows)
-        for row in rows:
-            argv = json.loads(row)
-            assert argv[0] == "-q" and "--parallel" in argv
-            assert not any(
-                "http://" in arg or "https://" in arg or "secret" in arg for arg in argv
-            ), "private-curl-argv"
+        rows = calls.read_text().splitlines()[before:] if calls.exists() else []
+        assert len(rows) == 0, ("native-no-curl", name, mode, rows)
     payload = json.loads(result.stdout)
     ok(
         f"{work.name} {name} {mode}: process_wall_s={wall:.3f}"
@@ -158,15 +147,15 @@ def mutate(work, relative, old, new):
 
 
 def controls(work, base, env):
-    native = "app/native/src/util/http_curl.dawn"
+    native = "app/native/src/util/http_native.dawn"
     jvm = "app/jvm/src/util/http_jvm.dawn"
     cases = [
         (
             "serial",
             "native",
             native,
-            '"--parallel", "--parallel-immediate", ',
-            "",
+            "const BATCH_CONCURRENCY: Int = 16",
+            "const BATCH_CONCURRENCY: Int = 1",
             "parallel",
             "parallel-wall",
         ),
@@ -174,8 +163,8 @@ def controls(work, base, env):
             "completion-order",
             "native",
             native,
-            'let lines = filter(str.split(metadata, "\\n"), line => str.starts_with(line, to_string(item.index) ++ "\\t"))',
-            'let lines = [str.split(metadata, "\\n")[item.index]]',
+            "let r = raw_replies[entry.valid_index]",
+            "let r = raw_replies[len(raw_replies) - 1 - entry.valid_index]",
             "order",
             "completion-ID",
         ),
@@ -183,8 +172,8 @@ def controls(work, base, env):
             "drop-error",
             "native",
             native,
-            "elapsed_ms = duration, error = error",
-            "elapsed_ms = duration, error = if code == 28 { error } else { None }",
+            "error = Some(map_err(e)),",
+            "error = if code == 28 { Some(map_err(e)) } else { None },",
             "mixed",
             "item-error",
         ),
@@ -192,8 +181,8 @@ def controls(work, base, env):
             "drop-timeout",
             "native",
             native,
-            "elapsed_ms = duration, error = error",
-            "elapsed_ms = duration, error = if code == 28 { None } else { error }",
+            "error = Some(map_err(e)),",
+            "error = if code == 28 { None } else { Some(map_err(e)) },",
             "mixed",
             "item-timeout",
         ),

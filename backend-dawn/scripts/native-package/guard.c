@@ -4,9 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <unistd.h>
 #include "package_pin.h"
 
@@ -67,19 +65,9 @@ __attribute__((constructor)) static void package_start(int argc, char **argv, ch
     if (prepare(db, "SELECT simple_query('编译器')", -1, &stmt, NULL) || step(stmt) != 100 || !strstr((const char *)text(stmt, 0), "编")) refuse("simple query probe");
     finalize(stmt);
     if (close_db(db)) refuse("memory probe close");
-    /* No loader path is exported: curl starts with its normal system dependencies. */
+    /* Never export loader paths to any child process. */
     unsetenv("LD_LIBRARY_PATH");
     unsetenv("LD_PRELOAD");
     unsetenv("LD_AUDIT");
-    const char *idle = getenv("DAWNOP_SOCKET_IDLE_SEC");
-    long seconds = idle ? 0 : 60;
-    if (idle) for (const char *p = idle; *p; ++p) {
-        if (*p < '0' || *p > '9' || seconds > 3600) refuse("socket idle timeout");
-        seconds = seconds * 10 + *p - '0';
-    }
-    if (seconds < 1 || seconds > 3600) refuse("socket idle timeout");
-    struct timeval timeout = { .tv_sec = seconds, .tv_usec = 0 };
-    if (setsockopt(0, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) && isatty(0)) refuse("socket input");
-    (void)setsockopt(1, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     if (argc == 2 && !strcmp(argv[1], "--engine-info")) exit(0);
 }

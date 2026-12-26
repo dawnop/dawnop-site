@@ -333,9 +333,9 @@ def main():
             flush=True,
         )
     for tag, proof in summary["native"]["no_jvm"].items():
-        assert proof["jvm"] == 0
+        assert proof["jvm"] == 0 and proof.get("curl", 0) == 0
         print(
-            f"PASS native no JVM {tag}: {proof['processes']} processes, {proof['exec_attempts']} traced exec attempts, curl only PATH",
+            f"PASS native no JVM/curl {tag}: {proof['processes']} processes, {proof['exec_attempts']} traced exec attempts, {proof['path']}",
             flush=True,
         )
     for count in ("0", "1"):

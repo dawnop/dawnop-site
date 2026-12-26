@@ -1,4 +1,4 @@
-"""Install a verified native candidate without changing traffic or the JVM."""
+"""Install or roll back the standalone native Dawn release."""
 
 import argparse
 import hashlib
@@ -13,12 +13,18 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
 APP = Path("/opt/dawnop-dawn/native")
 REPO = "dawnop/dawnop-site"
 PROXY_KEYS = "http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY".split()
+LEGACY_FILES = (
+    Path("/etc/systemd/system/dawnop-native.socket"),
+    Path("/etc/systemd/system/dawnop-native@.service"),
+    Path("/etc/tmpfiles.d/dawnop-native.conf"),
+)
 
 
 def download_proxy():
@@ -179,33 +185,40 @@ def atomic_link(target, destination):
     pending.replace(destination)
 
 
-def active_instances():
-    units = command(
-        [
-            "systemctl",
-            "list-units",
-            "--state=active,activating,deactivating",
-            "--plain",
-            "--no-legend",
-            "dawnop-native@*.service",
-        ]
+def service_port(unit_path):
+    text = unit_path.read_text()
+    match = re.search(r"(?m)^Environment=DAWN_PORT=(\d+)\s*$", text)
+    return int(match.group(1)) if match else 8001
+
+
+def wait_local_health(port, timeout_s=15.0):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"http://127.0.0.1:{port}/api/health"
+    deadline = time.monotonic() + timeout_s
+    last_error = "no response"
+    while time.monotonic() < deadline:
+        try:
+            with opener.open(url, timeout=2) as response:
+                if response.status == 200:
+                    return
+                last_error = f"HTTP {response.status}"
+        except OSError as error:
+            last_error = str(error)
+        time.sleep(0.25)
+    raise ValueError(
+        f"native daemon failed loopback health check on :{port}: {last_error}"
     )
-    if units:
-        raise ValueError("drain existing native exchanges before changing releases")
 
 
 def install(release, sha):
     verifier(release, sha)
-    if not shutil.which("curl") or not command(["systemctl", "--version"]).startswith(
-        "systemd "
-    ):
+    if not command(["systemctl", "--version"]).startswith("systemd "):
         raise ValueError("missing platform dependencies")
     version = int(command(["systemctl", "--version"]).split()[1])
     if version < 249:
         raise ValueError("systemd 249 or newer required")
     if shutil.disk_usage("/tmp").free < 8 * 1024**3:
         raise ValueError("at least 8 GiB staging space required")
-    active_instances()
     APP.mkdir(parents=True, exist_ok=True)
     dest = APP / "releases" / sha
     dest.parent.mkdir(exist_ok=True)
@@ -230,42 +243,46 @@ def install(release, sha):
     command([dest / "dawnop-native", "--engine-info"])
     current = APP / "current"
     old = current.resolve() if current.exists() else None
-    # Stop acceptance before the final no-instance check, closing the race.
     was_active = (
         subprocess.run(
-            ["systemctl", "is-active", "--quiet", "dawnop-native.socket"]
+            ["systemctl", "is-active", "--quiet", "dawnop-native.service"]
         ).returncode
         == 0
     )
-    if was_active:
-        command(["systemctl", "stop", "dawnop-native.socket"])
     units = [
         p
         for p in (dest / "deploy").iterdir()
-        if p.suffix in {".socket", ".service", ".timer", ".slice"}
+        if p.suffix in {".service", ".timer", ".slice"}
     ]
     system_files = [Path("/etc/systemd/system") / p.name for p in units]
-    system_files.append(Path("/etc/tmpfiles.d/dawnop-native.conf"))
-    saved = {p: p.read_bytes() if p.exists() else None for p in system_files}
+    saved = {
+        p: p.read_bytes() if p.exists() else None
+        for p in (*system_files, *LEGACY_FILES)
+    }
+    port = service_port(dest / "deploy/dawnop-native.service")
     try:
-        active_instances()
+        # Stop any legacy socket activation unit left from earlier candidates.
+        subprocess.run(
+            ["systemctl", "disable", "--now", "dawnop-native.socket"],
+            capture_output=True,
+            timeout=30,
+        )
+        for legacy in LEGACY_FILES:
+            legacy.unlink(missing_ok=True)
         atomic_link(dest, current)
         command(["systemd-analyze", "verify", *units])
         for unit in units:
             shutil.copy2(unit, Path("/etc/systemd/system") / unit.name)
-        shutil.copy2(
-            dest / "deploy/dawnop-native.tmpfiles.conf",
-            "/etc/tmpfiles.d/dawnop-native.conf",
-        )
-        command(["systemd-tmpfiles", "--create", "/etc/tmpfiles.d/dawnop-native.conf"])
         command(["systemctl", "daemon-reload"])
-        # Candidate installation always leaves cleanup with the existing JVM.
+        # Candidate installation always leaves cleanup with the existing JVM unless switched.
         command(["systemctl", "disable", "--now", "dawnop-native-cleanup.timer"])
         command(["systemctl", "enable", "--now", "dawnop-paste-cleanup.timer"])
-        command(["systemctl", "enable", "--now", "dawnop-native.socket"])
+        command(["systemctl", "enable", "dawnop-native.service"])
+        command(["systemctl", "restart", "dawnop-native.service"])
+        wait_local_health(port)
     except BaseException:
         subprocess.run(
-            ["systemctl", "stop", "dawnop-native.socket"],
+            ["systemctl", "stop", "dawnop-native.service"],
             capture_output=True,
             timeout=30,
         )
@@ -280,11 +297,11 @@ def install(release, sha):
                 path.write_bytes(content)
         command(["systemctl", "daemon-reload"])
         if was_active:
-            command(["systemctl", "start", "dawnop-native.socket"])
+            command(["systemctl", "restart", "dawnop-native.service"])
         raise
     if old and old != dest:
         atomic_link(old, APP / ".prev")
-    print(f"Installed native candidate {sha}; JVM and nginx traffic unchanged")
+    print(f"Installed standalone native release {sha}; loopback :{port}/api/health OK")
     print(f"Undo: python3 {dest}/deploy/deploy_native.py --sha {sha} --undo")
 
 
@@ -298,7 +315,6 @@ def main():
     if os.geteuid() or not re.fullmatch(r"[0-9a-f]{40}", args.sha):
         raise ValueError("root and an explicit complete SHA required")
     if args.undo:
-        active_instances()
         previous = APP / ".prev"
         if not previous.exists():
             command(
@@ -306,11 +322,11 @@ def main():
                     "systemctl",
                     "disable",
                     "--now",
-                    "dawnop-native.socket",
+                    "dawnop-native.service",
                     "dawnop-native-cleanup.timer",
                 ]
             )
-            print("First candidate removed; existing JVM remains the traffic owner")
+            print("Native release disabled; previous traffic owner unchanged")
             return
         release = previous.resolve()
         sha = json.loads((release / "manifest.json").read_text())["commit"]

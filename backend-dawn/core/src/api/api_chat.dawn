@@ -136,7 +136,7 @@ const GAP_ROWS: Int = 500
 const AFTER_ROWS: Int = 100
 const FIRST_PAGE: Int = 50
 
-type Page = { items: List[repo_chat.Message], cursor: Int, more: Bool, more_before: Bool, reset: Bool, gap: Bool }
+pub type Page = { items: List[repo_chat.Message], cursor: Int, more: Bool, more_before: Bool, reset: Bool, gap: Bool }
 
 fn latest_page(room: Room, limit: Int, reset: Bool, gap: Bool, cursor: Int) -> Result[Page, String] !Db !io = {
   let items = repo_chat.recent(room.id, limit)?
@@ -190,14 +190,14 @@ fn guarded_read(secret: String, token: String, clock: fn() -> Int !io, load: fn(
 
 ## Waiting at the end of an incremental read: the pause that merges a burst of
 ## messages into one answer, and what a client is told when waiting was refused.
-const COALESCE_MS: Int = 150
-const REFUSED_RETRY_MS: Int = 5000
+pub const COALESCE_MS: Int = 150
+pub const REFUSED_RETRY_MS: Int = 5000
 
-type Polled = { room: Room, page: Page, waited: Bool, retry_ms: Int }
+pub type Polled = { room: Room, page: Page, waited: Bool, retry_ms: Int }
 
 # Is there anything the client does not have yet? A moved cursor with no rows
 # (the room was locked or renamed) counts: the room object rides every answer.
-fn news(p: Page, after: Int) -> Bool = len(p.items) > 0 || p.more || p.reset || p.gap || p.cursor > after
+pub fn news(p: Page, after: Int) -> Bool = len(p.items) > 0 || p.more || p.reset || p.gap || p.cursor > after
 
 ## The long poll. `read` loads the room and its page from scratch each time it is
 ## called (None: the room is gone); it is the only thing that touches the database,
@@ -230,7 +230,21 @@ fn poll(hub: ChatHub, source: String, room_id: Int, after: Int, wait_ms: Int, ma
 
 fn pause_real(ms: Int) -> Unit !io = io.with_clock_real(() => sleep_ms(ms))
 
-fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
+pub type MessagesQuery = {
+  room: Room,
+  conf: Map[String, Int],
+  token: String,
+  limit: Int,
+  before: Int,
+  after: Int,
+  has_after: Bool,
+  source: String,
+  wait_ms: Int,
+  max_total: Int,
+  max_each: Int,
+}
+
+pub fn prepare_messages(a: Auth, req: Request) -> Result[MessagesQuery, HttpError] !io = {
   let slug = fenced(param(req, "slug"))?
   let limit = fenced(query_int_bounded(req, "limit", 50, 1, 100, fmt = fastapi_errors()))?
   let before = fenced(query_int_bounded(req, "before", 0, 1, 9000000000000000000, fmt = fastapi_errors()))?
@@ -244,8 +258,25 @@ fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
   let waits = has_after && wait > 0
   let source = if waits { source_of(req)? } else { "" }
   let wait_s = if wait < repo_chat.setting(conf, "max_wait_s") { wait } else { repo_chat.setting(conf, "max_wait_s") }
-  let read = guarded_read(a.secret, token, system_s, () => db(a, () => load_page(room.id, limit, before, after, has_after)))
-  let got = poll(hub, source, room.id, after, if waits { wait_s * 1000 } else { 0 }, repo_chat.setting(conf, "max_waiters"), repo_chat.setting(conf, "max_waiters_per_source"), read, pause_real)?
+  Ok(MessagesQuery {
+    room = room,
+    conf = conf,
+    token = token,
+    limit = limit,
+    before = before,
+    after = after,
+    has_after = has_after,
+    source = source,
+    wait_ms = if waits { wait_s * 1000 } else { 0 },
+    max_total = repo_chat.setting(conf, "max_waiters"),
+    max_each = repo_chat.setting(conf, "max_waiters_per_source"),
+  })
+}
+
+pub fn read_messages_page(a: Auth, q: MessagesQuery) -> Result[Option[(Room, Page)], HttpError] !io =
+  guarded_read(a.secret, q.token, system_s, () => db(a, () => load_page(q.room.id, q.limit, q.before, q.after, q.has_after)))()
+
+pub fn render_messages(a: Auth, conf: Map[String, Int], got: Option[Polled]) -> Result[Response, HttpError] !io =
   match got {
     None -> Err(refusal(chat.gated()))
     Some(g) -> {
@@ -261,6 +292,12 @@ fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
       ])))
     }
   }
+
+fn messages(a: Auth, hub: ChatHub) -> Handler = req => {
+  let q = prepare_messages(a, req)?
+  let read = () => read_messages_page(a, q)
+  let got = poll(hub, q.source, q.room.id, q.after, q.wait_ms, q.max_total, q.max_each, read, pause_real)?
+  render_messages(a, q.conf, got)
 }
 
 const MAX_ATT_IDS: Int = 50
