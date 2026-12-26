@@ -15,14 +15,15 @@ use std/io
 # themselves are in svc/net; this file is parsing and wire shapes.
 use std/map
 use std/str
-use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, with_header, body_text, headers_all}
+use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, with_header}
 use web/router.{Route, route_get, route_post}
-use json/value.{Json, JNull, JInt, JStr, JArr}
+use json/value.{Json, JNull, JArr}
 use util/clock.{system_s}
 use util/jsonx.{obj, jstr, jint, jbool, jdatetime}
-use util/jsonread.{body_obj}
+use util/jsonread.{json_map, req_int, req_str, opt_int_or}
 use util/errkind.{KConflict, split_kind}
-use svc/auth.{Auth, guarded}
+use api/api_util.{single_header}
+use svc/auth.{Auth, guard_routes}
 use repo/repo_net.{NetToken, NetRemoteRow}
 use util/tailcat.{TcConfig, remote_configured}
 use svc/net.{Refusal, NotFound, Gone, Invalid, Unprocessable, Unavailable, NetErr, Refused, Failed, NetStatus, NetSpec,
@@ -106,38 +107,10 @@ fn serving_if(ok: Bool, off: String, req: Request, body: fn(Request) -> Result[R
     })
   }
 
-fn body_map(req: Request) -> Result[Map[String, Json], HttpError] !io =
-  match body_obj(body_text(req)?) {
-    Ok(m) -> Ok(m)
-    Err(e) -> Err(http_error(422, e))
-  }
-
-fn req_int(m: Map[String, Json], key: String) -> Result[Int, HttpError] =
-  match map.get(m, key) {
-    Some(JInt(n)) -> Ok(n)
-    _ -> Err(http_error(422, "${key} 必须是整数"))
-  }
-
-fn req_str(m: Map[String, Json], key: String) -> Result[String, HttpError] =
-  match map.get(m, key) {
-    Some(JStr(s)) -> Ok(s)
-    _ -> Err(http_error(422, "${key} 必须是字符串"))
-  }
-
-# An optional integer: absent or null takes the default, anything but an
-# integer literal is a 422 (1.5 or "20" is not a count).
-fn opt_int_or(m: Map[String, Json], key: String, dflt: Int) -> Result[Int, HttpError] =
-  match map.get(m, key) {
-    None | Some(JNull) -> Ok(dflt)
-    Some(JInt(n)) -> Ok(n)
-    _ -> Err(http_error(422, "${key} 必须是整数"))
-  }
-
 fn opt_str_or(m: Map[String, Json], key: String, dflt: String) -> Result[String, HttpError] =
   match map.get(m, key) {
     None | Some(JNull) -> Ok(dflt)
-    Some(JStr(s)) -> Ok(s)
-    _ -> Err(http_error(422, "${key} 必须是字符串"))
+    _ -> req_str(m, key)
   }
 
 # ---- the code holder's door ----
@@ -147,11 +120,7 @@ fn opt_str_or(m: Map[String, Json], key: String, dflt: String) -> Result[String,
 # somewhere else learns nothing more than that it is not here. Two copies of the
 # header are a malformed request, not a choice to make.
 fn net_token(req: Request) -> Result[String, HttpError] =
-  match headers_all(req, "x-net-token") {
-    [] -> Ok("")
-    [t] -> Ok(t)
-    _ -> Err(http_error(400, "X-Net-Token 只能出现一次"))
-  }
+  single_header(req, "x-net-token", "X-Net-Token 只能出现一次")
 
 # ---- the admin's door ----
 
@@ -172,43 +141,40 @@ fn token_json(t: NetToken, status: NetStatus) -> Json =
 ## Omitted fields take the global settings.
 pub fn create_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
-  guarded(a, req, () =>
-      serving_codes(tc, req, r => {
-        let m = body_map(r)?
-        let dflt_exp = lift(default_expires_s(a))?
-        let dflt_uses = lift(default_max_uses(a))?
-        let s = NetSpec {
-          note = opt_str_or(m, "note", "")?,
-          expires_in_s = opt_int_or(m, "expires_in_s", dflt_exp)?,
-          max_uses = opt_int_or(m, "max_uses", dflt_uses)?,
-        }
-        let t = lift(create_token(a, s))?
-        let now = system_s()
-        Ok(json_response(201, token_json(t, status_of(t, now))))
-      }))
+  serving_codes(tc, req, r => {
+    let m = json_map(r)?
+    let dflt_exp = lift(default_expires_s(a))?
+    let dflt_uses = lift(default_max_uses(a))?
+    let s = NetSpec {
+      note = opt_str_or(m, "note", "")?,
+      expires_in_s = opt_int_or(m, "expires_in_s", dflt_exp)?,
+      max_uses = opt_int_or(m, "max_uses", dflt_uses)?,
+    }
+    let t = lift(create_token(a, s))?
+    let now = system_s()
+    Ok(json_response(201, token_json(t, status_of(t, now))))
+  })
 
 ## GET /api/net/tokens: every code with its state, newest first.
 pub fn list_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
-  guarded(a, req, () =>
-      serving_codes(tc, req, _r => {
-        let rows = lift(list_all(a))?
-        Ok(json_ok(obj([("items", JArr(map(rows, pair => {
-          let (t, status) = pair
-          token_json(t, status)
-        })))])))
-      }))
+  serving_codes(tc, req, _r => {
+    let rows = lift(list_all(a))?
+    Ok(json_ok(obj([("items", JArr(map(rows, pair => {
+      let (t, status) = pair
+      token_json(t, status)
+    })))])))
+  })
 
 ## POST /api/net/tokens/revoke {id}.
 pub fn revoke_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
-  guarded(a, req, () =>
-      serving_codes(tc, req, r => {
-        let m = body_map(r)?
-        let id = req_int(m, "id")?
-        let _x = lift(revoke(a, id))?
-        Ok(json_ok(obj([("ok", jbool(true))])))
-      }))
+  serving_codes(tc, req, r => {
+    let m = json_map(r)?
+    let id = req_int(m, "id")?
+    let _x = lift(revoke(a, id))?
+    Ok(json_ok(obj([("ok", jbool(true))])))
+  })
 
 # ---- remote sessions: the publisher's and the looker's door ----
 #
@@ -244,7 +210,7 @@ pub fn remote_register_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
   serving_remote(tc, req, r => {
     let token = net_token(r)?
-    let m = body_map(r)?
+    let m = json_map(r)?
     let name = req_str(m, "name")?
     let address = req_str(m, "address")?
     let host_key = opt_str_or(m, "host_key", "")?
@@ -263,7 +229,7 @@ pub fn remote_heartbeat_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
   serving_remote(tc, req, r => {
     let token = net_token(r)?
-    let m = body_map(r)?
+    let m = json_map(r)?
     let remote_id = req_str(m, "remote_id")?
     let _now = lift_public(heartbeat_remote(a, token, remote_id))?
     Ok(json_ok(obj([("ok", jbool(true)), ("heartbeat_s", jint(HEARTBEAT_S))])))
@@ -274,7 +240,7 @@ pub fn remote_close_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
   serving_remote(tc, req, r => {
     let token = net_token(r)?
-    let m = body_map(r)?
+    let m = json_map(r)?
     let remote_id = req_str(m, "remote_id")?
     let _x = lift_public(close_remote(a, token, remote_id))?
     Ok(json_ok(obj([("ok", jbool(true))])))
@@ -314,35 +280,35 @@ fn remote_json(row: NetRemoteRow, now: Int) -> Json = {
 ## part of the answer.
 pub fn remotes_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
-  guarded(a, req, () =>
-      serving_remote(tc, req, _r => {
-        let rows = lift(remotes(a))?
-        let now = system_s()
-        Ok(json_ok(obj([("items", JArr(map(rows, x => remote_json(x, now))))])))
-      }))
+  serving_remote(tc, req, _r => {
+    let rows = lift(remotes(a))?
+    let now = system_s()
+    Ok(json_ok(obj([("items", JArr(map(rows, x => remote_json(x, now))))])))
+  })
 
 ## POST /api/net/remotes/close {id}: force a session closed. Its next heartbeat
 ## is a 410.
 pub fn remotes_close_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
-  guarded(a, req, () =>
-      serving_remote(tc, req, r => {
-        let m = body_map(r)?
-        let id = req_int(m, "id")?
-        let _x = lift(force_close_remote(a, id))?
-        Ok(json_ok(obj([("ok", jbool(true))])))
-      }))
+  serving_remote(tc, req, r => {
+    let m = json_map(r)?
+    let id = req_int(m, "id")?
+    let _x = lift(force_close_remote(a, id))?
+    Ok(json_ok(obj([("ok", jbool(true))])))
+  })
 
 pub fn routes(a: Auth, tc: TcConfig) -> List[Route] =
-  [
+  guard_routes(a, [
     route_get("/api/net/tokens", list_ep(a, tc)),
     route_post("/api/net/tokens", create_ep(a, tc)),
     route_post("/api/net/tokens/revoke", revoke_ep(a, tc)),
+  ]) ++ [
     route_get("/api/net/remote/config", remote_config_ep(a, tc)),
     route_post("/api/net/remote/register", remote_register_ep(a, tc)),
     route_post("/api/net/remote/heartbeat", remote_heartbeat_ep(a, tc)),
     route_post("/api/net/remote/close", remote_close_ep(a, tc)),
     route_get("/api/net/remote/lookup", remote_lookup_ep(a, tc)),
+  ] ++ guard_routes(a, [
     route_get("/api/net/remotes", remotes_ep(a, tc)),
     route_post("/api/net/remotes/close", remotes_close_ep(a, tc)),
-  ]
+  ])

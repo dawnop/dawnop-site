@@ -5,10 +5,11 @@ use std/str
 use std/io.{eprintln, with_random_real, random_bytes}
 use std/bytes
 use std/map
-use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, opt_param_int, query, query_int_bounded}
+use web/types.{Request, Response, HttpError, Handler, http_error, json_ok, json_response, opt_param_int, query}
 use web/router.{Route, route_get, route_post, route_put, body_limit}
-use json/value.{Json, JStr, JInt, JArr, JBool, JNull}
-use util/jsonx.{obj, jint, jbool, jopt_int, fastapi_errors, paginated}
+use json/value.{Json, JStr, JInt, JArr, JNull}
+use util/jsonx.{obj, jint, jbool, jopt_int, paginated}
+use util/jsonread.{opt_str_strict, opt_int_strict, opt_bool_strict, decode_int_list}
 use util/clock.{system_s}
 use util/chat_hub.{ChatHub}
 use util/chat_token
@@ -18,7 +19,8 @@ use util/http_runtime.{HttpCell, with_upstream}
 use util/errkind.{KUpstream, KTimeout, split_kind}
 use repo/repo_chat_att
 use repo/repo_chat_att.{Att, Filter}
-use svc/auth.{Auth, guarded}
+use api/api_util.{qint}
+use svc/auth.{Auth, guard_routes}
 use svc/chat_admin
 use svc/chat
 use svc/chat_attach
@@ -28,12 +30,12 @@ use api/api_chat.{db, json_body, refusal}
 
 fn bad(msg: String) -> HttpError = http_error(422, msg)
 
-fn int_list(ids: List[Json]) -> Result[List[Int], HttpError] = {
-  let xs: List[Result[Int, HttpError]] = map(ids, j => match j { JInt(n) -> Ok(n)
-    _ -> Err(bad("ids 必须是整数数组")) })
-  var out: List[Int] = []
-  for x in xs { out = out ++ [x?] }
-  Ok(out)
+fn req_ids(m: Map[String, Json], range_err: String) -> Result[List[Int], HttpError] = {
+  let ids = match map.get(m, "ids") {
+    Some(JArr(xs)) -> decode_int_list(xs, "ids 必须是整数数组")?
+    _ -> return Err(bad("ids 必须是数组"))
+  }
+  if len(ids) < 1 || len(ids) > 100 { Err(bad(range_err)) } else { Ok(ids) }
 }
 
 fn id_of(req: Request) -> Result[Int, HttpError] =
@@ -44,21 +46,6 @@ fn require_string(m: Map[String, Json], k: String) -> Result[String, HttpError] 
   match map.get(m, k) { Some(JStr(s)) -> Ok(s)
     None -> Err(bad("缺少 ${k}"))
     _ -> Err(bad("${k} 必须是字符串")) }
-
-fn opt_string(m: Map[String, Json], k: String) -> Result[Option[String], HttpError] =
-  match map.get(m, k) { None -> Ok(None)
-    Some(JStr(s)) -> Ok(Some(s))
-    _ -> Err(bad("${k} 必须是字符串")) }
-
-fn opt_int(m: Map[String, Json], k: String) -> Result[Option[Int], HttpError] =
-  match map.get(m, k) { None -> Ok(None)
-    Some(JInt(n)) -> Ok(Some(n))
-    _ -> Err(bad("${k} 必须是整数")) }
-
-fn opt_bool(m: Map[String, Json], k: String) -> Result[Option[Bool], HttpError] =
-  match map.get(m, k) { None -> Ok(None)
-    Some(JBool(b)) -> Ok(Some(b))
-    _ -> Err(bad("${k} 必须是布尔值")) }
 
 ## Absent: leave alone. null: back to the global setting. A number: set it.
 fn nullable_int(m: Map[String, Json], k: String) -> Result[Option[Option[Int]], HttpError] =
@@ -94,12 +81,12 @@ fn csv(ids: List[Int]) -> String = join(map(ids, i => to_string(i)), ",")
 
 # ---- rooms ----
 
-fn rooms_list(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn rooms_list(a: Auth, hub: ChatHub) -> Handler = _req => {
   let now = system_s()
   let (rooms, counts) = db(a, () => listing(now))?
   let items = map(rooms, r => repo_chat.room_admin_json(r, unwrap_or(map.get(counts, r.id), (0, 0, 0)), online(hub, r.id)))
   Ok(json_ok(obj([("items", JArr(items))])))
-})
+}
 
 fn listing(now: Int) -> Result[(List[repo_chat.Room], Map[Int, (Int, Int, Int)]), String] !Db !io = {
   let rooms = repo_chat.all_rooms()?
@@ -107,7 +94,7 @@ fn listing(now: Int) -> Result[(List[repo_chat.Room], Map[Int, (Int, Int, Int)])
   Ok((rooms, counts))
 }
 
-fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn room_created(a: Auth, hub: ChatHub) -> Handler = req => {
   let m = json_body(req)?
   # A password room needs both "kind": "password" and a password; a public one must have neither.
   let pw: Option[String] = match (map.get(m, "kind"), map.get(m, "password")) {
@@ -118,19 +105,19 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
     (None, Some(_)) -> return Err(bad("设置密码需要 kind 为 password"))
     _ -> return Err(bad("kind 只能是 public 或 password"))
   }
-  let slug = match opt_string(m, "slug")? {
+  let slug = match opt_str_strict(m, "slug")? {
     Some(sl) -> sl
     None -> if pw != None { chat_admin.random_slug(bytes.to_hex(with_random_real(() => random_bytes(5)))) } else { return Err(bad("缺少 slug")) }
   }
   let name = require_string(m, "name")?
-  let topic = unwrap_or(opt_string(m, "topic")?, "")
-  let listed = opt_bool(m, "listed")?
-  let slow = opt_int(m, "slowmode_s")?
+  let topic = unwrap_or(opt_str_strict(m, "topic")?, "")
+  let listed = opt_bool_strict(m, "listed")?
+  let slow = opt_int_strict(m, "slowmode_s")?
   let keep = unwrap_or(nullable_int(m, "retention_days")?, None)
   let cap = unwrap_or(nullable_int(m, "max_messages")?, None)
-  let links = opt_bool(m, "allow_links")?
-  let order = opt_int(m, "sort_order")?
-  let attach = opt_int(m, "attachments")?
+  let links = opt_bool_strict(m, "allow_links")?
+  let order = opt_int_strict(m, "sort_order")?
+  let attach = opt_int_strict(m, "attachments")?
   let now = system_s()
   let hashed: Option[String] = match pw { Some(p) -> Some(new_hash(p))
     None -> None }
@@ -144,15 +131,15 @@ fn room_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =>
     }
     Err(e) -> Err(refusal(e))
   }
-})
+}
 
-fn room_updated(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn room_updated(a: Auth, hub: ChatHub) -> Handler = req => {
   let id = id_of(req)?
   let m = json_body(req)?
   no_password_edit(m)?
-  let edit = RoomEdit { name = opt_string(m, "name")?, topic = opt_string(m, "topic")?, listed = opt_bool(m, "listed")?, state = opt_string(m, "state")?, slowmode_s = opt_int(m, "slowmode_s")?, retention_days = nullable_int(m, "retention_days")?, max_messages = nullable_int(m, "max_messages")?, allow_links = opt_bool(m, "allow_links")?, sort_order = opt_int(m, "sort_order")?, attachments = opt_int(m, "attachments")? }
+  let edit = RoomEdit { name = opt_str_strict(m, "name")?, topic = opt_str_strict(m, "topic")?, listed = opt_bool_strict(m, "listed")?, state = opt_str_strict(m, "state")?, slowmode_s = opt_int_strict(m, "slowmode_s")?, retention_days = nullable_int(m, "retention_days")?, max_messages = nullable_int(m, "max_messages")?, allow_links = opt_bool_strict(m, "allow_links")?, sort_order = opt_int_strict(m, "sort_order")?, attachments = opt_int_strict(m, "attachments")? }
   finish_edit(a, hub, id, edit)
-})
+}
 
 fn finish_edit(a: Auth, hub: ChatHub, id: Int, edit: RoomEdit) -> Result[Response, HttpError] !io = {
   let done = db(a, () => chat_admin.update_room(id, edit, system_s()))?
@@ -166,8 +153,8 @@ fn finish_edit(a: Auth, hub: ChatHub, id: Int, edit: RoomEdit) -> Result[Respons
   }
 }
 
-fn lock_room(a: Auth, hub: ChatHub, locked: Bool) -> Handler = req => guarded(a, req, () =>
-    finish_edit(a, hub, id_of(req)?, RoomEdit { ..chat_admin.no_edit(), state = Some(if locked { "locked" } else { "open" }) }))
+fn lock_room(a: Auth, hub: ChatHub, locked: Bool) -> Handler = req =>
+  finish_edit(a, hub, id_of(req)?, RoomEdit { ..chat_admin.no_edit(), state = Some(if locked { "locked" } else { "open" }) })
 
 ## Set, change (Some) or remove (None) a room password and, after the commit, wake the
 ## room's long polls so parked requests re-read and are refused at once.
@@ -194,7 +181,7 @@ pub fn evict_room(a: Auth, hub: ChatHub, id: Int, now: Int) -> Result[Int, HttpE
   }
 }
 
-fn room_password(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn room_password(a: Auth, hub: ChatHub) -> Handler = req => {
   let id = id_of(req)?
   let m = json_body(req)?
   let (hashed, looked) = match map.get(m, "password") {
@@ -204,25 +191,25 @@ fn room_password(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () =
   }
   let r = change_password(a, hub, id, hashed, looked, system_s())?
   Ok(json_ok(repo_chat.room_admin_json(r, (0, 0, 0), online(hub, r.id))))
-})
+}
 
-fn room_evicted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn room_evicted(a: Auth, hub: ChatHub) -> Handler = req => {
   let epoch = evict_room(a, hub, id_of(req)?, system_s())?
   Ok(json_ok(obj([("ok", jbool(true)), ("epoch", jint(epoch))])))
-})
+}
 
-fn room_token(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn room_token(a: Auth) -> Handler = req => {
   let id = id_of(req)?
   match db(a, () => chat_admin.admin_token(a.secret, id, system_s()))? {
     Ok(j) -> Ok(json_ok(obj([("room_token", JStr(j.token)), ("expires_at", jint(j.expires_at))])))
     Err(e) -> Err(refusal(e))
   }
-})
+}
 
-fn purge_room(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn purge_room(a: Auth, hub: ChatHub) -> Handler = req => {
   let id = id_of(req)?
   let m = json_body(req)?
-  let before = opt_int(m, "before_id")?
+  let before = opt_int_strict(m, "before_id")?
   let done = db(a, () => chat_admin.purge(id, before, system_s()))?
   match done {
     Ok(n) -> {
@@ -232,9 +219,9 @@ fn purge_room(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
     }
     Err(e) -> Err(refusal(e))
   }
-})
+}
 
-fn delete_room(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn delete_room(a: Auth, hub: ChatHub) -> Handler = req => {
   let id = id_of(req)?
   let done = db(a, () => chat_admin.delete_room(id, system_s()))?
   match done {
@@ -245,9 +232,9 @@ fn delete_room(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => 
     }
     Err(e) -> Err(refusal(e))
   }
-})
+}
 
-fn say(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn say(a: Auth, hub: ChatHub) -> Handler = req => {
   let id = id_of(req)?
   let m = json_body(req)?
   let text = require_string(m, "body")?
@@ -259,24 +246,24 @@ fn say(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
     }
     Err(e) -> Err(refusal(e))
   }
-})
+}
 
 # ---- messages ----
 
 fn hex_prefix(s: String) -> Bool = len(code_points(s)) <= 64 && fold(code_points(s), true, (ok, c) => ok && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
 
-fn messages_list(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn messages_list(a: Auth) -> Handler = req => {
   let slug = unwrap_or(query(req, "room"), "")
   let q = unwrap_or(query(req, "q"), "")
   if len(code_points(q)) > 120 { return Err(bad("搜索最多 120 字")) }
   let source = unwrap_or(query(req, "source"), "")
   let member = unwrap_or(query(req, "member"), "")
   if not hex_prefix(source) || not hex_prefix(member) { return Err(bad("来源与成员需是摘要前缀（十六进制）")) }
-  let deleted = query_int_bounded(req, "deleted", -1, -1, 1, fmt = fastapi_errors())?
-  let hidden = query_int_bounded(req, "hidden", -1, -1, 1, fmt = fastapi_errors())?
-  let attached = query_int_bounded(req, "has_attachments", -1, -1, 1, fmt = fastapi_errors())?
-  let page = query_int_bounded(req, "page", 1, 1, 1000000, fmt = fastapi_errors())?
-  let size = query_int_bounded(req, "size", 20, 1, 100, fmt = fastapi_errors())?
+  let deleted = qint(req, "deleted", -1, -1, 1)?
+  let hidden = qint(req, "hidden", -1, -1, 1)?
+  let attached = qint(req, "has_attachments", -1, -1, 1)?
+  let page = qint(req, "page", 1, 1, 1000000)?
+  let size = qint(req, "size", 20, 1, 100)?
   let found = db(a, () => message_page(slug, q, source, member, deleted, hidden, attached, page, size))?
   match found {
     None -> Err(http_error(404, "房间不存在"))
@@ -290,7 +277,7 @@ fn messages_list(a: Auth) -> Handler = req => guarded(a, req, () => {
       }))))
     }
   }
-})
+}
 
 fn first_of(r: (repo_chat.Message, String)) -> repo_chat.Message = {
   let (m, _s) = r
@@ -312,27 +299,23 @@ fn message_page(slug: String, q: String, source: String, member: String, deleted
     Some(rid) -> Ok(Some(repo_chat.admin_page(rid, q, source, member, deleted, hidden, attached, page, size)?))
   }
 
-fn messages_deleted(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn messages_deleted(a: Auth, hub: ChatHub) -> Handler = req => {
   let m = json_body(req)?
-  let ids = match map.get(m, "ids") { Some(JArr(xs)) -> int_list(xs)?
-    _ -> return Err(bad("ids 必须是数组")) }
-  if len(ids) < 1 || len(ids) > 100 { return Err(bad("每次删除 1 至 100 条")) }
+  let ids = req_ids(m, "每次删除 1 至 100 条")?
   let (n, rooms) = db(a, () => chat_admin.delete_messages(ids, system_s()))?
   wake(hub, rooms)
   note("delete ids=${csv(ids)} deleted=${n}")
   Ok(json_ok(obj([("deleted", jint(n))])))
-})
+}
 
-fn messages_recalled(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn messages_recalled(a: Auth, hub: ChatHub) -> Handler = req => {
   let m = json_body(req)?
-  let ids = match map.get(m, "ids") { Some(JArr(xs)) -> int_list(xs)?
-    _ -> return Err(bad("ids 必须是数组")) }
-  if len(ids) < 1 || len(ids) > 100 { return Err(bad("每次撤回 1 至 100 条")) }
+  let ids = req_ids(m, "每次撤回 1 至 100 条")?
   let (n, rooms) = db(a, () => chat_admin.recall_messages(ids, system_s()))?
   wake(hub, rooms)
   note("recall ids=${csv(ids)} recalled=${n}")
   Ok(json_ok(obj([("recalled", jint(n))])))
-})
+}
 
 # ---- attachments ----
 
@@ -343,7 +326,7 @@ fn contains_str(xs: List[String], x: String) -> Bool = fold(xs, false, (hit, y) 
 # A content hash as qiniu writes it: url-safe base64.
 fn hash_chars(s: String) -> Bool = len(code_points(s)) <= 64 && fold(code_points(s), true, (ok, c) => ok && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '='))
 
-fn attachments_list(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn attachments_list(a: Auth) -> Handler = req => {
   let slug = unwrap_or(query(req, "room"), "")
   let state = unwrap_or(query(req, "state"), "")
   let kind = unwrap_or(query(req, "kind"), "")
@@ -354,8 +337,8 @@ fn attachments_list(a: Auth) -> Handler = req => guarded(a, req, () => {
   if kind != "" && kind != "image" && kind != "file" { return Err(bad("kind 只能是 image 或 file")) }
   if not hex_prefix(source) || not hex_prefix(member) { return Err(bad("来源与成员需是摘要前缀（十六进制）")) }
   if not hash_chars(hash) { return Err(bad("hash 格式无效")) }
-  let page = query_int_bounded(req, "page", 1, 1, 1000000, fmt = fastapi_errors())?
-  let size = query_int_bounded(req, "size", 20, 1, 100, fmt = fastapi_errors())?
+  let page = qint(req, "page", 1, 1, 1000000)?
+  let size = qint(req, "size", 20, 1, 100)?
   let now = system_s()
   let found = db(a, () => attachment_page(slug, state, kind, member, source, hash, page, size))?
   match found {
@@ -365,7 +348,7 @@ fn attachments_list(a: Auth) -> Handler = req => guarded(a, req, () => {
       Ok(json_ok(paginated(total, page, size, map(rows, r => chat_attach.admin_row(a.qiniu, r, map.get(paths, r.key), now, ttl)))))
     }
   }
-})
+}
 
 fn attachment_page(slug: String, state: String, kind: String, member: String, source: String, hash: String, page: Int, size: Int) -> Result[Option[(Int, List[Att], Map[String, String])], String] !Db !io =
   match room_filter(slug)? {
@@ -386,13 +369,11 @@ fn store_failed(msg: String) -> HttpError !io = {
     _ -> http_error(500, "服务器内部错误") }
 }
 
-fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler = req => guarded(a, req, () => with_upstream(cl, () => {
+fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler = req => with_upstream(cl, () => {
   let m = json_body(req)?
-  let ids = match map.get(m, "ids") { Some(JArr(xs)) -> int_list(xs)?
-    _ -> return Err(bad("ids 必须是数组")) }
-  if len(ids) < 1 || len(ids) > 100 { return Err(bad("每次销毁 1 至 100 个")) }
-  let block = unwrap_or(opt_bool(m, "block")?, false)
-  let reason = str.trim(unwrap_or(opt_string(m, "reason")?, ""))
+  let ids = req_ids(m, "每次销毁 1 至 100 个")?
+  let block = unwrap_or(opt_bool_strict(m, "block")?, false)
+  let reason = str.trim(unwrap_or(opt_str_strict(m, "reason")?, ""))
   if len(code_points(reason)) > chat_admin.MAX_REASON || not chat.plain_line(reason) { return Err(bad("理由最多 ${chat_admin.MAX_REASON} 字，不能含控制字符")) }
   let now = system_s()
   let done = match with_db(a.db, () => chat_attach.destroy(a.qiniu, ids, block, reason, now)) { Ok(d) -> d
@@ -405,14 +386,14 @@ fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler = req =
     }
     Err(e) -> Err(refusal(e))
   }
-}))
-
-fn blocked_list(a: Auth) -> Handler = req => guarded(a, req, () => {
-  let rows = db(a, () => repo_chat_att.blocked_list())?
-  Ok(json_ok(obj([("items", JArr(map(rows, b => obj([("hash", JStr(b.hash)), ("reason", JStr(b.reason)), ("created_at", jint(b.created_at))]))))])))
 })
 
-fn blocked_deleted(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn blocked_list(a: Auth) -> Handler = _req => {
+  let rows = db(a, () => repo_chat_att.blocked_list())?
+  Ok(json_ok(obj([("items", JArr(map(rows, b => obj([("hash", JStr(b.hash)), ("reason", JStr(b.reason)), ("created_at", jint(b.created_at))]))))])))
+}
+
+fn blocked_deleted(a: Auth) -> Handler = req => {
   let m = json_body(req)?
   let hashes: List[String] = match map.get(m, "hashes") {
     Some(JArr(xs)) -> {
@@ -434,26 +415,26 @@ fn blocked_deleted(a: Auth) -> Handler = req => guarded(a, req, () => {
   let n = db(a, () => with_immediate_tx(() => repo_chat_att.unblock_hashes(hashes)))?
   note("unblock hashes=${len(hashes)} deleted=${n}")
   Ok(json_ok(obj([("deleted", jint(n))])))
-})
+}
 
 # ---- bans ----
 
-fn bans_list(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn bans_list(a: Auth) -> Handler = _req => {
   let now = system_s()
   let rows = db(a, () => repo_chat.bans())?
   Ok(json_ok(obj([("items", JArr(map(rows, b => repo_chat.ban_json(b, now))))])))
-})
+}
 
-fn ban_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn ban_created(a: Auth, hub: ChatHub) -> Handler = req => {
   let m = json_body(req)?
-  let mid = match opt_int(m, "message_id")? { Some(n) -> n
+  let mid = match opt_int_strict(m, "message_id")? { Some(n) -> n
     None -> return Err(bad("缺少 message_id")) }
   let scope = require_string(m, "scope")?
-  let room = unwrap_or(opt_string(m, "room")?, "this")
+  let room = unwrap_or(opt_str_strict(m, "room")?, "this")
   if room != "this" && room != "all" { return Err(bad("room 只能是 this 或 all")) }
-  let hours = unwrap_or(opt_int(m, "hours")?, 0)
-  let reason = unwrap_or(opt_string(m, "reason")?, "")
-  let recent = unwrap_or(opt_bool(m, "delete_recent")?, false)
+  let hours = unwrap_or(opt_int_strict(m, "hours")?, 0)
+  let reason = unwrap_or(opt_str_strict(m, "reason")?, "")
+  let recent = unwrap_or(opt_bool_strict(m, "delete_recent")?, false)
   let done = db(a, () => chat_admin.ban_from_message(mid, scope, room == "all", hours, reason, recent, system_s()))?
   match done {
     Ok(b) -> {
@@ -463,27 +444,25 @@ fn ban_created(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => 
     }
     Err(e) -> Err(refusal(e))
   }
-})
+}
 
-fn bans_deleted(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn bans_deleted(a: Auth) -> Handler = req => {
   let m = json_body(req)?
-  let ids = match map.get(m, "ids") { Some(JArr(xs)) -> int_list(xs)?
-    _ -> return Err(bad("ids 必须是数组")) }
-  if len(ids) < 1 || len(ids) > 100 { return Err(bad("每次 1 至 100 条")) }
+  let ids = req_ids(m, "每次 1 至 100 条")?
   let n = db(a, () => with_immediate_tx(() => repo_chat.delete_bans(ids)))?
   note("unban ids=${csv(ids)} deleted=${n}")
   Ok(json_ok(obj([("deleted", jint(n))])))
-})
+}
 
 # ---- settings and statistics ----
 
-fn settings_read(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn settings_read(a: Auth) -> Handler = _req => {
   let conf = db(a, () => repo_chat.settings())?
   Ok(json_ok(repo_chat.settings_json(conf)))
-})
+}
 
 # Every key must be given, none unknown, each within its own bounds.
-fn settings_saved(a: Auth) -> Handler = req => guarded(a, req, () => {
+fn settings_saved(a: Auth) -> Handler = req => {
   let m = json_body(req)?
   if len(map.keys(m)) != len(repo_chat.LIMITS) { return Err(bad("请提供全部设置字段")) }
   var values: List[(String, Int)] = []
@@ -498,21 +477,21 @@ fn settings_saved(a: Auth) -> Handler = req => guarded(a, req, () => {
   let _w = db(a, () => with_immediate_tx(() => write_all(frozen)))?
   note("settings")
   Ok(json_ok(obj([("ok", jbool(true))])))
-})
+}
 
 fn write_all(values: List[(String, Int)]) -> Result[Unit, String] !Db !io = {
   for (k, n) in values { repo_chat.save_setting(k, n)? }
   Ok(())
 }
 
-fn stats(a: Auth, hub: ChatHub) -> Handler = req => guarded(a, req, () => {
+fn stats(a: Auth, hub: ChatHub) -> Handler = _req => {
   let now = system_s()
   let (s, rooms) = db(a, () => gathered(now))?
   let counts = map(rooms, r => (hub.waiting)(r.id))
   let known = fold(counts, true, (ok, n) => ok && n >= 0)
   let waiters: Option[Int] = if known { Some(fold(counts, 0, (sum, n) => sum + n)) } else { None }
   Ok(json_ok(obj([("rooms", jint(s.rooms)), ("messages", jint(s.messages)), ("bytes", jint(s.bytes)), ("today_messages", jint(s.today_messages)), ("waiters", jopt_int(waiters)), ("bans_active", jint(s.bans_active)), ("attachments", jint(s.attachments)), ("attachment_bytes", jint(s.attachment_bytes)), ("attachments_today", jint(s.attachments_today))])))
-})
+}
 
 fn gathered(now: Int) -> Result[(repo_chat.Stats, List[repo_chat.Room]), String] !Db !io = {
   let s = repo_chat.stats(now)?
@@ -520,29 +499,30 @@ fn gathered(now: Int) -> Result[(repo_chat.Stats, List[repo_chat.Room]), String]
   Ok((s, rooms))
 }
 
-pub fn routes(a: Auth, hub: ChatHub, cl: HttpCell) -> List[Route] = [
-  route_get("/api/chat/admin/rooms", rooms_list(a, hub)),
-  body_limit(route_post("/api/chat/admin/rooms", room_created(a, hub)), 8192),
-  body_limit(route_put("/api/chat/admin/rooms/{id}", room_updated(a, hub)), 8192),
-  body_limit(route_post("/api/chat/admin/rooms/{id}/password", room_password(a, hub)), 2048),
-  route_post("/api/chat/admin/rooms/{id}/evict", room_evicted(a, hub)),
-  route_post("/api/chat/admin/rooms/{id}/token", room_token(a)),
-  route_post("/api/chat/admin/rooms/{id}/lock", lock_room(a, hub, true)),
-  route_post("/api/chat/admin/rooms/{id}/unlock", lock_room(a, hub, false)),
-  body_limit(route_post("/api/chat/admin/rooms/{id}/purge", purge_room(a, hub)), 2048),
-  route_post("/api/chat/admin/rooms/{id}/delete", delete_room(a, hub)),
-  body_limit(route_post("/api/chat/admin/rooms/{id}/messages", say(a, hub)), 16384),
-  route_get("/api/chat/admin/messages", messages_list(a)),
-  body_limit(route_post("/api/chat/admin/messages/delete", messages_deleted(a, hub)), 4096),
-  body_limit(route_post("/api/chat/admin/messages/recall", messages_recalled(a, hub)), 4096),
-  route_get("/api/chat/admin/attachments", attachments_list(a)),
-  body_limit(route_post("/api/chat/admin/attachments/destroy", attachments_destroyed(a, hub, cl)), 4096),
-  route_get("/api/chat/admin/blocked-hashes", blocked_list(a)),
-  body_limit(route_post("/api/chat/admin/blocked-hashes/delete", blocked_deleted(a)), 4096),
-  route_get("/api/chat/admin/bans", bans_list(a)),
-  body_limit(route_post("/api/chat/admin/bans", ban_created(a, hub)), 4096),
-  body_limit(route_post("/api/chat/admin/bans/delete", bans_deleted(a)), 4096),
-  route_get("/api/chat/admin/settings", settings_read(a)),
-  body_limit(route_put("/api/chat/admin/settings", settings_saved(a)), 4096),
-  route_get("/api/chat/admin/stats", stats(a, hub)),
-]
+pub fn routes(a: Auth, hub: ChatHub, cl: HttpCell) -> List[Route] =
+  guard_routes(a, [
+    route_get("/api/chat/admin/rooms", rooms_list(a, hub)),
+    body_limit(route_post("/api/chat/admin/rooms", room_created(a, hub)), 8192),
+    body_limit(route_put("/api/chat/admin/rooms/{id}", room_updated(a, hub)), 8192),
+    body_limit(route_post("/api/chat/admin/rooms/{id}/password", room_password(a, hub)), 2048),
+    route_post("/api/chat/admin/rooms/{id}/evict", room_evicted(a, hub)),
+    route_post("/api/chat/admin/rooms/{id}/token", room_token(a)),
+    route_post("/api/chat/admin/rooms/{id}/lock", lock_room(a, hub, true)),
+    route_post("/api/chat/admin/rooms/{id}/unlock", lock_room(a, hub, false)),
+    body_limit(route_post("/api/chat/admin/rooms/{id}/purge", purge_room(a, hub)), 2048),
+    route_post("/api/chat/admin/rooms/{id}/delete", delete_room(a, hub)),
+    body_limit(route_post("/api/chat/admin/rooms/{id}/messages", say(a, hub)), 16384),
+    route_get("/api/chat/admin/messages", messages_list(a)),
+    body_limit(route_post("/api/chat/admin/messages/delete", messages_deleted(a, hub)), 4096),
+    body_limit(route_post("/api/chat/admin/messages/recall", messages_recalled(a, hub)), 4096),
+    route_get("/api/chat/admin/attachments", attachments_list(a)),
+    body_limit(route_post("/api/chat/admin/attachments/destroy", attachments_destroyed(a, hub, cl)), 4096),
+    route_get("/api/chat/admin/blocked-hashes", blocked_list(a)),
+    body_limit(route_post("/api/chat/admin/blocked-hashes/delete", blocked_deleted(a)), 4096),
+    route_get("/api/chat/admin/bans", bans_list(a)),
+    body_limit(route_post("/api/chat/admin/bans", ban_created(a, hub)), 4096),
+    body_limit(route_post("/api/chat/admin/bans/delete", bans_deleted(a)), 4096),
+    route_get("/api/chat/admin/settings", settings_read(a)),
+    body_limit(route_put("/api/chat/admin/settings", settings_saved(a)), 4096),
+    route_get("/api/chat/admin/stats", stats(a, hub)),
+  ])

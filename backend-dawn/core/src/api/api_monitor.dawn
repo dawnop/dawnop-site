@@ -6,7 +6,7 @@ use std/map
 use std/io
 use web/types.{Handler, json_ok, query}
 use web/router.{Route, route_get}
-use svc/auth.{Auth, current_user}
+use svc/auth.{Auth, guard_routes}
 use db/runtime.{with_db}
 use repo/repo_settings.{setting_int}
 use util/runtime_ttl.{TtlCell, cache_get, cache_put}
@@ -45,7 +45,6 @@ pub type MonCfg = {
 ## than whatever the cache TTL happens to be.
 pub fn get_monitor(a: Auth, cl: HttpCell, cfg: MonCfg, cell: TtlCell, respack_cell: TtlCell, cpu_cell: TtlCell) -> Handler =
   req => {
-    let _u = current_user(a, req)?
     let refresh = match query(req, "refresh") {
       Some(v) -> v == "1" || v == "true"
       None -> false
@@ -101,4 +100,4 @@ fn with_quota(a: Auth, qn: Json) -> Json !io =
   }
 
 pub fn mon_routes(a: Auth, cl: HttpCell, cfg: MonCfg, cell: TtlCell, respack_cell: TtlCell, cpu_cell: TtlCell) -> List[Route] =
-  [route_get("/api/monitor", get_monitor(a, cl, cfg, cell, respack_cell, cpu_cell))]
+  guard_routes(a, [route_get("/api/monitor", get_monitor(a, cl, cfg, cell, respack_cell, cpu_cell))])
