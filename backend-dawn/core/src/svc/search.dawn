@@ -7,18 +7,13 @@ use std/str
 use std/cursor
 use db/sql.{Db, PInt, PStr, ColInt, ColStr, query, str_at, int_at, first_int_or}
 use json/value.{Json, JArr}
+use web/template.{escape_html}
 use util/jsonx.{obj, jint, jstr, jdatetime}
 use repo/repo_article.{word_count, tags_json}
 
 # ---- HTML escape (matches Python html.escape, quote=True) ----
 
-pub fn html_escape(s: String) -> String = {
-  let a = str.replace(s, "&", "&amp;")
-  let b = str.replace(a, "<", "&lt;")
-  let d = str.replace(b, ">", "&gt;")
-  let e = str.replace(d, "\"", "&quot;")
-  str.replace(e, "'", "&#x27;")
-}
+pub fn html_escape(s: String) -> String = str.replace(escape_html(s), "&#39;", "&#x27;")
 
 # normalize tab/newline/CR to spaces so a whitespace-run split matches Python's
 # str.split() (which splits on any whitespace, not only U+0020)

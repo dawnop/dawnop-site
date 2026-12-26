@@ -1,50 +1,17 @@
 # Markdown export (M6 knife 9): reproduce app/api/articles.py's frontmatter and
 # file body. Symmetric with the frontend's parseFrontmatter, so export→new-post
 # round-trips (auto_title articles omit the title line — the H1 carries it).
-use std/char
 use std/str
-use std/bytes
 use db/sql.{Db, PInt, ColInt, ColStr, query, str_at, bool_at, first_row}
+use web/template.{url_encode_component}
 
 ## Percent-encode matching Python's urllib.parse.quote (default safe): the
 ## unreserved set A-Za-z0-9-._~ passes through, every other byte of the UTF-8
-## encoding becomes %XX (uppercase). Unlike java URLEncoder this keeps `~`,
-## encodes `*`→%2A, and emits %20 for space — byte-for-byte with the FastAPI
-## side (Content-Disposition filename*, fm download attname, WebDAV href).
-pub fn pct_encode(s: String) -> String = {
-  let b = bytes.utf8(s)
-  pct_loop(b, 0, len(b), "")
-}
+## encoding becomes %XX (uppercase).
+pub fn pct_encode(s: String) -> String = url_encode_component(s)
 
-fn pct_loop(b: Bytes, i: Int, n: Int, acc: String) -> String =
-  if i >= n {
-    acc
-  } else {
-    let c = bytes.at(b, i)
-    let piece =
-      if pct_unreserved(c) {
-        from_code_points([char.of(c).expect("an unreserved ASCII byte")])
-      } else {
-        "%${hex2(c)}"
-      }
-    pct_loop(b, i + 1, n, acc ++ piece)
-  }
-
-fn pct_unreserved(c: Int) -> Bool =
-  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
-  c == 45 || c == 46 || c == 95 || c == 126 # - . _ ~
-
-fn hex2(c: Int) -> String = "${hex1(c / 16)}${hex1(c % 16)}"
-
-fn hex1(n: Int) -> String = str.from_char(hex_digit(n)) # 0-9, A-F
-
-fn hex_digit(n: Int) -> Char = {
-  let cp = if n < 10 { char.code('0') + n } else { char.code('A') + (n - 10) }
-  char.of(cp).expect("a hex digit")
-}
-
-## Backwards-compatible alias; url_encode now uses the RFC-3986 encoder above.
-pub fn url_encode(s: String) -> String = pct_encode(s)
+## Backwards-compatible alias; url_encode uses the RFC 3986 encoder above.
+pub fn url_encode(s: String) -> String = url_encode_component(s)
 
 ## Minimal YAML scalar: quote when empty, edge-space/dash, or containing any of
 ## : # [ ] { } > | * & ! % @ ` " ' newline; else bare. (matches _yaml_scalar)
