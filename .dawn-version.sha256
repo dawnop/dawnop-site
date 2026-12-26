@@ -51,6 +51,7 @@
 # 先故意改错末位，确认 fetch-dawn.sh 拒绝缓存中的 jar。
 # v0.107.0 于 2026-12-17 两处一致：fetch-dawn.sh 下载实测（先填旧值确认硬失败并打出实测值）、
 # release 的 dawn-selfhost.jar.sha256 资产。
+# v0.109.0 于 2026-12-26 两处一致：fetch-dawn.sh 下载实测与 release 的 dawn-selfhost.jar.sha256 资产。
 # 其余（v0.1.0–v0.7.0，Kotlin 时期的 `dawn.jar`）只有本机 `.dawn/` 缓存这一个来源，
 # 是 trust-on-first-use：它能挡住此后的篡改与损坏，不能证明当初上传的就对应源码。
 # 真正的来源证明要 release 签名 + 可复现构建，那是 dawn-lang 侧的事。
@@ -93,3 +94,4 @@ e0160554f53c98b778309673cf6b1c44e6d4e8530580194e23534d40bebb4baf  v0.97.0
 7ec783292c5079446227b39138d1fed8fd7ff3af15e789635305a0382d1224d7  v0.100.0
 309a9253ef6cfa748a3ecab5185e6e9e0058a3f1ec44cf5a0129f383b16dc771  v0.104.0
 ec4bdde517f910eacff37f41539f99769ee6a06f101002be4d565af9eeaf513e  v0.107.0
+009667989d3b0d7af02022e000e818f02e8ffd56d9c948fbd5c1659869f709c3  v0.109.0

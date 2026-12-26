@@ -5,13 +5,13 @@ name = "monitor_scenarios"
 site_core = "../../core"
 
 [deps.web]
-url = "https://github.com/dawnop/dawn-lang/archive/refs/tags/v0.107.0.zip"
-version = "9.0.0"
-hash = "d1:5762a3b9e8f636d70af949c7725c78222a069e106b73d11122a742bcc06ea739"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
+version = "10.2.0"
+hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
 subdir = "packages/web"
 
 [deps.json]
-url = "https://github.com/dawnop/dawn-lang/archive/refs/tags/v0.107.0.zip"
-version = "2.0.2"
-hash = "d1:5762a3b9e8f636d70af949c7725c78222a069e106b73d11122a742bcc06ea739"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
+version = "3.1.0"
+hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
 subdir = "packages/json"

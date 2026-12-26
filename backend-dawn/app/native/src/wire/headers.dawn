@@ -9,8 +9,6 @@ use web/exchange.{Transport, stdio_transport, serve_exchange, exchange_config}
 use web/router.{route_get}
 use web/types.{text}
 
-fn first_write() -> Int !io = extern c "site_wire_first_write" else 0
-
 # Date and framing come first, then the stable application header order used
 # by the JVM owner. Unknown headers retain their original order and values.
 const ORDER: List[String] = ["date", "transfer-encoding", "last-modified", "content-type", "etag", "content-length", "accept-ranges", "vary"]
@@ -33,7 +31,7 @@ pub fn application_transport() -> Transport = {
   let wire = stdio_transport()
   Transport {
     read = wire.read,
-    write = raw => wire.write(if first_write() == 1 { head(raw) } else { raw }),
+    write = (pos, raw) => wire.write(pos, if pos == 0 { head(raw) } else { raw }),
   }
 }
 
@@ -46,7 +44,7 @@ test "exchange owns one length for empty, HEAD, withheld and error responses" {
       let count = if status == 204 || status == 304 || method == "HEAD" { 0 } else { 1 }
       let transport = Transport {
         read = (pos, n) => bytes.slice(data, pos, pos + n),
-        write = raw => {
+        write = (_pos, raw) => {
           let wire = bytes.decode_utf8_lossy(raw)
           assert str.starts_with(wire, "HTTP/1.1 ${status} ")
           let fields = list.drop(str.split(wire, "\r\n"), 1)
