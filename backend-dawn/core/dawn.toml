@@ -2,31 +2,31 @@ schema = 1
 name = "site_core"
 
 [deps.web]
-url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
-version = "10.2.0"
-hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
+version = "10.3.0"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/web"
 
 [deps.json]
-url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
-version = "3.1.0"
-hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
+version = "3.2.0"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/json"
 
 [deps.sha2]
-url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
-version = "2.1.0"
-hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
+version = "2.2.0"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/sha2"
 
 [deps.time]
-url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
 version = "0.1.0"
-hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/time"
 
 [deps.fspath]
-url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
-version = "1.0.0"
-hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
+version = "1.1.0"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/fspath"
