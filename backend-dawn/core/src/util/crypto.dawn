@@ -1,7 +1,7 @@
-# Crypto primitives for auth/qiniu/JWT (M6 knife 3). SHA-256 comes from the
-# Dawn sha2 package; std/bytes handles the canonical hex and Base64 encoders.
-# HMAC-SHA1/SHA256 and constant-time equality are pure Dawn (util/hmac); the
-# Base64 decoder (which must keep the JDK's lenient acceptance set) is util/b64.
+# Crypto primitives for auth/qiniu/JWT (M6 knife 3). SHA-256 and HMAC-SHA1/256
+# plus constant-time comparison come from the Dawn sha2 package; std/bytes
+# handles the canonical hex and Base64 encoders. The Base64 decoder (which must
+# keep the JDK's lenient acceptance set) is util/b64.
 # Randomness comes from std/io's `Random` effect (unpredictable bytes from the
 # host, or fixed ones in a test); the UUID and token shapes are built on it here,
 # in plain Dawn, so this file has no JDK call left. `!Random` is installed with
@@ -9,8 +9,8 @@
 use std/str
 use std/bytes
 use sha2/sha256
+use sha2/hmac
 use util/b64
-use util/hmac
 use std/io.{Random, random_bytes}
 
 ## SHA-256 of a UTF-8 string, lowercase hex.
@@ -18,15 +18,19 @@ pub fn sha256_hex(s: String) -> String = sha256.hex(bytes.utf8(s))
 
 ## HMAC-SHA256, lowercase hex (Tencent Cloud style digests).
 pub fn hmac_sha256_hex(key: String, msg: String) -> String =
-  bytes.to_hex(hmac.mac_sha256(bytes.utf8(key), bytes.utf8(msg)))
+  hmac.hmac_sha256_hex(bytes.utf8(key), bytes.utf8(msg))
 
 ## HMAC-SHA256, URL-safe base64 without padding (JWT HS256 signatures).
 pub fn hmac_sha256_b64url_nopad(key: String, msg: String) -> String =
-  bytes.to_base64(hmac.mac_sha256(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.UrlRaw)
+  bytes.to_base64(hmac.hmac_sha256(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.UrlRaw)
 
 ## HMAC-SHA1, URL-safe base64 with padding (qiniu signatures).
 pub fn hmac_sha1_b64url(key: String, msg: String) -> String =
-  bytes.to_base64(hmac.mac_sha1(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.Url)
+  bytes.to_base64(hmac.hmac_sha1(bytes.utf8(key), bytes.utf8(msg)), enc = bytes.Url)
+
+## Constant-time equality of two strings (signature comparison).
+pub fn eq_const(a: String, b: String) -> Bool =
+  hmac.equal(bytes.utf8(a), bytes.utf8(b))
 
 ## URL-safe base64 of a UTF-8 string, with padding (qiniu policy blobs).
 pub fn b64url_encode(s: String) -> String =

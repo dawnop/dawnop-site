@@ -40,7 +40,7 @@ use std/str
 use std/bytes
 use std/mem
 use std/mem.{Mem}
-use util/hmac.{eq_const}
+use util/crypto.{eq_const}
 
 const MASK: Int = 0xFFFFFFFF
 
