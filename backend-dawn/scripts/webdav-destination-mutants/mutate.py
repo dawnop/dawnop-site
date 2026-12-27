@@ -222,14 +222,17 @@ def main() -> int:
     elif args.mutant == "restore-replacement-utf8":
         replace_once(
             source,
-            "  if not valid_percent_utf8(s) {\n",
-            "  if false {\n",
+            "  match bytes.decode_utf8_checked(raw) {\n"
+            "    Ok(decoded) -> Ok(decoded)\n"
+            '    Err(_) -> Err(http_error(400, "Destination 包含非法 UTF-8"))\n'
+            "  }\n",
+            "  Ok(bytes.decode_utf8_lossy(raw))\n",
         )
     elif args.mutant == "accept-xml-forbidden-destination":
         replace_once(
             source,
-            "        if xml10_text_allowed(decoded) {\n",
-            "        if true {\n",
+            "      if xml10_text_allowed(decoded) {\n",
+            "      if true {\n",
         )
     elif args.mutant == "overwrite-invalid-fail-open":
         replace_once(
