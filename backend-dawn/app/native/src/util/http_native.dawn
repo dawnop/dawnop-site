@@ -4,14 +4,13 @@ use std/io
 use std/bytes
 use std/str
 use std/map
-use std/fmt.{parse_int}
-use std/net.{Fiber, Timer, Net, TcpStream, with_reactor, with_timeout, net_resolve, net_tcp_connect, write_all, net_read, net_close_stream}
+use std/net.{with_reactor, with_timeout}
 use site_core/util/http.{HeadResp, Upstream, OutReq, OutBody, NoBody, TextBody, RawBody, FileBody, HttpResp, BytesResp, StreamResp, pending, request_parts, response_stream}
 use site_core/util/http_batch.{UpstreamBatch, BatchReq, BatchReply, unique_ids, batch_fault, failed}
 use web/types.{BodySource}
 use web/source.{file_source}
 use web/reactor_client.{ClientConfig, ClientResponse, default_client_config}
-use tls/tls.{TlsClientConfig, TlsStream, default_client_config as default_tls_client_config, tls_connect, tls_write_all, tls_read, tls_shutdown, tls_close}
+use tls/tls.{TlsClientConfig, default_client_config as default_tls_client_config}
 use tls/https.{HttpsConfig}
 use tls/outbound.{
   OutboundBody,
@@ -20,10 +19,8 @@ use tls/outbound.{
   OutCompositeFile,
   OutboundRequest,
   OutboundBatchItem,
-  SchemeHttp,
-  SchemeHttps,
-  parse_outbound_url,
   outbound_req,
+  outbound_head,
   outbound_send,
   outbound_batch,
   with_outbound_stream,
@@ -171,138 +168,13 @@ pub fn with_upstream[T](cfg: HttpNativeConfig, body: fn() -> T !Upstream !Upstre
   body()
 }
 
-type HeadConn = HeadTcp(s: TcpStream) | HeadTls(s: TlsStream)
-
-fn head_conn_write(c: HeadConn, data: Bytes) -> Result[Unit, ForeignError] !Net !io = match c {
-  HeadTcp(s) -> write_all(s, data)
-  HeadTls(s) -> tls_write_all(s, data)
-}
-
-fn head_conn_read(c: HeadConn, n: Int) -> Result[Bytes, ForeignError] !Net !io = match c {
-  HeadTcp(s) -> net_read(s, n)
-  HeadTls(s) -> tls_read(s, n)
-}
-
-fn head_conn_close(c: HeadConn) -> Unit !Net !io = match c {
-  HeadTcp(s) -> net_close_stream(s)
-  HeadTls(s) -> {
-    let _ = tls_shutdown(s)
-    tls_close(s)
-  }
-}
-
-fn connect_host_tcp(host: String, port: Int) -> Result[TcpStream, ForeignError] !Net !io =
-  match net_tcp_connect(host, port) {
-    Ok(tcp) -> Ok(tcp)
-    Err(direct_err) -> {
-      let addrs = match net_resolve(host) {
-        Ok(xs) -> xs
-        Err(_) -> return Err(direct_err)
-      }
-      var last = direct_err
-      for addr in addrs {
-        match net_tcp_connect(addr, port) {
-          Ok(tcp) -> return Ok(tcp)
-          Err(e) -> { last = e }
-        }
-      }
-      Err(last)
+fn validate_head_headers(headers: List[(String, String)]) -> Result[List[(String, String)], ForeignError] = {
+  for (name, value) in headers {
+    if not valid_token(name) || not safe_value(value) {
+      return Err(fault("ResponseError", "invalid metadata header"))
     }
   }
-
-fn parse_head_block(raw: String) -> Result[HeadResp, ForeignError] = {
-  let lines = str.split(raw, "\r\n")
-  if len(lines) == 0 { return Err(fault("ResponseError", "empty metadata response")) }
-  let first = lines[0]
-  if not (str.starts_with(first, "HTTP/1.1 ") || str.starts_with(first, "HTTP/1.0 ")) {
-    return Err(fault("ResponseError", "invalid metadata status line"))
-  }
-  let code_str = str.slice(first, 9, if len(first) >= 12 { 12 } else { len(first) })
-  let status = match parse_int(code_str) {
-    Some(n) -> check_status(n)?
-    None -> return Err(fault("ResponseError", "invalid metadata status code"))
-  }
-  var headers: List[(String, String)] = []
-  for i in 1..len(lines) {
-    let line = lines[i]
-    if line != "" {
-      match str.split_once(line, ":") {
-        None -> return Err(fault("ResponseError", "invalid metadata header"))
-        Some((name, value)) -> {
-          if not valid_token(name) || not safe_value(value) {
-            return Err(fault("ResponseError", "invalid metadata header"))
-          }
-          headers = headers ++ [(str.to_lower(name), str.trim(value))]
-        }
-      }
-    }
-  }
-  Ok(HeadResp { status = status, headers = headers })
-}
-
-fn read_head_skip_1xx(held: HeadConn) -> Result[HeadResp, ForeignError] !Net !io = {
-  let sep = bytes.utf8("\r\n\r\n")
-  var buf = bytes.utf8("")
-  var total_head_bytes = 0
-  while true {
-    match bytes.index_of(buf, sep) {
-      Some(pos) -> {
-        let block = bytes.decode_utf8_lossy(bytes.slice(buf, 0, pos))
-        buf = bytes.slice(buf, pos + 4, len(buf))
-        let head = parse_head_block(block)?
-        # Skip interim 1xx informational responses (e.g. 103 Early Hints) per RFC 9110.
-        if head.status >= 100 && head.status < 200 && head.status != 101 {
-          ()
-        } else {
-          return Ok(head)
-        }
-      }
-      None -> {
-        if total_head_bytes >= HEADER_LIMIT {
-          return Err(fault("ResponseError", "outbound headers exceed limit"))
-        }
-        let chunk = head_conn_read(held, 8192)?
-        if len(chunk) == 0 {
-          return Err(fault("ResponseError", "unexpected EOF reading metadata headers"))
-        }
-        total_head_bytes = total_head_bytes + len(chunk)
-        if total_head_bytes > HEADER_LIMIT {
-          return Err(fault("ResponseError", "outbound headers exceed limit"))
-        }
-        buf = buf ++ chunk
-      }
-    }
-  }
-  Err(fault("ResponseError", "unexpected EOF"))
-}
-
-fn head_exchange_skip_1xx(out_req: OutboundRequest) -> Result[HeadResp, ForeignError] !Fiber !Timer !Net !io = {
-  let parsed = parse_outbound_url(out_req.url)?
-  let tcp = connect_host_tcp(parsed.host, parsed.port)?
-  let conn = match parsed.scheme {
-    SchemeHttp -> HeadTcp(tcp)
-    SchemeHttps -> {
-      let sni = unwrap_or(out_req.server_name, parsed.host)
-      match tls_connect(tcp, sni, out_req.cfg.tls) {
-        Ok(ts) -> HeadTls(ts)
-        Err(e) -> {
-          net_close_stream(tcp)
-          return Err(e)
-        }
-      }
-    }
-  }
-  with held <- bracket(conn, head_conn_close)
-  var req_lines = ["HEAD ${parsed.target} HTTP/1.1", "Host: ${parsed.host_header}"]
-  for (k, v) in out_req.headers {
-    let lk = str.to_lower(k)
-    if lk != "host" && lk != "connection" {
-      req_lines = req_lines ++ ["${k}: ${v}"]
-    }
-  }
-  req_lines = req_lines ++ ["Connection: close"]
-  head_conn_write(held, bytes.utf8("${join(req_lines, "\r\n")}\r\n\r\n"))?
-  read_head_skip_1xx(held)
+  Ok(headers)
 }
 
 fn head_reply(req: OutReq) -> Result[HeadResp, ForeignError] !io = {
@@ -310,19 +182,14 @@ fn head_reply(req: OutReq) -> Result[HeadResp, ForeignError] !io = {
     return Err(fault("RequestError", "invalid metadata request"))
   }
   let out_req = build_request(req, 0)?
-  let total_ms = req.budget_s * 1000
-  let ran = with_reactor(() =>
-      match with_timeout(total_ms, () => head_exchange_skip_1xx(out_req)) {
-        Some(r) -> r
-        None -> {
-          let err: Result[HeadResp, ForeignError] = Err(ForeignError { kind = "outbound.timeout", message = "outbound HEAD timed out", cause = None })
-          err
-        }
-      }
-  )
+  let ran = with_reactor(() => outbound_head(out_req.url, out_req.headers, out_req.cfg, out_req.server_name))
   match ran {
     Err(e) | Ok(Err(e)) -> Err(map_err(e))
-    Ok(Ok(head)) -> Ok(head)
+    Ok(Ok(head)) -> {
+      let status = check_status(head.status)?
+      let headers = validate_head_headers(head.headers)?
+      Ok(HeadResp { status = status, headers = headers })
+    }
   }
 }
 
