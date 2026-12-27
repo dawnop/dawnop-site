@@ -11,6 +11,7 @@ case "$VERSION" in
   v0.104.0) SHA=e1506ef0aee7978a00fa07a0c2eebe565a2a35fc788128590d6106baeaf0186f ;;
   v0.107.0) SHA=c0c1984ed82595c7ba2a28e6604d57a12b107a1ff866aad3b893b9ae534174b0 ;;
   v0.109.0) SHA=e34a400e10aeea162f5ca69cf548dffc1d60ac31e3358f3904d9680dcf8e3f86 ;;
+  v0.110.0) SHA=bca66da43d7fef3ad50c9753d6ebd5c90a0240c972a597655cd2c51b3d4cb1ec ;;
   *) echo "No verified native compiler digest for $VERSION" >&2; exit 1 ;;
 esac
 BIN="$ROOT/.dawn/$VERSION/dawnc"

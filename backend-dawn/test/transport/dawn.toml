@@ -5,7 +5,7 @@ name = "transport_scenarios"
 site_core = "../../core"
 
 [deps.web]
-url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.109.0.zip"
-version = "10.2.0"
-hash = "d1:8105249e8b7d09053ba869a67c6a107ed5cffa3d5e1d60a037f624a90e67bc27"
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
+version = "10.3.0"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/web"
