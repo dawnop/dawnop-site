@@ -1,4 +1,5 @@
 use std/io
+use std/str
 # ---- tests (vectors cross-checked against Python hashlib/hmac) ----
 
 test "sha256 known vector" {
