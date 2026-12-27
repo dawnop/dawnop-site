@@ -10,6 +10,27 @@ test "hmac vectors" {
   assert hmac_sha256_hex("key", msg) == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
   assert hmac_sha1_b64url("key", msg) == "3nybhbi3iqa8ino29wqQcBydtNk="
   assert hmac_sha256_b64url_nopad("key", msg) == "97yD9DBThCSxMpjmqm-xQ-9NWaFJRhdZl0edvC0aPNg"
+  # RFC 4231 case 2 and case 6 (key > 64 bytes)
+  assert hmac_sha256_hex("Jefe", "what do ya want for nothing?") ==
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+  let long_key_256 = bytes.freeze(fold(range(0, 131), bytes.buf(), (b, _i) => bytes.put(b, 0xaa)))
+  assert hmac.hmac_sha256_hex(long_key_256, bytes.utf8("Test Using Larger Than Block-Size Key - Hash Key First")) ==
+    "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+  # RFC 2202 case 2 and case 6 (key > 64 bytes)
+  assert bytes.to_hex(hmac.hmac_sha1(bytes.utf8("Jefe"), bytes.utf8("what do ya want for nothing?"))) ==
+    "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+  let long_key_1 = bytes.freeze(fold(range(0, 80), bytes.buf(), (b, _i) => bytes.put(b, 0xaa)))
+  assert hmac.hmac_sha1_hex(long_key_1, bytes.utf8("Test Using Larger Than Block-Size Key - Hash Key First")) ==
+    "aa4ae5e15272d00e95705637ce8a3b55ed402112"
+}
+
+test "constant-time equality" {
+  assert eq_const("same", "same")
+  assert not eq_const("same", "diff")
+  assert not eq_const("same", "sam")
+  assert not eq_const("sam", "same")
+  assert eq_const("", "")
+  assert not eq_const("a", "")
 }
 
 test "base64url round-trips, unpadded and multibyte" {

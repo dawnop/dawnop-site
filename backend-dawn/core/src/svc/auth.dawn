@@ -14,8 +14,7 @@ use util/jsonx.{obj, jint, jstr, jdatetime}
 use db/runtime.{DbConfig, with_db, without_extension}
 use db/sql.{Db, PStr, ColInt, ColStr, query, int_at, str_at, first_map}
 use util/jwt.{sign, verify}
-use util/crypto.{hmac_sha256_hex}
-use util/hmac.{eq_const}
+use util/crypto.{hmac_sha256_hex, eq_const}
 use qiniu/creds.{Qiniu}
 
 ## Authentication and application configuration, without transport resources.
