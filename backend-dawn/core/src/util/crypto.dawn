@@ -6,10 +6,10 @@
 # host, or fixed ones in a test); the UUID and token shapes are built on it here,
 # in plain Dawn, so this file has no JDK call left. `!Random` is installed with
 # `with_random_real` where the unit of work starts, next to `with_upstream`.
-use std/str
 use std/bytes
 use sha2/sha256
 use sha2/hmac
+use uuid/uuid as uuid_pkg
 use util/b64
 use std/io.{Random, random_bytes}
 
@@ -60,24 +60,19 @@ fn pad4(s: String) -> String =
     _ -> s # length % 4 == 1 is never valid base64; let the decoder report it
   }
 
+fn random_uuid() -> uuid_pkg.Uuid !Random =
+  match uuid_pkg.uuid_v4_from_random(random_bytes(16)) {
+    Ok(u) -> u
+    Err(e) -> panic(e.message)
+  }
+
 ## A random version 4 UUID in its 36-char dashed form (upload ids, opaque keys).
-pub fn uuid() -> String !Random = {
-  let h = uuid_hex()
-  join([str.slice(h, 0, 8), str.slice(h, 8, 12), str.slice(h, 12, 16), str.slice(h, 16, 20), str.slice(h, 20, 32)], "-")
-}
+pub fn uuid() -> String !Random = uuid_pkg.format_uuid(random_uuid())
 
 ## The same UUID with the dashes removed, the shape fm and WebDAV mint qiniu
 ## object keys in (an opaque 32-hex name, optionally suffixed with the file
-## extension). RFC 9562 section 5.4: 122 random bits, the version nibble of
-## byte 6 set to 4 and the two top bits of byte 8 set to 10 (the variant).
-pub fn uuid_hex() -> String !Random = {
-  let raw = random_bytes(16)
-  let fixed = fold(range(0, 16), bytes.buf(), (b, i) => {
-    let x = bytes.at(raw, i)
-    bytes.put(b, if i == 6 { (x & 15) | 64 } else if i == 8 { (x & 63) | 128 } else { x })
-  })
-  bytes.to_hex(bytes.freeze(fixed))
-}
+## extension). RFC 9562 section 5.4: 122 random bits, version 4, variant 10.
+pub fn uuid_hex() -> String !Random = uuid_pkg.format_uuid_simple(random_uuid())
 
 ## A bearer secret for a capability link: 32 random bytes (256 bits) as
 ## unpadded base64url, 43 characters, safe in a URL fragment and a header.
