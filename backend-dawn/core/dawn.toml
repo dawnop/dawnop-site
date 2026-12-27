@@ -36,3 +36,9 @@ url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
 version = "0.1.0"
 hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
 subdir = "packages/uuid"
+
+[deps.xml]
+url = "https://github.com/dawnlang-org/dawn-lang/archive/refs/tags/v0.110.0.zip"
+version = "0.1.0"
+hash = "d1:26b42b4e402778952b2b40c17b57fb62313e35a8d0eb1cd152da2f4f1909c969"
+subdir = "packages/xml"

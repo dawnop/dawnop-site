@@ -38,6 +38,7 @@ use qiniu/rs.{upload_file}
 use std/io.{Random, with_random_real}
 use std/io as io
 use util/crypto.{uuid, uuid_hex}
+use xml/xml.{XmlNode, Elem, elem, text_node, emit_xml}
 use util/http.{Upstream, tag_outbound}
 use util/runtime_ttl.{now_s}
 use util/errkind.{KConflict, KPrecondition, KUpstream, KTimeout, split_kind}
@@ -68,15 +69,6 @@ fn path_segs(rel: String) -> List[String] = filter(str.split(rel, "/"), s => s !
 # runs; paths.strip_slashes is the one that does. Hrefs are rebuilt from
 # segments anyway, so collapsing here is what the rest of the module expects.)
 fn path_join(s: String) -> String = join(path_segs(s), "/")
-
-# XML text escaping (& < >), matching xml.sax.saxutils.escape; & must go first.
-fn xml_escape(s: String) -> String = {
-  let a = str.replace(s, "&", "&amp;")
-  let b = str.replace(a, "<", "&lt;")
-  str.replace(b, ">", "&gt;")
-}
-
-# ---- dates (HTTP RFC1123 and ISO8601, both GMT) ----
 
 # ---- prefix / rel / href ----
 
@@ -135,47 +127,61 @@ fn href(prefix: String, rel: String, is_dir: Bool) -> String !io = {
 
 # ---- PROPFIND XML ----
 
-fn multistatus(inner: String) -> String =
-  "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">${inner}</D:multistatus>"
+fn xml_doc(root_name: String, children: List[XmlNode]) -> String =
+  "<?xml version=\"1.0\" encoding=\"utf-8\"?>" ++
+  emit_xml(elem(root_name, [("xmlns:D", "DAV:")], children))
 
-fn response_xml(prefix: String, rel: String, name: String, is_dir: Bool, size: Int, mime: String, mtime: Int, ctime: Int, etag: String) -> String !io = {
-  let typ = if is_dir { "<D:collection/>" } else { "" }
-  let extra =
-    if is_dir {
-      ""
-    } else {
-      let m = safe_persisted_mime(mime)
-      let etag_xml = if etag == "" { "" } else { "<D:getetag>${xml_escape(etag)}</D:getetag>" }
-      "<D:getcontentlength>${size}</D:getcontentlength><D:getcontenttype>${xml_escape(m)}</D:getcontenttype>${etag_xml}"
+fn dav_text(name: String, value: String) -> XmlNode =
+  Elem(elem(name, [], [text_node(value)]))
+
+fn multistatus(items: List[XmlNode]) -> String = xml_doc("D:multistatus", items)
+
+fn response_node(prefix: String, rel: String, name: String, is_dir: Bool, size: Int, mime: String, mtime: Int, ctime: Int, etag: String) -> XmlNode !io = {
+  let resourcetype = Elem(elem("D:resourcetype", [],
+    if is_dir { [Elem(elem("D:collection", [], []))] } else { [text_node("")] }))
+  var props: List[XmlNode] = [
+    dav_text("D:displayname", name),
+    resourcetype,
+    dav_text("D:getlastmodified", http_date(mtime)),
+    dav_text("D:creationdate", iso_date(ctime)),
+  ]
+  if not is_dir {
+    props = props ++ [
+      dav_text("D:getcontentlength", to_string(size)),
+      dav_text("D:getcontenttype", safe_persisted_mime(mime)),
+    ]
+    if etag != "" {
+      props = props ++ [dav_text("D:getetag", etag)]
     }
-  "<D:response><D:href>${xml_escape(href(prefix, rel, is_dir))}</D:href>" ++
-    "<D:propstat><D:prop>" ++
-    "<D:displayname>${xml_escape(name)}</D:displayname>" ++
-    "<D:resourcetype>${typ}</D:resourcetype>" ++
-    "<D:getlastmodified>${http_date(mtime)}</D:getlastmodified>" ++
-    "<D:creationdate>${iso_date(ctime)}</D:creationdate>" ++
-    "${extra}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+  }
+  Elem(elem("D:response", [], [
+    dav_text("D:href", href(prefix, rel, is_dir)),
+    Elem(elem("D:propstat", [], [
+      Elem(elem("D:prop", [], props)),
+      dav_text("D:status", "HTTP/1.1 200 OK"),
+    ])),
+  ]))
 }
 
 # A row's <D:response>. FileRow has no created_at column, so creationdate reuses
 # updated_at (a minor, documented divergence from FastAPI's o.created_at).
 const UNAVAILABLE: String = "download representation unavailable"
 
-fn entry_xml(prefix: String, o: FileRow, profile: String) -> Result[String, String] !io = {
+fn entry_node(prefix: String, o: FileRow, profile: String) -> Result[XmlNode, String] !io = {
   let logical_time = ts(o.updated_at)
-  if o.is_dir { return Ok(response_xml(prefix, o.path, basename(o.path), true, 0, o.content_type, logical_time, logical_time, "")) }
+  if o.is_dir { return Ok(response_node(prefix, o.path, basename(o.path), true, 0, o.content_type, logical_time, logical_time, "")) }
   let value = match representation.parse(o.representation, o.key, o.size, profile) {
     representation.Missing -> return Err(UNAVAILABLE)
     representation.ObjectIdentity(v) | representation.LocalEmpty(v) -> v
   }
   let v = representation.fields(value)
-  Ok(response_xml(prefix, o.path, basename(o.path), false, v.size, o.content_type, v.last_modified_s, logical_time, v.etag))
+  Ok(response_node(prefix, o.path, basename(o.path), false, v.size, o.content_type, v.last_modified_s, logical_time, v.etag))
 }
 
-fn kids_xml(prefix: String, rows: List[FileRow], profile: String) -> Result[String, String] !io = {
-  var xml = ""
-  for row in rows { xml = xml ++ entry_xml(prefix, row, profile)? }
-  Ok(xml)
+fn kids_nodes(prefix: String, rows: List[FileRow], profile: String) -> Result[List[XmlNode], String] !io = {
+  var nodes: List[XmlNode] = []
+  for row in rows { nodes = nodes ++ [entry_node(prefix, row, profile)?] }
+  Ok(nodes)
 }
 
 # RFC 4918 §9.1 gives PROPFIND three Depth values — 0, 1 and infinity — and this
@@ -219,16 +225,16 @@ fn propfind(a: Auth, req: Request, rel: String) -> Result[Response, HttpError] !
 fn propfind_body(prefix: String, rel: String, depth: String, profile: String) -> Result[Option[String], String] !Db !io =
   if rel == "" {
     let now = now_s()
-    let self_xml = response_xml(prefix, "", "", true, 0, "", now, now, "")
+    let self_node = response_node(prefix, "", "", true, 0, "", now, now, "")
     let kids: List[FileRow] = if depth != "0" { children("")? } else { [] }
-    Ok(Some(multistatus(self_xml ++ kids_xml(prefix, kids, profile)?)))
+    Ok(Some(multistatus([self_node] ++ kids_nodes(prefix, kids, profile)?)))
   } else {
     match get_row(rel)? {
       None -> Ok(None)
       Some(o) -> {
-        let self_xml = entry_xml(prefix, o, profile)?
+        let self_node = entry_node(prefix, o, profile)?
         let kids: List[FileRow] = if depth != "0" && o.is_dir { children(rel)? } else { [] }
-        Ok(Some(multistatus(self_xml ++ kids_xml(prefix, kids, profile)?)))
+        Ok(Some(multistatus([self_node] ++ kids_nodes(prefix, kids, profile)?)))
       }
     }
   }
@@ -915,13 +921,18 @@ fn copy_subtree(a: Auth, rel: String, dst: String, overwrite: Bool) -> Result[Su
 fn lock_response(req: Request, rel: String) -> Response !Random !io = {
   let prefix = dav_prefix(req)
   let token = "opaquelocktoken:${uuid()}"
-  let body =
-    "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock>" ++
-    "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>" ++
-    "<D:depth>infinity</D:depth><D:timeout>Second-3600</D:timeout>" ++
-    "<D:locktoken><D:href>${token}</D:href></D:locktoken>" ++
-    "<D:lockroot><D:href>${xml_escape(href(prefix, rel, false))}</D:href></D:lockroot>" ++
-    "</D:activelock></D:lockdiscovery></D:prop>"
+  let body = xml_doc("D:prop", [
+    Elem(elem("D:lockdiscovery", [], [
+      Elem(elem("D:activelock", [], [
+        Elem(elem("D:locktype", [], [Elem(elem("D:write", [], []))])),
+        Elem(elem("D:lockscope", [], [Elem(elem("D:exclusive", [], []))])),
+        dav_text("D:depth", "infinity"),
+        dav_text("D:timeout", "Second-3600"),
+        Elem(elem("D:locktoken", [], [dav_text("D:href", token)])),
+        Elem(elem("D:lockroot", [], [dav_text("D:href", href(prefix, rel, false))])),
+      ])),
+    ])),
+  ])
   with_header(raw(200, "application/xml; charset=\"utf-8\"", body), "Lock-Token", "<${token}>")
 }
 
