@@ -229,14 +229,16 @@ function drop(event) {
         :icon="Upload"
         :disabled="!ready || busy || importing"
         :loading="importing"
-        @click="fileInput.click()"
+        @click="fileInput?.click()"
         >导入 .md</el-button
       >
       <input
         ref="fileInput"
         type="file"
-        accept=".md"
-        hidden
+        accept=".md,.markdown,text/markdown,text/plain"
+        class="import-file-input"
+        tabindex="-1"
+        aria-hidden="true"
         @change="importFile($event.target.files[0])"
       />
     </div>
@@ -378,6 +380,15 @@ function drop(event) {
 .compose-heading .el-button {
   margin-right: -12px;
   color: var(--muted);
+}
+.import-file-input {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 .compose-document {
   position: relative;
