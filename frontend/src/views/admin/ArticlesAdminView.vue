@@ -126,7 +126,7 @@ async function togglePublish(a) {
 }
 
 function pickImport() {
-  fileInput.value.click()
+  fileInput.value?.click()
 }
 
 // 导入复用「新建文章」流程：读出 .md 文本，存入 sessionStorage，跳到新建页预填、预览后再保存
@@ -191,7 +191,15 @@ onMounted(load)
       </el-select>
       <el-button v-if="fStatus || fPageId || fq" link @click="resetFilters">重置</el-button>
       <div class="tb-actions">
-        <input ref="fileInput" type="file" accept=".md,text/markdown" hidden @change="onImport" />
+        <input
+          ref="fileInput"
+          type="file"
+          accept=".md,.markdown,text/markdown,text/plain"
+          class="import-file-input"
+          tabindex="-1"
+          aria-hidden="true"
+          @change="onImport"
+        />
         <el-button :icon="Upload" @click="pickImport">导入 .md</el-button>
         <el-button type="primary" :icon="EditPen" @click="router.push('/admin/articles/new')">
           写文章
@@ -356,6 +364,15 @@ onMounted(load)
   margin-left: auto;
   display: flex;
   gap: 10px;
+}
+.import-file-input {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 .search {
   width: 240px;

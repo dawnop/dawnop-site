@@ -336,8 +336,17 @@ onUnmounted(() => {
               >选择文件 <el-icon><ArrowRight /></el-icon
             ></span>
             <p class="zone-caption">单个文件不超过 {{ fmtBytes(drop.max_file_bytes) }}</p>
-            <input ref="fileInput" type="file" multiple hidden @change="onPicked" />
           </div>
+          <!-- 放在 .zone 外避免 click 冒泡循环，并用视觉隐藏代替 hidden 以兼容移动端选择器 -->
+          <input
+            ref="fileInput"
+            type="file"
+            multiple
+            class="drop-file-input"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="onPicked"
+          />
           <p class="upload-note">
             <el-icon><Lock /></el-icon> 仅接收方可见，同名文件自动改名。
           </p>
@@ -605,6 +614,15 @@ button.choose-button:hover {
   color: var(--muted);
   font-size: var(--el-font-size-extra-small);
   margin: 16px 0 0;
+}
+.drop-file-input {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 .upload-note {
   display: flex;

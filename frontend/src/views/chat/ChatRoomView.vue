@@ -687,7 +687,9 @@ onBeforeUnmount(() => {
             ref="fileInput"
             type="file"
             multiple
-            hidden
+            class="composer-file-input"
+            tabindex="-1"
+            aria-hidden="true"
             :accept="att.accept.value"
             @change="onPick"
           />
@@ -698,7 +700,7 @@ onBeforeUnmount(() => {
             :disabled="locked || att.full.value"
             :aria-label="att.mode.value === 1 ? '添加图片' : '添加图片或文件'"
             :title="att.mode.value === 1 ? '添加图片' : '添加图片或文件'"
-            @click="fileInput.click()"
+            @click="fileInput?.click()"
           >
             <el-icon><Paperclip /></el-icon>
           </button>
@@ -1030,6 +1032,16 @@ onBeforeUnmount(() => {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+.composer-file-input {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .composer-att {

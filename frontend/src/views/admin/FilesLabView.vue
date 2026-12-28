@@ -95,6 +95,26 @@ const {
 
 <template>
   <div class="fm">
+    <!-- 放在顶层并用视觉隐藏代替 hidden，避免移动端不挂载或系统拦截 display: none 的文件选择器 -->
+    <input
+      ref="fileInput"
+      type="file"
+      multiple
+      class="fm-file-input"
+      tabindex="-1"
+      aria-hidden="true"
+      @change="transfers.onFilesPicked"
+    />
+    <input
+      ref="dirInput"
+      type="file"
+      multiple
+      webkitdirectory
+      class="fm-file-input"
+      tabindex="-1"
+      aria-hidden="true"
+      @change="transfers.onFilesPicked"
+    />
     <div class="fm-card">
       <!-- 左侧：目录树 + 存储条（移动端隐藏，改用面包屑导航） -->
       <aside v-if="!isMobile" class="fm-side" :style="{ width: sideW + 'px' }">
@@ -110,15 +130,6 @@ const {
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <input ref="fileInput" type="file" multiple hidden @change="transfers.onFilesPicked" />
-        <input
-          ref="dirInput"
-          type="file"
-          multiple
-          webkitdirectory
-          hidden
-          @change="transfers.onFilesPicked"
-        />
 
         <div class="fm-tree">
           <el-tree
@@ -764,6 +775,15 @@ const {
   min-height: 0;
   display: flex;
   position: relative; /* 传输列表浮层的定位基准 */
+}
+.fm-file-input {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 .fm-card {
   flex: 1;

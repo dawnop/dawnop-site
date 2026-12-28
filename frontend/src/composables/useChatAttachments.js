@@ -61,7 +61,7 @@ export function useChatAttachments(opts) {
     }
   })
   const enabled = computed(() => mode.value > 0)
-  const accept = computed(() => (mode.value === 1 ? 'image/*' : ''))
+  const accept = computed(() => (mode.value === 1 ? 'image/*' : undefined))
   const uploading = computed(() => items.some((i) => i.state === 'uploading'))
   const hasError = computed(() => items.some((i) => i.state === 'error'))
   const readyIds = computed(() => items.filter((i) => i.state === 'ready').map((i) => i.id))
