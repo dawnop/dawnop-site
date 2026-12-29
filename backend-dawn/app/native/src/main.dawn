@@ -186,36 +186,36 @@ fn run_reactor_server(
   srv_cfg: ServerConfig,
 ) -> Result[Result[Unit, ForeignError], ForeignError] !io =
   with_reactor(() =>
-    with_wake_hub(hub => {
-      let chat_hub = ChatHub {
-        ticket = _room => Ticket { wait = _ms => false },
-        notify = room => hub_notify_sync(hub, "r${room}"),
-        enter = (_source, _total, _each) => false,
-        leave = _source => (),
-        waiting = room => hub_waiting_sync(hub, "r${room}"),
-      }
-      let all_routes = app_routes_with_download(app, http, download_origin, chat_hub)
-      let sync_routes = filter(all_routes, r => not is_async_route(r.method, r.pattern))
-      let async_list = build_async_routes(app, download_origin, hub, chat_hub)
-      let table = with_async_routes(reactor_routes(sync_routes), async_list)
-      let middleware = [
-        with_sync_logging_to_stderr,
-        with_date,
-        next => with_cors(app.origin, next),
-        next => with_body_limit(2000000, next),
-      ]
-      let report = serve_tcp_routes_graceful(
-        "127.0.0.1",
-        app.port,
-        srv_cfg,
-        table,
-        middleware,
-        drain_timeout_ms = 10000,
-        on_shutdown = _sig => hub_shutdown_sync(hub),
-      )?
-      io.eprintln("backend-dawn native stopped: signal=${report.signal} drained=${report.drained}")
-      Ok(())
-    })
+      with_wake_hub(hub => {
+        let chat_hub = ChatHub {
+          ticket = _room => Ticket { wait = _ms => false },
+          notify = room => hub_notify_sync(hub, "r${room}"),
+          enter = (_source, _total, _each) => false,
+          leave = _source => (),
+          waiting = room => hub_waiting_sync(hub, "r${room}"),
+        }
+        let all_routes = app_routes_with_download(app, http, download_origin, chat_hub)
+        let sync_routes = filter(all_routes, r => not is_async_route(r.method, r.pattern))
+        let async_list = build_async_routes(app, download_origin, hub, chat_hub)
+        let table = with_async_routes(reactor_routes(sync_routes), async_list)
+        let middleware = [
+          with_sync_logging_to_stderr,
+          with_date,
+          next => with_cors(app.origin, next),
+          next => with_body_limit(2000000, next),
+        ]
+        let report = serve_tcp_routes_graceful(
+          "127.0.0.1",
+          app.port,
+          srv_cfg,
+          table,
+          middleware,
+          drain_timeout_ms = 10000,
+          on_shutdown = _sig => hub_shutdown_sync(hub),
+        )?
+        io.eprintln("backend-dawn native stopped: signal=${report.signal} drained=${report.drained}")
+        Ok(())
+      })
   )
 
 fn is_async_route(method: String, pattern: String) -> Bool =
@@ -223,24 +223,24 @@ fn is_async_route(method: String, pattern: String) -> Bool =
     true
   } else if method == "GET" && (
     pattern == CHAT_MESSAGES_PATH ||
-    pattern == MONITOR_PATH ||
-    pattern == "/api/fm/content" ||
-    pattern == "/api/fm/stats" ||
-    pattern == "/api/drop"
+      pattern == MONITOR_PATH ||
+      pattern == "/api/fm/content" ||
+      pattern == "/api/fm/stats" ||
+      pattern == "/api/drop"
   ) {
     true
   } else if method == "POST" && (
     pattern == "/api/fm/delete" ||
-    pattern == "/api/fm/copy" ||
-    pattern == "/api/fm/save" ||
-    pattern == "/api/fm/create-file" ||
-    pattern == "/api/fm/register" ||
-    pattern == "/api/fm/upload" ||
-    pattern == "/api/drop/upload-token" ||
-    pattern == "/api/drop/register" ||
-    pattern == CHAT_ATTACH_PATH ||
-    pattern == CHAT_ATTACH_COMPLETE_PATH ||
-    pattern == CHAT_ADMIN_DESTROY_PATH
+      pattern == "/api/fm/copy" ||
+      pattern == "/api/fm/save" ||
+      pattern == "/api/fm/create-file" ||
+      pattern == "/api/fm/register" ||
+      pattern == "/api/fm/upload" ||
+      pattern == "/api/drop/upload-token" ||
+      pattern == "/api/drop/register" ||
+      pattern == CHAT_ATTACH_PATH ||
+      pattern == CHAT_ATTACH_COMPLETE_PATH ||
+      pattern == CHAT_ADMIN_DESTROY_PATH
   ) {
     true
   } else if method == "PUT" && pattern == "/api/drop/files/{name}" {
@@ -298,38 +298,38 @@ fn build_async_routes(
   let core_async: List[AsyncRoute] = [
     mk_async("GET", CHAT_MESSAGES_PATH, [], None, None, async_chat_messages(a, hub)),
     mk_async("GET", MONITOR_PATH, [], None, None, req =>
-      render_async(with_clock_cooperative(() => with_upstream_reactor(() =>
-        api_monitor.monitor_async(a, app.monitor, mon_cell, respack_cell, cpu_cell, req))))),
+        render_async(with_clock_cooperative(() => with_upstream_reactor(() =>
+            api_monitor.monitor_async(a, app.monitor, mon_cell, respack_cell, cpu_cell, req))))),
     mk_async("GET", "/api/fm/content", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.content_upstream(a, download_origin, req)))),
+        render_async(with_upstream_reactor(() => api_fm.content_upstream(a, download_origin, req)))),
     mk_async("GET", "/api/fm/stats", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.stats_upstream(a, space_cell, respack_cell, req)))),
+        render_async(with_upstream_reactor(() => api_fm.stats_upstream(a, space_cell, respack_cell, req)))),
     mk_async("POST", "/api/fm/delete", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.delete_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_fm.delete_upstream(a, req)))),
     mk_async("POST", "/api/fm/copy", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.copy_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_fm.copy_upstream(a, req)))),
     mk_async("POST", "/api/fm/save", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.save_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_fm.save_upstream(a, req)))),
     mk_async("POST", "/api/fm/create-file", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.create_file_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_fm.create_file_upstream(a, req)))),
     mk_async("POST", "/api/fm/register", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.register_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_fm.register_upstream(a, req)))),
     mk_async("POST", "/api/fm/upload", ["raw-body"], None, None, req =>
-      render_async(with_upstream_reactor(() => api_fm.upload_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_fm.upload_upstream(a, req)))),
     mk_async("GET", "/api/drop", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_drop.info_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_drop.info_upstream(a, req)))),
     mk_async("POST", "/api/drop/upload-token", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_drop.upload_token_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_drop.upload_token_upstream(a, req)))),
     mk_async("POST", "/api/drop/register", [], None, None, req =>
-      render_async(with_upstream_reactor(() => api_drop.register_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_drop.register_upstream(a, req)))),
     mk_async("PUT", "/api/drop/files/{name}", ["raw-body", "stream-body"], Some(MAX_MAX_FILE_BYTES), Some(api_drop.put_guard(a)), req =>
-      render_async(with_upstream_reactor(() => api_drop.put_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_drop.put_upstream(a, req)))),
     mk_async("POST", CHAT_ATTACH_PATH, [], Some(2048), None, req =>
-      render_async(with_upstream_reactor(() => api_chat.attach_slot_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_chat.attach_slot_upstream(a, req)))),
     mk_async("POST", CHAT_ATTACH_COMPLETE_PATH, [], Some(256), None, req =>
-      render_async(with_upstream_reactor(() => api_chat.attach_complete_upstream(a, req)))),
+        render_async(with_upstream_reactor(() => api_chat.attach_complete_upstream(a, req)))),
     mk_async("POST", CHAT_ADMIN_DESTROY_PATH, [], Some(4096), None, req =>
-      render_async(with_upstream_reactor(() => api_chat_admin.attachments_destroyed_upstream(a, chat_hub, req)))),
+        render_async(with_upstream_reactor(() => api_chat_admin.attachments_destroyed_upstream(a, chat_hub, req)))),
   ]
   let dav_async: List[AsyncRoute] = map(webdav.DAV_VERBS, verb => {
     let tags = if verb == "PUT" { ["raw-body", "no-cors", "stream-body"] } else { ["raw-body", "no-cors"] }
@@ -345,8 +345,8 @@ fn build_async_routes(
       Some(webdav.dav_header_guard())
     }
     mk_async(verb, DAV_PATH, tags, limit, guard, req =>
-      render_async(with_clock_cooperative(() => with_upstream_reactor(() =>
-        webdav.dav_handler_async(a, verb, download_origin, req)))))
+        render_async(with_clock_cooperative(() => with_upstream_reactor(() =>
+            webdav.dav_handler_async(a, verb, download_origin, req)))))
   })
   core_async ++ dav_async
 }
@@ -619,11 +619,11 @@ fn test_reactor_concurrency_body() -> Result[Unit, ForeignError] !Fiber !Timer !
   let sync_rs = [route_get("/api/health", _req => Ok(text(200, "ok")))]
   let async_rs = [
     mk_async("GET", "/api/slow-upstream", [], None, None, _req =>
-      render_async(with_upstream_reactor(() =>
-        match fetch("http://127.0.0.1:${mock_port}/delayed", []) {
-          Ok(r) -> Ok(text(r.status, r.body))
-          Err(m) -> Err(http_error(502, m))
-        }))),
+        render_async(with_upstream_reactor(() =>
+            match fetch("http://127.0.0.1:${mock_port}/delayed", []) {
+              Ok(r) -> Ok(text(r.status, r.body))
+              Err(m) -> Err(http_error(502, m))
+            }))),
     mk_async("GET", "/api/slow-clock", [], None, None, _req => {
       with_clock_cooperative(() => io.sleep_ns(300_000_000))
       text(200, "slept")
@@ -754,19 +754,19 @@ fn panicking_prep() -> PollPrep = {
 
 test "panic-safe WakeHub ticket cleanup leaves zero active rooms or waiters" {
   let ran = with_reactor(() =>
-    with_wake_hub(hub => {
-      let tk = hub_ticket(hub, "r999")?
-      assert hub_stats(hub).active_rooms == 1
-      let pre = catch_panic(panicking_prep)
-      match pre {
-        Err(_) -> hub_ticket_close(hub, tk)
-        Ok(_) -> hub_ticket_close(hub, tk)
-      }
-      let st = hub_stats(hub)
-      assert st.active_rooms == 0
-      assert st.total_waiters == 0
-      Ok(())
-    })
+      with_wake_hub(hub => {
+        let tk = hub_ticket(hub, "r999")?
+        assert hub_stats(hub).active_rooms == 1
+        let pre = catch_panic(panicking_prep)
+        match pre {
+          Err(_) -> hub_ticket_close(hub, tk)
+          Ok(_) -> hub_ticket_close(hub, tk)
+        }
+        let st = hub_stats(hub)
+        assert st.active_rooms == 0
+        assert st.total_waiters == 0
+        Ok(())
+      })
   )
   assert match ran { Ok(Ok(_)) -> true, _ -> false }
 }
