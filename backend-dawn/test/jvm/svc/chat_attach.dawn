@@ -3,7 +3,8 @@ use db/runtime.{DbConfig, DbOps}
 use repo/repo_chat_att.{Filter}
 use db/sql.{exec, scalar_int}
 use util/crypto.{b64url_decode}
-use site_core/util/http.{HttpResp, TextBody, pending, no_answer}
+use site_core/util/http.{HttpResp, HeadResp, TextBody, pending, no_answer}
+use repo/repo_fm
 use test_support
 use rep_support
 use svc/chat
@@ -1108,4 +1109,37 @@ test "a destroy of many pictures asks the CDN in requests of at most twenty URLs
   assert len(asks) == 2
   assert len(str.split(asks[0], "https://cdn.test/")) == 21
   assert len(str.split(asks[1], "https://cdn.test/")) == 5
+}
+
+test "complete creates chat, room and monthly mirror folder rows so FM and WebDAV see the attachment" {
+  let c = db()
+  let _a = ask(c, 1, 150, T0)
+  let row = att(c, 1)
+  let r = {
+    with handle Upstream {
+      exchange_head(_req) => Ok(HeadResp { status = 200, headers = [("etag", "\"img-etag\""), ("last-modified", "Thu, 01 Jan 2026 00:00:00 GMT"), ("content-length", "150")] })
+      exchange(req) => {
+        if str.contains(req.url, "/stat/") { Ok(HttpResp { status = 200, body = "{\"fsize\":150,\"hash\":\"ok-hash\",\"mimeType\":\"image/png\"}" }) }
+        else if str.contains(req.url, "?imageInfo") { Ok(HttpResp { status = 200, body = "{\"format\":\"png\",\"width\":16,\"height\":8}" }) }
+        else { Err(no_answer("exchange ${req.url}")) }
+      }
+      exchange_bytes(_req) => Err(no_answer("exchange_bytes"))
+      exchange_stream(_req) => Err(no_answer("exchange_stream"))
+      exchange_start(_req) => Err(no_answer("exchange_start"))
+    }
+    complete(auth_of(c), SRC, "lobby", mkey(1), "", 1, T0 + 5)
+  }
+  match r {
+    Ok(Ok(done)) -> { assert done.state == "ready" }
+    _ -> { assert false }
+  }
+  # All three ancestor directory rows exist: chat, chat/lobby, chat/lobby/2027-01.
+  assert n(c, "select count(*) from files where path='chat' and is_dir=1") == 1
+  assert n(c, "select count(*) from files where path='chat/lobby' and is_dir=1") == 1
+  assert n(c, "select count(*) from files where path='chat/lobby/2027-01' and is_dir=1") == 1
+  assert n(c, "select count(*) from files where path='${row.mirror_path}' and is_dir=0") == 1
+  assert with_jdbc(c, () => repo_fm.validate_webdav_ancestors(row.mirror_path)) == Ok(())
+  let children = must(with_jdbc(c, () => repo_fm.children("chat/lobby/2027-01")))
+  assert len(children) == 1
+  assert children[0].path == row.mirror_path
 }

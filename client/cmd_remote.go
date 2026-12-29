@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
@@ -89,17 +90,42 @@ func (t *tcFlags) register(fs *flag.FlagSet, withAllow bool) {
 	}
 }
 
-// loadAuthorizedKeys reads authorized_keys text from a file or an http(s) URL.
+// checkKeysURL validates an --authorized-keys URL. Plain http is only allowed
+// for loopback hosts so SSH authorization material is never fetched in the
+// clear over the network.
+func checkKeysURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("invalid --authorized-keys URL %q", raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		ip := net.ParseIP(u.Hostname())
+		if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return nil, errors.New("--authorized-keys URL must use https (http is only allowed for loopback)")
+		}
+	default:
+		return nil, fmt.Errorf("unsupported --authorized-keys URL scheme %q", u.Scheme)
+	}
+	return u, nil
+}
+
+// loadAuthorizedKeys reads authorized_keys text from a file or an https URL
+// (plain http is allowed only for loopback).
 func loadAuthorizedKeys(ctx context.Context, src string) ([]string, error) {
 	var b []byte
 	if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
+		if _, err := checkKeysURL(src); err != nil {
+			return nil, err
+		}
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := netapi.NewHTTPClient().Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("fetch authorized keys: %w", err)
 		}
@@ -405,16 +431,18 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 	// An 8-character code is looked up; anything longer is the address itself.
 	var (
 		api     *netapi.Remote
+		relay   netapi.Relay
 		hostKey string
 	)
 	if code, err := token.Normalize(addr); err == nil {
 		api = &netapi.Remote{HC: netapi.NewHTTPClient(), Server: *server, Code: code}
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		items, err := api.Lookup(lctx)
+		items, r, err := api.Lookup(lctx)
 		cancel()
 		if err != nil {
 			return hint(err)
 		}
+		relay = r
 		s, err := pickSession(items, *name, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), stdout, stderr)
 		if err != nil {
 			return err
@@ -433,13 +461,17 @@ func cmdConnect(args []string, stdout, stderr io.Writer) error {
 		// the code can publish one: only dial it if it names this site's relay.
 		d := t.derp
 		if d.HostPort == "" {
-			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			cfg, err := api.Config(cctx)
-			cancel()
-			if err != nil {
-				return hint(err)
+			if relay.Host != "" && relay.Port != 0 {
+				d = tcnet.DERP{HostPort: relay.HostPort(), CertPin: relay.CertPin, STUNPort: relay.STUNPort}
+			} else {
+				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				cfg, err := api.Config(cctx)
+				cancel()
+				if err != nil {
+					return hint(err)
+				}
+				d = tcnet.DERP{HostPort: cfg.Relay.HostPort(), CertPin: cfg.Relay.CertPin, STUNPort: cfg.Relay.STUNPort}
 			}
-			d = tcnet.DERP{HostPort: cfg.Relay.HostPort(), CertPin: cfg.Relay.CertPin, STUNPort: cfg.Relay.STUNPort}
 		}
 		if err := tcnet.CheckAddrRelay(tailcat.Addr(addr), d); err != nil {
 			return fmt.Errorf("refusing the published address: %w", err)

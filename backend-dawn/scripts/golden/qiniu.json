@@ -3067,6 +3067,12 @@
    "name": "我的电脑",
    "address_is_the_published_one": true,
    "last_seen_is_now": true,
+   "derp": {
+    "host": "derp.contract.test",
+    "port": 8443,
+    "cert_pin": "sha256-raw:00ff",
+    "stun_port": 3478
+   },
    "cache_control": "no-store"
   },
   "net.remote.lookup.spends-nothing": {
@@ -3096,7 +3102,8 @@
    "body": {
     "ok": true,
     "heartbeat_s": 20
-   }
+   },
+   "cache_control": "no-store"
   },
   "net.remote.heartbeat.refreshes-last-seen": {
    "last_seen_is_now": true
@@ -3182,6 +3189,7 @@
    "body": {
     "ok": true
    },
+   "cache_control": "no-store",
    "row_gone": true
   },
   "net.remote.close.again-is-fine": {
@@ -3846,7 +3854,8 @@
    "hash_is_the_buckets": true,
    "directories": [
     "chat",
-    "chat/board"
+    "chat/board",
+    "chat/board/<yyyy-mm>"
    ]
   },
   "chat.att.complete.twice": {

@@ -190,6 +190,16 @@ def build(output, work, sha):
     assert (
         not probe.stdout and f"sqlite_path={output}/lib/libsqlite3.so.0" in probe.stderr
     )
+    backfill_probe = subprocess.run(
+        [str(output / "dawnop-native"), "--representation-backfill", "/nonexistent"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert (
+        not backfill_probe.stderr
+        and '"download-k2-backfill-v1"' in backfill_probe.stdout
+    )
     print(probe.stderr.strip(), flush=True)
     print(
         f"PASS native artifact: {len(files)} files, private SQLite 3.54.1 and simple 0.7.1",

@@ -140,15 +140,17 @@ func (r *Remote) Close(ctx context.Context, remoteID string) error {
 	return r.call(ctx, http.MethodPost, "/api/net/remote/close", map[string]string{"remote_id": remoteID}, nil)
 }
 
-// Lookup returns the live sessions under the code. Spends nothing.
-func (r *Remote) Lookup(ctx context.Context) ([]Session, error) {
+// Lookup returns the live sessions under the code together with the site's
+// relay config (when provided by the server). Spends nothing.
+func (r *Remote) Lookup(ctx context.Context) ([]Session, Relay, error) {
 	var out struct {
 		Items []Session `json:"items"`
+		Relay Relay     `json:"derp"`
 	}
 	if err := r.call(ctx, http.MethodGet, "/api/net/remote/lookup", nil, &out); err != nil {
-		return nil, err
+		return nil, Relay{}, err
 	}
-	return out.Items, nil
+	return out.Items, out.Relay, nil
 }
 
 // IsGone reports whether err is the server saying the code or session no

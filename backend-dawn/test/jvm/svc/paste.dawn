@@ -212,3 +212,16 @@ test "creating with a bad password is refused before anything is stored" {
   }
   assert with_jdbc(c, () => scalar_int("select count(*) from pastes", [])) == Ok(0)
 }
+
+test "creating a password paste succeeds when expired pastes previously filled storage count" {
+  let c = mem_db()
+  let _lim = with_jdbc(c, () => exec("update paste_settings set value = 1 where key = 'stored_count'", []))
+  # Insert an already-expired paste occupying the 1 slot.
+  let _exp = with_jdbc(c, () => exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash,password_hash) values('old','T','body',?,?,4,'text',null,'public',0,'th-old',null)", [PInt(NOW - 7200), PInt(NOW - 1)]))
+  match with_jdbc(c, () => create("s", "v4:00000009", "New", "hello", 3600, "text", None, "public", false, "th-new", Some("secret123"), salt16(), NOW, "new1")) {
+    Ok(Ok(p)) -> { assert p.has_password }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes where id = 'new1'", [])) == Ok(1)
+  assert with_jdbc(c, () => scalar_int("select count(*) from pastes where id = 'old'", [])) == Ok(0)
+}

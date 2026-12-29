@@ -211,12 +211,19 @@ func probeRelay(ctx context.Context, s *tailcat.Server, d DERP, ks *tailcat.KeyS
 	return fmt.Errorf("the relay does not carry traffic from this machine (%v): check --derp-cert-pin and that the relay port is reachable", err)
 }
 
+func normSTUNPort(port int) int {
+	if port == 0 {
+		return 3478
+	}
+	return port
+}
+
 // CheckAddrRelay refuses an address whose embedded relay is not the one in d:
-// exactly one region with exactly one node, that node's host, port and
-// certificate pin equal to d's, and no switch that turns certificate checks
-// off. An address carries its own relay details and whoever holds a code
-// can publish any address, so a client that dials one must first make sure it
-// would only talk to the site's relay.
+// exactly one region with exactly one node, that node's host, port, IPv4/IPv6
+// overrides, STUN port and certificate pin matching d's, and no switch that
+// turns certificate checks off. An address carries its own relay details and
+// whoever holds a code can publish any address, so a client that dials one must
+// first make sure it would only talk to the site's relay.
 func CheckAddrRelay(addr tailcat.Addr, d DERP) error {
 	want, err := d.Region()
 	if err != nil {
@@ -238,6 +245,15 @@ func CheckAddrRelay(addr tailcat.Addr, d DERP) error {
 	}
 	if got.HostName != w.HostName || got.DERPPort != w.DERPPort || got.CertName != w.CertName {
 		return fmt.Errorf("the address uses relay %s:%d, not this site's %s:%d", got.HostName, got.DERPPort, w.HostName, w.DERPPort)
+	}
+	if got.IPv4 != "" && got.IPv4 != w.IPv4 {
+		return fmt.Errorf("the address overrides relay IPv4 with %q (expected %q)", got.IPv4, w.IPv4)
+	}
+	if got.IPv6 != "" && got.IPv6 != w.IPv6 {
+		return fmt.Errorf("the address overrides relay IPv6 with %q (expected %q)", got.IPv6, w.IPv6)
+	}
+	if normSTUNPort(got.STUNPort) != normSTUNPort(w.STUNPort) {
+		return fmt.Errorf("the address uses STUN port %d, not this site's %d", normSTUNPort(got.STUNPort), normSTUNPort(w.STUNPort))
 	}
 	return nil
 }

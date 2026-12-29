@@ -2,9 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dawnop/dawnop-site/client/internal/netapi"
@@ -93,5 +99,67 @@ func TestRemoteNeedsACodeOrKeys(t *testing.T) {
 	}
 	if err := cmdRemote([]string{"ABCD-2345", "--authorized-keys", "x"}, &out, &out); err == nil {
 		t.Error("a code together with --authorized-keys was accepted")
+	}
+}
+
+func TestLoadAuthorizedKeysSecurity(t *testing.T) {
+	ctx := context.Background()
+
+	// Reject plaintext http:// for non-loopback hosts.
+	for _, bad := range []string{
+		"http://example.com/keys",
+		"http://198.51.100.1/keys",
+		"http://10.0.0.1:8080/keys",
+	} {
+		if _, err := loadAuthorizedKeys(ctx, bad); err == nil {
+			t.Errorf("%q: expected plaintext non-loopback http URL to be rejected", bad)
+		}
+	}
+
+	// Allow loopback http:// and read body.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ssh-ed25519 AAAA test\n"))
+	}))
+	defer srv.Close()
+	lines, err := loadAuthorizedKeys(ctx, srv.URL)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "ssh-ed25519 AAAA test") {
+		t.Fatalf("loopback http fetch: %v %v", lines, err)
+	}
+
+	// Reject HTTP redirects (via netapi.NewHTTPClient).
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_, _ = w.Write([]byte("ssh-ed25519 AAAA evil\n"))
+	}))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redir.Close()
+	if _, err := loadAuthorizedKeys(ctx, redir.URL); err == nil {
+		t.Fatal("redirect was followed")
+	}
+	if targetHits.Load() != 0 {
+		t.Fatal("redirect target was contacted")
+	}
+
+	// Reject untrusted HTTPS certificates (proves netapi.NewHTTPClient TLS pool is used).
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ssh-ed25519 AAAA selfsigned\n"))
+	}))
+	defer tlsSrv.Close()
+	if _, err := loadAuthorizedKeys(ctx, tlsSrv.URL); err == nil {
+		t.Fatal("self-signed https server was accepted")
+	}
+
+	// Local files still work.
+	p := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(p, []byte("ssh-ed25519 AAAA local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines, err = loadAuthorizedKeys(ctx, p)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "ssh-ed25519 AAAA local") {
+		t.Fatalf("local file: %v %v", lines, err)
 	}
 }

@@ -58,7 +58,9 @@ __attribute__((constructor)) static void package_start(int argc, char **argv, ch
     void *db = NULL, *stmt = NULL;
     if (open_db(":memory:", &db)) refuse("memory probe open");
     if (prepare(db, "SELECT sqlite_version(), sqlite_source_id()", -1, &stmt, NULL) || step(stmt) != 100) refuse("engine SQL probe");
-    fprintf(stderr, "sqlite_path=%s sqlite_version=%s sqlite_source_id=%s\n", actual, text(stmt, 0), text(stmt, 1));
+    if (!(argc >= 2 && !strcmp(argv[1], "--representation-backfill"))) {
+        fprintf(stderr, "sqlite_path=%s sqlite_version=%s sqlite_source_id=%s\n", actual, text(stmt, 0), text(stmt, 1));
+    }
     finalize(stmt);
     if (snprintf(extension, sizeof(extension), "%s/extensions/libsimple.so", exe) >= (int)sizeof(extension)) refuse("extension path length");
     if (enable(db, 1) || load(db, extension, "sqlite3_simple_init", NULL) || enable(db, 0)) refuse("pinned simple extension");

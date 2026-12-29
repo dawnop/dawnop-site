@@ -15,6 +15,8 @@ use json/parser as json_parser
 use json/value.{JObj, JInt}
 
 pub const EMPTY_ETAG: String = "\"dawn-empty-v1\""
+# Small forward clock skew tolerated between the upstream object store and this host.
+pub const MAX_CLOCK_SKEW_S: Int = 10
 pub type Stored = { kind: Option[String], key: Option[String], profile: Option[String], etag: Option[String], last_modified_s: Option[Int] }
 pub type Fields = { kind: String, key: String, profile: String, etag: String, last_modified_s: Int, size: Int }
 pub opaque type Published = Fields
@@ -89,7 +91,7 @@ pub fn from_head(h: HeadResp, key: String, expected: Int, p: String, published_s
     None -> return Err(bad) }
   let lm = match parse_http_date(date) { Some(n) -> n
     None -> return Err(bad) }
-  if not valid_etag(etag) || size != expected || lm > published_s || published_s < 0 { return Err(bad) }
+  if not valid_etag(etag) || size != expected || published_s < 0 || lm > published_s + MAX_CLOCK_SKEW_S { return Err(bad) }
   Ok(Fields { kind = if size == 0 { "local-empty-v1" } else { "object-identity-v1" }, key = key,
     profile = p, etag = if size == 0 { EMPTY_ETAG } else { etag },
     last_modified_s = if size == 0 { published_s } else { lm }, size = size })

@@ -35,7 +35,7 @@ use db/runtime.{with_db}
 use svc/auth.{Auth}
 use svc/files.{gc_unreferenced}
 use util/representation.{Published, collect, stat_size}
-use repo/repo_drop.{DropRow, DropPending, insert_drop, drop_by_hash, drop_by_id, list_drops, revoke_drop, delete_drop, dir_present, rel_free, reserve_key, pending_for, release_key, insert_drop_file, charge}
+use repo/repo_drop.{DropRow, DropPending, insert_drop, drop_by_hash, drop_by_id, list_drops, revoke_drop, delete_drop, dir_present, rel_free, pending_count, prune_drop_stale, reserve_key, pending_for, release_key, insert_drop_file, charge}
 use repo/repo_fm.{key_referenced}
 use util/paths.{fm_join, basename, ext, key_ext_ok, guess_mime, safe_persisted_mime, name_verdict, NameAccepted, NameAllBlank, NameEdgeBlank, NameDotSegment}
 use std/io.{Random}
@@ -77,6 +77,18 @@ const DIRECT_TOKEN_MAX_S: Int = 3600
 # uploader, and it bounds the work one request can make the write lock do.
 const MAX_RENAMES: Int = 1000
 
+## Hard ceiling on active direct-upload reservations per drop so repeated
+## /upload-token requests without /register cannot grow drop_pending unboundedly.
+pub const MAX_PENDING_PER_DROP: Int = 64
+
+## How many unconsumed reservations one drop may hold at once: up to 4x its
+## remaining file quota, capped at MAX_PENDING_PER_DROP.
+pub fn pending_cap(d: DropRow) -> Int = {
+  let rem = d.max_files - d.used_files
+  let scaled = if rem > 0 { rem * 4 } else { 1 }
+  min_int(MAX_PENDING_PER_DROP, scaled)
+}
+
 # ---- outcomes ----
 
 ## A refusal the uploader or admin is told about, by kind. api/api_drop maps
@@ -89,6 +101,7 @@ pub type Refusal =
   | Unprocessable(detail: String)
   | LengthRequired(detail: String)
   | NoFreeName(detail: String)
+  | TooManyRequests(detail: String)
 
 ## Either a refusal, or something broke (a database error, an object store that
 ## failed; the message keeps its errkind tag so the edge can tell 502 from 504).
@@ -343,14 +356,14 @@ pub fn drop_info(a: Auth, token: String) -> Result[DropRow, DropErr] !io.Clock !
 
 # The first free candidate for `name` under `dir`, as (rel, final name). Runs
 # inside the caller's transaction so the answer holds until it commits.
-fn pick_rel(dir: String, name: String, own_key: String, start: Int) -> Result[Result[(String, String), Refusal], String] !Db !io = {
+fn pick_rel(dir: String, name: String, own_key: String, start: Int, now: Int) -> Result[Result[(String, String), Refusal], String] !Db !io = {
   for i in start..(MAX_RENAMES + 1) {
     let cand = candidate_name(name, i)
     match name_refusal(cand) {
       Some(_m) -> return Ok(Err(NoFreeName("无法为同名文件生成新名字，请换个短一些的文件名")))
       None -> {
         let rel = fm_join(dir, cand)
-        if rel_free(rel, own_key)? {
+        if rel_free(rel, own_key, now)? {
           return Ok(Ok((rel, cand)))
         }
       }
@@ -369,7 +382,7 @@ pub fn grant_direct(a: Auth, token: String, name: String, size: Int) -> Result[D
   let _q = refuse_if(quota_refusal(d, size))?
   let key = mint_key(name)
   let now = now_s()
-  let chosen = with_db(a.db, () => settle(with_immediate_tx(() => reserve_tx(d, name, key))))?
+  let chosen = with_db(a.db, () => settle(with_immediate_tx(() => reserve_tx(d, name, key, now))))?
   let deadline = direct_deadline(now, d.expires_at, a.qiniu.expires)
   Ok(DirectGrant {
     token = upload_token_limited(a.qiniu, key, deadline, direct_size_limit(d)),
@@ -378,15 +391,20 @@ pub fn grant_direct(a: Auth, token: String, name: String, size: Int) -> Result[D
   })
 }
 
-fn reserve_tx(d: DropRow, name: String, key: String) -> Result[Result[String, Refusal], String] !Db !io =
-  match pick_rel(d.dir, name, key, 0)? {
+fn reserve_tx(d: DropRow, name: String, key: String, now: Int) -> Result[Result[String, Refusal], String] !Db !io = {
+  let _pruned = prune_drop_stale(d.id, now)?
+  if pending_count(d.id)? >= pending_cap(d) {
+    return Ok(Err(TooManyRequests("待上传的请求过多，请稍后重试")))
+  }
+  match pick_rel(d.dir, name, key, 0, now)? {
     Err(r) -> Ok(Err(r))
     Ok(pair) -> {
       let (rel, chosen) = pair
-      let _r = reserve_key(key, d.id, rel, direct_size_limit(d))?
+      let _r = reserve_key(key, d.id, rel, direct_size_limit(d), now)?
       Ok(Ok(chosen))
     }
   }
+}
 
 # ---- direct upload: register ----
 
@@ -556,7 +574,7 @@ fn commit_tx(drop_id: Int, name: String, key: String, reserved: Option[DropPendi
             match quota_refusal(d, size) {
               Some(r) -> Ok(Err(r))
               None ->
-                match pick_rel(d.dir, name, key, 0)? {
+                match pick_rel(d.dir, name, key, 0, now)? {
                   Err(r) -> Ok(Err(r))
                   Ok(pair) -> {
                     let (rel, chosen) = pair

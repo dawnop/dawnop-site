@@ -224,7 +224,7 @@ pub fn remote_register_ep(a: Auth, tc: TcConfig) -> Handler =
     ])), "Cache-Control", "no-store"))
   })
 
-## POST /api/net/remote/heartbeat {remote_id}: still here. 410 means stop.
+## POST /api/net/remote/heartbeat {remote_id}: still here. 410 means stop. `no-store`.
 pub fn remote_heartbeat_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
   serving_remote(tc, req, r => {
@@ -232,10 +232,10 @@ pub fn remote_heartbeat_ep(a: Auth, tc: TcConfig) -> Handler =
     let m = json_map(r)?
     let remote_id = req_str(m, "remote_id")?
     let _now = lift_public(heartbeat_remote(a, token, remote_id))?
-    Ok(json_ok(obj([("ok", jbool(true)), ("heartbeat_s", jint(HEARTBEAT_S))])))
+    Ok(with_header(json_ok(obj([("ok", jbool(true)), ("heartbeat_s", jint(HEARTBEAT_S))])), "Cache-Control", "no-store"))
   })
 
-## POST /api/net/remote/close {remote_id}: the remote is leaving.
+## POST /api/net/remote/close {remote_id}: the remote is leaving. `no-store`.
 pub fn remote_close_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
   serving_remote(tc, req, r => {
@@ -243,21 +243,24 @@ pub fn remote_close_ep(a: Auth, tc: TcConfig) -> Handler =
     let m = json_map(r)?
     let remote_id = req_str(m, "remote_id")?
     let _x = lift_public(close_remote(a, token, remote_id))?
-    Ok(json_ok(obj([("ok", jbool(true))])))
+    Ok(with_header(json_ok(obj([("ok", jbool(true))])), "Cache-Control", "no-store"))
   })
 
-## GET /api/net/remote/lookup: the live sessions under the code. `no-store`.
+## GET /api/net/remote/lookup: the live sessions under the code plus relay config. `no-store`.
 pub fn remote_lookup_ep(a: Auth, tc: TcConfig) -> Handler =
   req =>
   serving_remote(tc, req, r => {
     let token = net_token(r)?
     let rows = lift_public(lookup_remotes(a, token))?
-    Ok(with_header(json_ok(obj([("items", JArr(map(rows, x => obj([
-      ("name", jstr(x.name)),
-      ("address", jstr(x.address)),
-      ("host_key", jstr(x.host_key)),
-      ("last_seen", jint(x.last_seen)),
-    ]))))])), "Cache-Control", "no-store"))
+    Ok(with_header(json_ok(obj([
+      ("items", JArr(map(rows, x => obj([
+        ("name", jstr(x.name)),
+        ("address", jstr(x.address)),
+        ("host_key", jstr(x.host_key)),
+        ("last_seen", jint(x.last_seen)),
+      ])))),
+      ("derp", derp_json(tc)),
+    ])), "Cache-Control", "no-store"))
   })
 
 # ---- remote sessions: the admin's door ----

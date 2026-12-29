@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/derp/derpserver"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
 	"github.com/dawnop/dawnop-site/client/internal/sshd"
@@ -208,6 +210,105 @@ func TestRegionValidation(t *testing.T) {
 	}
 	if r, err := (DERP{}).Region(); r != nil || err != nil {
 		t.Fatalf("zero DERP: %v %v", r, err)
+	}
+}
+
+func makeTestAddr(node *tailcfg.DERPNode) tailcat.Addr {
+	ci := tailcat.ConnInfo{
+		ServerPublic: tailcat.NodePublic{NodePublic: key.NewNode().Public()},
+		Region: []*tailcfg.DERPRegion{{
+			RegionID:   900,
+			RegionCode: "dawn",
+			RegionName: "dawnop",
+			Nodes:      []*tailcfg.DERPNode{node},
+		}},
+	}
+	return ci.Addr()
+}
+
+func TestCheckAddrRelayIPAndSTUN(t *testing.T) {
+	hostDERP := DERP{HostPort: "derp.example:8443", CertPin: "sha256-raw:ab", STUNPort: 3478}
+	// Legitimate hostname address passes (both explicit 3478 and default 0 STUNPort).
+	for _, sp := range []int{0, 3478} {
+		addr := makeTestAddr(&tailcfg.DERPNode{
+			Name: "dawn1", RegionID: 900, HostName: "derp.example",
+			CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: sp,
+		})
+		if err := CheckAddrRelay(addr, hostDERP); err != nil {
+			t.Fatalf("legitimate host addr (stun=%d) rejected: %v", sp, err)
+		}
+	}
+
+	// Legitimate IPv4 literal address passes (matching IPv4/IPv6="none" or empty).
+	ipDERP := DERP{HostPort: "127.0.0.1:8443", CertPin: "sha256-raw:ab", STUNPort: 13478}
+	ipRegion, err := ipDERP.Region()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAddrRelay(makeTestAddr(ipRegion.Nodes[0]), ipDERP); err != nil {
+		t.Fatalf("legitimate IPv4 addr rejected: %v", err)
+	}
+	// Empty IPv4/IPv6 on IP literal also passes.
+	if err := CheckAddrRelay(makeTestAddr(&tailcfg.DERPNode{
+		Name: "dawn1", RegionID: 900, HostName: "127.0.0.1",
+		CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 13478,
+	}), ipDERP); err != nil {
+		t.Fatalf("empty IPv4/IPv6 on IPv4 literal rejected: %v", err)
+	}
+
+	// Spoofed fields must all be rejected.
+	cases := []struct {
+		name string
+		want DERP
+		node *tailcfg.DERPNode
+	}{
+		{
+			name: "spoofed IPv4 on hostname relay",
+			want: hostDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "derp.example", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 3478, IPv4: "198.51.100.1"},
+		},
+		{
+			name: "spoofed IPv6 on hostname relay",
+			want: hostDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "derp.example", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 3478, IPv6: "2001:db8::1"},
+		},
+		{
+			name: "spoofed IPv4 on IP literal relay",
+			want: ipDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "127.0.0.1", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 13478, IPv4: "198.51.100.1", IPv6: "none"},
+		},
+		{
+			name: "spoofed IPv6 on IP literal relay",
+			want: ipDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "127.0.0.1", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 13478, IPv4: "127.0.0.1", IPv6: "2001:db8::1"},
+		},
+		{
+			name: "spoofed STUNPort",
+			want: hostDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "derp.example", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 9999},
+		},
+		{
+			name: "disabled STUNPort when expected enabled",
+			want: hostDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "derp.example", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: -1},
+		},
+		{
+			name: "enabled STUNPort when expected disabled",
+			want: DERP{HostPort: "derp.example:8443", CertPin: "sha256-raw:ab", STUNPort: -1},
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "derp.example", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 3478},
+		},
+		{
+			name: "InsecureForTests set",
+			want: hostDERP,
+			node: &tailcfg.DERPNode{Name: "dawn1", RegionID: 900, HostName: "derp.example", CertName: "sha256-raw:ab", DERPPort: 8443, STUNPort: 3478, InsecureForTests: true},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckAddrRelay(makeTestAddr(tc.node), tc.want); err == nil {
+				t.Errorf("%s: expected error, got nil", tc.name)
+			}
+		})
 	}
 }
 

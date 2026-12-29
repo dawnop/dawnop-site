@@ -62,3 +62,25 @@ test "only authoritative zero publishes the local empty representation" {
       Ok(_) -> { assert false } }
   }
 }
+
+test "from_head tolerates small forward NTP clock skew up to MAX_CLOCK_SKEW_S" {
+  let lm_s = 1767225600 # Thu, 01 Jan 2026 00:00:00 GMT
+  let h = example_head("9", "\"entity\"", http_date(lm_s))
+  # Exact match and small positive skew up to MAX_CLOCK_SKEW_S succeed.
+  for skew in [0, 1, MAX_CLOCK_SKEW_S] {
+    match from_head(h, "k", 9, "profile", lm_s - skew) {
+      Ok(v) -> { assert fields(v).last_modified_s == lm_s }
+      Err(_) -> { assert false }
+    }
+  }
+  # Beyond MAX_CLOCK_SKEW_S is still rejected.
+  match from_head(h, "k", 9, "profile", lm_s - MAX_CLOCK_SKEW_S - 1) {
+    Err(_) -> { assert true }
+    Ok(_) -> { assert false }
+  }
+  # Negative published_s is rejected.
+  match from_head(h, "k", 9, "profile", -1) {
+    Err(_) -> { assert true }
+    Ok(_) -> { assert false }
+  }
+}

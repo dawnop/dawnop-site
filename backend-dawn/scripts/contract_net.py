@@ -369,6 +369,7 @@ def run(g, base, token, db_path):  # noqa: C901 - a case list
             and out["items"][0]["address"] == addr,
             "last_seen_is_now": bool(out.get("items"))
             and abs(out["items"][0]["last_seen"] - int(time.time())) < 120,
+            "derp": out.get("derp"),
             "cache_control": hdrs.get("cache-control"),
         },
     )
@@ -400,10 +401,13 @@ def run(g, base, token, db_path):  # noqa: C901 - a case list
         },
     )
     rid = sql("select remote_id from net_remotes order by id desc limit 1")[0][0]
-    st, out, _ = remote_call(
+    st, out, hdrs = remote_call(
         "POST", "/api/net/remote/heartbeat", code, {"remote_id": rid}
     )
-    g.case("net.remote.heartbeat.ok", {"status": st, "body": out})
+    g.case(
+        "net.remote.heartbeat.ok",
+        {"status": st, "body": out, "cache_control": hdrs.get("cache-control")},
+    )
     g.case(
         "net.remote.heartbeat.refreshes-last-seen",
         {
@@ -491,7 +495,7 @@ def run(g, base, token, db_path):  # noqa: C901 - a case list
             == 1,
         },
     )
-    st, out, _ = remote_call(
+    st, out, hdrs = remote_call(
         "POST", "/api/net/remote/close", code, {"remote_id": second}
     )
     g.case(
@@ -499,6 +503,7 @@ def run(g, base, token, db_path):  # noqa: C901 - a case list
         {
             "status": st,
             "body": out,
+            "cache_control": hdrs.get("cache-control"),
             "row_gone": sql(
                 "select count(*) from net_remotes where remote_id = ?", (second,)
             )[0][0]
