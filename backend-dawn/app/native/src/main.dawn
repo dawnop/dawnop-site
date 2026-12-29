@@ -1,12 +1,34 @@
-# Standalone native TCP daemon with cooperative chat long-poll and all CLI modes.
+# Standalone native TCP daemon with cooperative reactor concurrency,
+# persistent SQLite worker pool, panic-safe WakeHub cleanup, and accurate access logging.
 use std/io
+use std/bytes
+use std/domain
 use std/list
-use std/net.{Fiber, Timer, Net, with_reactor, sleep_ms}
+use std/map
+use std/str
+use std/net.{
+  Fiber,
+  Timer,
+  Net,
+  with_reactor,
+  sleep_ms,
+  fiber_spawn,
+  fiber_join,
+  net_tcp_listen,
+  net_tcp_local_port,
+  net_tcp_accept,
+  net_tcp_connect,
+  net_read,
+  net_close_stream,
+  net_close_listener,
+  write_all,
+}
 use site_core/config.{load, get_or}
-use site_core/application.{configure, app_routes_with_download}
+use site_core/application.{Application, configure, app_routes_with_download}
 use site_core/maintenance
 use site_core/db/runtime.{DbConfig}
 use site_core/svc/auth.{Auth}
+use site_core/svc/drop.{MAX_MAX_FILE_BYTES}
 use site_core/svc/qiniu_check.{check_qiniu, missing_config, passed}
 use site_core/svc/orphans.{parse_args, plan_ledger, plan_full, apply_plan, check_grace}
 use site_core/svc/seed_admin.{seed_admin, choose_password, BCRYPT_COST, Created, Seeded}
@@ -15,21 +37,53 @@ use site_core/util/crypto.{uuid_hex}
 use site_core/util/clock.{system_s}
 use site_core/util/time.{http_date}
 use site_core/util/chat_hub.{ChatHub, Ticket}
-use site_core/util/http_runtime.{with_upstream}
+use site_core/util/http.{fetch}
+use site_core/util/http_runtime.{HttpCell, with_upstream}
+use site_core/util/runtime_ttl.{new_cell}
 use site_core/qiniu/creds.{Qiniu}
 use site_core/api/api_chat
-use db/native_sqlite.{config as db_config, probe_engine, backup_database}
-use util/application_http.{new_client}
+use site_core/api/api_chat_admin
+use site_core/api/api_drop
+use site_core/api/api_fm
+use site_core/api/api_monitor
+use site_core/api/webdav
+use db/native_sqlite.{config as db_config, with_db_pool, probe_engine, backup_database}
+use util/application_http.{new_client, with_upstream_reactor}
 use util/backfill_cli
-use web/types.{Request, Response, HttpError, Handler, DEFAULT_MAX_BODY, error_response, with_header}
-use web/middleware.{with_logging_to_stderr, with_cors, with_body_limit}
+use web/types.{
+  Request,
+  Response,
+  RouteMeta,
+  HttpError,
+  Handler,
+  Guard,
+  Text,
+  DEFAULT_MAX_BODY,
+  http_error,
+  error_response,
+  text,
+  raw,
+  with_header,
+  response_status,
+  response_body,
+  log_request,
+}
+use web/router.{route_get}
+use web/middleware.{with_cors, with_body_limit}
 use web/reactor_server.{
   ServerConfig,
   AsyncHandler,
+  AsyncRoute,
   default_server_config,
   reactor_routes,
   with_async_routes,
-  async_route_get,
+  async_route,
+  async_tagged,
+  async_guarded,
+  async_body_limit,
+  start_tcp_routes,
+  server_port,
+  stop_server,
 }
 use web/hub.{
   WakeHub,
@@ -37,15 +91,26 @@ use web/hub.{
   with_wake_hub,
   hub_ticket,
   hub_ticket_close,
+  hub_enter,
+  hub_leave,
   hub_wait,
-  with_hub_slot,
+  hub_stats,
   hub_notify_sync,
   hub_waiting_sync,
   hub_shutdown_sync,
   serve_tcp_routes_graceful,
 }
 
+const SQLITE_POOL_SIZE: Int = 4
+const ASYNC_LOGGED_TAG: String = "async-logged"
+const ASYNC_PASS_SENTINEL: String = "__dawn_async_pass__"
+
 const CHAT_MESSAGES_PATH: String = "/api/chat/rooms/{slug}/messages"
+const CHAT_ATTACH_PATH: String = "/api/chat/rooms/{slug}/attachments"
+const CHAT_ATTACH_COMPLETE_PATH: String = "/api/chat/rooms/{slug}/attachments/{id}/complete"
+const CHAT_ADMIN_DESTROY_PATH: String = "/api/chat/admin/attachments/destroy"
+const MONITOR_PATH: String = "/api/monitor"
+const DAV_PATH: String = "/dav/{rest*}"
 
 pub fn main() -> Unit !io = {
   let mode = unwrap_or(get(args(), 0), "")
@@ -90,7 +155,6 @@ pub fn main() -> Unit !io = {
     io.eprintln("database migrations completed")
     return ()
   }
-  let http = new_client()
   let download_origin = match get_or(cfg, "DAWN_DOWNLOAD_HANDOFF", "off") {
     "off" -> None
     "on" -> Some(get_or(cfg, "DAWN_DOWNLOAD_ORIGIN", ""))
@@ -102,45 +166,242 @@ pub fn main() -> Unit !io = {
     max_body = DEFAULT_MAX_BODY,
     errors = fastapi_errors(),
   }
-  let served = with_reactor(() =>
-      with_wake_hub(hub => {
-        let chat_hub = ChatHub {
-          ticket = _room => Ticket { wait = _ms => false },
-          notify = room => hub_notify_sync(hub, "r${room}"),
-          enter = (_source, _total, _each) => false,
-          leave = _source => (),
-          waiting = room => hub_waiting_sync(hub, "r${room}"),
-        }
-        let all_routes = app_routes_with_download(app, http, download_origin, chat_hub)
-        let sync_routes = filter(all_routes, r => not (r.method == "GET" && r.pattern == CHAT_MESSAGES_PATH))
-        let table = with_async_routes(reactor_routes(sync_routes), [
-          async_route_get(CHAT_MESSAGES_PATH, async_chat_messages(app.auth, hub)),
-        ])
-        let middleware = [
-          with_logging_to_stderr,
-          with_date,
-          next => with_cors(app.origin, next),
-          next => with_body_limit(2000000, next),
-        ]
-        let report = serve_tcp_routes_graceful(
-          "127.0.0.1",
-          app.port,
-          srv_cfg,
-          table,
-          middleware,
-          drain_timeout_ms = 10000,
-          on_shutdown = _sig => hub_shutdown_sync(hub),
-        )?
-        io.eprintln("backend-dawn native stopped: signal=${report.signal} drained=${report.drained}")
-        Ok(())
-      })
-  )
-  match served {
-    Ok(Ok(_)) -> ()
-    Ok(Err(e)) -> panic("server failed: ${e.kind}: ${e.message}")
-    Err(e) -> panic("reactor failed: ${e.kind}: ${e.message}")
+  let pooled = with_db_pool(db_path, db_ext, SQLITE_POOL_SIZE, true, false, pool_db => {
+    let server_app = Application { ..app, auth = Auth { ..app.auth, db = pool_db } }
+    let http = new_client()
+    run_reactor_server(server_app, http, download_origin, srv_cfg)
+  })
+  match pooled {
+    Err(msg) -> panic("database pool failed: ${msg}")
+    Ok(Ok(Ok(_))) -> ()
+    Ok(Ok(Err(e))) -> panic("server failed: ${e.kind}: ${e.message}")
+    Ok(Err(e)) -> panic("reactor failed: ${e.kind}: ${e.message}")
   }
 }
+
+fn run_reactor_server(
+  app: Application,
+  http: HttpCell,
+  download_origin: Option[String],
+  srv_cfg: ServerConfig,
+) -> Result[Result[Unit, ForeignError], ForeignError] !io =
+  with_reactor(() =>
+    with_wake_hub(hub => {
+      let chat_hub = ChatHub {
+        ticket = _room => Ticket { wait = _ms => false },
+        notify = room => hub_notify_sync(hub, "r${room}"),
+        enter = (_source, _total, _each) => false,
+        leave = _source => (),
+        waiting = room => hub_waiting_sync(hub, "r${room}"),
+      }
+      let all_routes = app_routes_with_download(app, http, download_origin, chat_hub)
+      let sync_routes = filter(all_routes, r => not is_async_route(r.method, r.pattern))
+      let async_list = build_async_routes(app, download_origin, hub, chat_hub)
+      let table = with_async_routes(reactor_routes(sync_routes), async_list)
+      let middleware = [
+        with_sync_logging_to_stderr,
+        with_date,
+        next => with_cors(app.origin, next),
+        next => with_body_limit(2000000, next),
+      ]
+      let report = serve_tcp_routes_graceful(
+        "127.0.0.1",
+        app.port,
+        srv_cfg,
+        table,
+        middleware,
+        drain_timeout_ms = 10000,
+        on_shutdown = _sig => hub_shutdown_sync(hub),
+      )?
+      io.eprintln("backend-dawn native stopped: signal=${report.signal} drained=${report.drained}")
+      Ok(())
+    })
+  )
+
+fn is_async_route(method: String, pattern: String) -> Bool =
+  if pattern == DAV_PATH {
+    true
+  } else if method == "GET" && (
+    pattern == CHAT_MESSAGES_PATH ||
+    pattern == MONITOR_PATH ||
+    pattern == "/api/fm/content" ||
+    pattern == "/api/fm/stats" ||
+    pattern == "/api/drop"
+  ) {
+    true
+  } else if method == "POST" && (
+    pattern == "/api/fm/delete" ||
+    pattern == "/api/fm/copy" ||
+    pattern == "/api/fm/save" ||
+    pattern == "/api/fm/create-file" ||
+    pattern == "/api/fm/register" ||
+    pattern == "/api/fm/upload" ||
+    pattern == "/api/drop/upload-token" ||
+    pattern == "/api/drop/register" ||
+    pattern == CHAT_ATTACH_PATH ||
+    pattern == CHAT_ATTACH_COMPLETE_PATH ||
+    pattern == CHAT_ADMIN_DESTROY_PATH
+  ) {
+    true
+  } else if method == "PUT" && pattern == "/api/drop/files/{name}" {
+    true
+  } else {
+    false
+  }
+
+fn mk_async(
+  method: String,
+  pattern: String,
+  tags: List[String],
+  limit: Option[Int],
+  guard: Option[Guard],
+  handler: AsyncHandler,
+) -> AsyncRoute = {
+  let r0 = async_tagged(async_route(method, pattern, log_async(handler)), tags ++ [ASYNC_LOGGED_TAG])
+  let r1 = match limit {
+    Some(n) -> async_body_limit(r0, n)
+    None -> r0
+  }
+  match guard {
+    Some(g) -> async_guarded(r1, g)
+    None -> r1
+  }
+}
+
+fn render_async(res: Result[Response, HttpError]) -> Response =
+  match res {
+    Ok(resp) -> resp
+    Err(err) -> error_response(err, fastapi_errors())
+  }
+
+fn with_clock_cooperative[T, !e](body: fn() -> T !io.Clock !e) -> T !Timer !io !e = {
+  with handle io.Clock {
+    clock_wall_ns() => io.with_clock_real(() => io.now_wall_ns())
+    clock_mono() => io.with_clock_real(() => io.now())
+    clock_sleep_ns(ns) => if ns > 0 { sleep_ms((ns + 999999) / 1000000) }
+  }
+  body()
+}
+
+fn build_async_routes(
+  app: Application,
+  download_origin: Option[String],
+  hub: WakeHub,
+  chat_hub: ChatHub,
+) -> List[AsyncRoute] = {
+  let a = app.auth
+  let db = a.db
+  let mon_cell = new_cell(db, "monitor.v1")
+  let respack_cell = new_cell(db, "respack.v1")
+  let space_cell = new_cell(db, "space.v1")
+  let cpu_cell = new_cell(db, "cpu.v1")
+  let core_async: List[AsyncRoute] = [
+    mk_async("GET", CHAT_MESSAGES_PATH, [], None, None, async_chat_messages(a, hub)),
+    mk_async("GET", MONITOR_PATH, [], None, None, req =>
+      render_async(with_clock_cooperative(() => with_upstream_reactor(() =>
+        api_monitor.monitor_async(a, app.monitor, mon_cell, respack_cell, cpu_cell, req))))),
+    mk_async("GET", "/api/fm/content", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.content_upstream(a, download_origin, req)))),
+    mk_async("GET", "/api/fm/stats", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.stats_upstream(a, space_cell, respack_cell, req)))),
+    mk_async("POST", "/api/fm/delete", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.delete_upstream(a, req)))),
+    mk_async("POST", "/api/fm/copy", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.copy_upstream(a, req)))),
+    mk_async("POST", "/api/fm/save", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.save_upstream(a, req)))),
+    mk_async("POST", "/api/fm/create-file", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.create_file_upstream(a, req)))),
+    mk_async("POST", "/api/fm/register", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.register_upstream(a, req)))),
+    mk_async("POST", "/api/fm/upload", ["raw-body"], None, None, req =>
+      render_async(with_upstream_reactor(() => api_fm.upload_upstream(a, req)))),
+    mk_async("GET", "/api/drop", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_drop.info_upstream(a, req)))),
+    mk_async("POST", "/api/drop/upload-token", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_drop.upload_token_upstream(a, req)))),
+    mk_async("POST", "/api/drop/register", [], None, None, req =>
+      render_async(with_upstream_reactor(() => api_drop.register_upstream(a, req)))),
+    mk_async("PUT", "/api/drop/files/{name}", ["raw-body", "stream-body"], Some(MAX_MAX_FILE_BYTES), Some(api_drop.put_guard(a)), req =>
+      render_async(with_upstream_reactor(() => api_drop.put_upstream(a, req)))),
+    mk_async("POST", CHAT_ATTACH_PATH, [], Some(2048), None, req =>
+      render_async(with_upstream_reactor(() => api_chat.attach_slot_upstream(a, req)))),
+    mk_async("POST", CHAT_ATTACH_COMPLETE_PATH, [], Some(256), None, req =>
+      render_async(with_upstream_reactor(() => api_chat.attach_complete_upstream(a, req)))),
+    mk_async("POST", CHAT_ADMIN_DESTROY_PATH, [], Some(4096), None, req =>
+      render_async(with_upstream_reactor(() => api_chat_admin.attachments_destroyed_upstream(a, chat_hub, req)))),
+  ]
+  let dav_async: List[AsyncRoute] = map(webdav.DAV_VERBS, verb => {
+    let tags = if verb == "PUT" { ["raw-body", "no-cors", "stream-body"] } else { ["raw-body", "no-cors"] }
+    let limit = if verb == "PUT" { Some(webdav.DAV_PUT_MAX_BYTES) } else { None }
+    # Keep full pre-body-spill 401 guard on PUT; non-PUT authenticated verbs
+    # reject missing/malformed Basic headers pre-body via dav_header_guard and
+    # run database/bcrypt lease checks cooperatively under with_clock_cooperative.
+    let guard = if verb == "PUT" {
+      Some(webdav.dav_guard(a))
+    } else if verb == "OPTIONS" {
+      None
+    } else {
+      Some(webdav.dav_header_guard())
+    }
+    mk_async(verb, DAV_PATH, tags, limit, guard, req =>
+      render_async(with_clock_cooperative(() => with_upstream_reactor(() =>
+        webdav.dav_handler_async(a, verb, download_origin, req)))))
+  })
+  core_async ++ dav_async
+}
+
+fn route_has_tag(req: Request, tag: String) -> Bool =
+  match req.route {
+    Some(m) -> list.find(m.tags, t => t == tag) != None
+    None -> false
+  }
+
+fn is_async_pass_sentinel(out: Result[Response, HttpError]) -> Bool =
+  match out {
+    Ok(r) -> response_status(r) == 200 && match response_body(r) {
+      Text(s) -> s == ASYNC_PASS_SENTINEL
+      _ -> false
+    }
+    Err(_) -> false
+  }
+
+fn with_sync_logging_with(emit: fn(String) -> Unit !io, next: Handler) -> Handler = req => {
+  let started = io.with_clock_real(() => io.now())
+  let out = next(req)
+  if route_has_tag(req, ASYNC_LOGGED_TAG) && is_async_pass_sentinel(out) {
+    return out
+  }
+  let ms = io.with_clock_real(() => io.elapsed_ns(started, io.now())) / 1_000_000
+  let status = match out {
+    Ok(r) -> response_status(r)
+    Err(e) -> e.status
+  }
+  emit("${log_request(req.method, req.raw_path)} -> ${status} (${ms}ms)")
+  out
+}
+
+fn with_sync_logging_to_stderr(next: Handler) -> Handler =
+  with_sync_logging_with(line => io.eprintln(line), next)
+
+fn log_async_with(emit: fn(String) -> Unit !io, handler: AsyncHandler) -> AsyncHandler = req => {
+  let started = io.with_clock_real(() => io.now())
+  match catch_panic(() => handler(req)) {
+    Ok(resp) -> {
+      let ms = io.with_clock_real(() => io.elapsed_ns(started, io.now())) / 1_000_000
+      emit("${log_request(req.method, req.raw_path)} -> ${response_status(resp)} (${ms}ms)")
+      resp
+    }
+    Err(e) -> {
+      let ms = io.with_clock_real(() => io.elapsed_ns(started, io.now())) / 1_000_000
+      emit("${log_request(req.method, req.raw_path)} -> 500 (${ms}ms)")
+      panic(e.message)
+    }
+  }
+}
+
+fn log_async(handler: AsyncHandler) -> AsyncHandler =
+  log_async_with(line => io.eprintln(line), handler)
 
 fn with_date(next: Handler) -> Handler = req => {
   let stamp = io.with_clock_real(() => http_date(io.now_wall_ns() / 1000000000))
@@ -151,15 +412,30 @@ fn with_date(next: Handler) -> Handler = req => {
 }
 
 fn async_chat_messages(a: Auth, hub: WakeHub) -> AsyncHandler = req =>
-  match async_chat_messages_inner(a, hub, req) {
-    Ok(resp) -> resp
-    Err(err) -> error_response(err, fastapi_errors())
+  render_async(async_chat_messages_inner(a, hub, req))
+
+type PollPrep =
+  | PollGone
+  | PollImmediate(polled: api_chat.Polled)
+  | PollWait(refused: api_chat.Polled)
+
+fn poll_prep(a: Auth, q: api_chat.MessagesQuery) -> Result[PollPrep, HttpError] !io =
+  match api_chat.read_messages_page(a, q)? {
+    None -> Ok(PollGone)
+    Some((r, p)) ->
+      if api_chat.news(p, q.after) {
+        Ok(PollImmediate(api_chat.Polled { room = r, page = p, waited = false, retry_ms = 0 }))
+      } else {
+        Ok(PollWait(api_chat.Polled { room = r, page = p, waited = false, retry_ms = api_chat.REFUSED_RETRY_MS }))
+      }
   }
 
 # Cooperative long-poll handler: register the room ticket BEFORE the first DB
-# read, close it on every early exit, hold zero DB connection while parked in
-# hub_wait, pause 150ms via fiber-yielding sleep_ms after wakeup, then re-read
-# and re-check admission (401 on kick, password change, or room deletion).
+# read, close it on every Err, early return, and panic before hub_wait takes
+# ownership (using catch_panic rather than bracket so hub_ticket_close never
+# raises ctl inside continuation discard), hold zero DB connection while parked
+# in hub_wait, pause 150ms via fiber-yielding sleep_ms after wakeup, then
+# re-read and re-check admission (401 on kick, password change, or deletion).
 fn async_chat_messages_inner(a: Auth, hub: WakeHub, req: Request) -> Result[Response, HttpError] !Fiber !Timer !Net !io = {
   let q = api_chat.prepare_messages(a, req)?
   let wanting = q.wait_ms > 0 && q.max_total > 0
@@ -170,52 +446,65 @@ fn async_chat_messages_inner(a: Auth, hub: WakeHub, req: Request) -> Result[Resp
       Err(_) -> None
     }
   } else { None }
-  let first = match api_chat.read_messages_page(a, q) {
-    Ok(v) -> v
-    Err(e) -> {
-      match ticket {
-        Some(tk) -> hub_ticket_close(hub, tk)
-        None -> ()
-      }
-      return Err(e)
-    }
-  }
-  let got: Option[api_chat.Polled] = match first {
+  match ticket {
     None -> {
-      match ticket {
-        Some(tk) -> hub_ticket_close(hub, tk)
-        None -> ()
+      let got: Option[api_chat.Polled] = match api_chat.read_messages_page(a, q)? {
+        None -> None
+        Some((r, p)) -> Some(api_chat.Polled {
+          room = r,
+          page = p,
+          waited = false,
+          retry_ms = if q.wait_ms > 0 && not api_chat.news(p, q.after) { api_chat.REFUSED_RETRY_MS } else { 0 },
+        })
       }
-      None
+      api_chat.render_messages(a, q.conf, got)
     }
-    Some((r, p)) -> match ticket {
-      None -> Some(api_chat.Polled {
-        room = r,
-        page = p,
-        waited = false,
-        retry_ms = if q.wait_ms > 0 && not api_chat.news(p, q.after) { api_chat.REFUSED_RETRY_MS } else { 0 },
-      })
-      Some(tk) -> if api_chat.news(p, q.after) {
-        hub_ticket_close(hub, tk)
-        Some(api_chat.Polled { room = r, page = p, waited = false, retry_ms = 0 })
-      } else {
-        match with_hub_slot(hub, q.source, q.max_total, q.max_each, () => hub_wait(hub, tk, q.wait_ms)) {
-          None -> {
-            hub_ticket_close(hub, tk)
-            Some(api_chat.Polled { room = r, page = p, waited = false, retry_ms = api_chat.REFUSED_RETRY_MS })
-          }
-          Some(woke) -> {
-            if woke { sleep_ms(api_chat.COALESCE_MS) }
-            match api_chat.read_messages_page(a, q)? {
-              None -> None
-              Some((r2, p2)) -> Some(api_chat.Polled { room = r2, page = p2, waited = true, retry_ms = 0 })
-            }
-          }
+    Some(tk) -> {
+      let pre_wait = catch_panic(() => poll_prep(a, q))
+      let refused_polled = match pre_wait {
+        Err(e) -> {
+          hub_ticket_close(hub, tk)
+          panic(e.message)
+        }
+        Ok(Err(e)) -> {
+          hub_ticket_close(hub, tk)
+          return Err(e)
+        }
+        Ok(Ok(PollGone)) -> {
+          hub_ticket_close(hub, tk)
+          return api_chat.render_messages(a, q.conf, None)
+        }
+        Ok(Ok(PollImmediate(polled))) -> {
+          hub_ticket_close(hub, tk)
+          return api_chat.render_messages(a, q.conf, Some(polled))
+        }
+        Ok(Ok(PollWait(refused))) -> refused
+      }
+      let entered = match catch_panic(() => hub_enter(hub, q.source, q.max_total, q.max_each)) {
+        Ok(ok) -> ok
+        Err(e) -> {
+          hub_ticket_close(hub, tk)
+          panic(e.message)
         }
       }
+      if not entered {
+        hub_ticket_close(hub, tk)
+        return api_chat.render_messages(a, q.conf, Some(refused_polled))
+      }
+      let wait_outcome = catch_panic(() => hub_wait(hub, tk, q.wait_ms))
+      hub_leave(hub, q.source)
+      let woke = match wait_outcome {
+        Ok(w) -> w
+        Err(e) -> panic(e.message)
+      }
+      if woke { sleep_ms(api_chat.COALESCE_MS) }
+      let got: Option[api_chat.Polled] = match api_chat.read_messages_page(a, q)? {
+        None -> None
+        Some((r2, p2)) -> Some(api_chat.Polled { room = r2, page = p2, waited = true, retry_ms = 0 })
+      }
+      api_chat.render_messages(a, q.conf, got)
     }
   }
-  api_chat.render_messages(a, q.conf, got)
 }
 
 fn required[T](r: Result[T, String]) -> T = match r { Ok(v) -> v
@@ -287,4 +576,197 @@ fn run_sweep_orphans(db: DbConfig, q: Qiniu, rsf_host: String) -> Unit !io = {
   io.eprintln("deleted ${outcome.deleted}, skipped ${outcome.skipped} (registered meanwhile), ledger rows cleared ${outcome.stale_cleared}")
   for f in outcome.failed { io.eprintln("FAILED ${f}") }
   if len(outcome.failed) > 0 { fail(1, "sweep-orphans: ${len(outcome.failed)} failure(s)") }
+}
+
+fn send_http_get(port: Int, path: String) -> String !Fiber !Timer !Net !io = {
+  let conn = match net_tcp_connect("127.0.0.1", port) {
+    Ok(s) -> s
+    Err(e) -> panic("connect failed: ${e.message}")
+  }
+  with s <- bracket(conn, c => net_close_stream(c))
+  let req_wire = bytes.utf8("GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n")
+  let _ = write_all(s, req_wire)
+  var out = bytes.buf()
+  var more = true
+  while more {
+    match net_read(s, 4096) {
+      Ok(chunk) -> if len(chunk) == 0 { more = false } else { out = bytes.put_bytes(out, chunk) }
+      Err(_) -> { more = false }
+    }
+  }
+  bytes.decode_utf8_lossy(bytes.freeze(out))
+}
+
+fn expect(ok: Bool, msg: String) -> Unit =
+  if not ok { panic(msg) }
+
+fn test_reactor_concurrency_body() -> Result[Unit, ForeignError] !Fiber !Timer !Net !io = {
+  let mock_l = net_tcp_listen("127.0.0.1", 0, false)?
+  let mock_port = net_tcp_local_port(mock_l)?
+  let mock_fiber = fiber_spawn(() => {
+    with l <- bracket(mock_l, x => net_close_listener(x))
+    match net_tcp_accept(l) {
+      Ok(conn) -> {
+        with c <- bracket(conn, s => net_close_stream(s))
+        let _ = net_read(c, 4096)
+        sleep_ms(600)
+        let _ = write_all(c, bytes.utf8("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow"))
+        ()
+      }
+      Err(_) -> ()
+    }
+  })
+  let sync_rs = [route_get("/api/health", _req => Ok(text(200, "ok")))]
+  let async_rs = [
+    mk_async("GET", "/api/slow-upstream", [], None, None, _req =>
+      render_async(with_upstream_reactor(() =>
+        match fetch("http://127.0.0.1:${mock_port}/delayed", []) {
+          Ok(r) -> Ok(text(r.status, r.body))
+          Err(m) -> Err(http_error(502, m))
+        }))),
+    mk_async("GET", "/api/slow-clock", [], None, None, _req => {
+      with_clock_cooperative(() => io.sleep_ns(300_000_000))
+      text(200, "slept")
+    }),
+  ]
+  let table = with_async_routes(reactor_routes(sync_rs), async_rs)
+  let srv = start_tcp_routes("127.0.0.1", 0, default_server_config(), table, [with_sync_logging_to_stderr, with_date])?
+  with h <- bracket(srv, s => stop_server(s))
+  let port = server_port(h)
+
+  let t_slow0 = io.with_clock_real(() => io.now())
+  let slow_f = fiber_spawn(() => {
+    let wire = send_http_get(port, "/api/slow-upstream")
+    expect(str.contains(wire, "200 OK"), "slow upstream status")
+    expect(str.ends_with(wire, "slow"), "slow upstream body")
+  })
+  let clock_f = fiber_spawn(() => {
+    let wire = send_http_get(port, "/api/slow-clock")
+    expect(str.contains(wire, "200 OK"), "slow clock status")
+    expect(str.ends_with(wire, "slept"), "slow clock body")
+  })
+  sleep_ms(60)
+  # While both outbound HTTP (600ms) and cooperative clock (300ms) are in flight,
+  # concurrent /api/health requests must return 200 in well under 100ms.
+  for _ in 0..3 {
+    let t0 = io.with_clock_real(() => io.now())
+    let health = send_http_get(port, "/api/health")
+    let dt_ms = io.with_clock_real(() => io.elapsed_ns(t0, io.now())) / 1_000_000
+    expect(str.contains(health, "200 OK"), "health status")
+    expect(dt_ms < 100, "health latency exceeded 100ms: ${dt_ms}ms")
+  }
+  fiber_join(clock_f)
+  fiber_join(slow_f)
+  let slow_total_ms = io.with_clock_real(() => io.elapsed_ns(t_slow0, io.now())) / 1_000_000
+  expect(slow_total_ms >= 500, "slow upstream finished too fast: ${slow_total_ms}ms")
+  fiber_join(mock_fiber)
+  Ok(())
+}
+
+test "single-threaded reactor serves health concurrently while outbound AsyncRoute waits on slow upstream" {
+  let ran = with_reactor(test_reactor_concurrency_body)
+  assert match ran { Ok(Ok(_)) -> true, _ -> false }
+}
+
+fn push_log(ch: domain.Channel, line: String) -> Unit !io = {
+  let _ = domain.with_domain_real(() => domain.chan_send_bytes(ch, bytes.utf8(line)))
+  ()
+}
+
+fn drain_logs(ch: domain.Channel) -> List[String] !io = {
+  var out: List[String] = []
+  var more = true
+  while more {
+    match domain.with_domain_real(() => domain.chan_try_recv_bytes(ch)) {
+      Ok(Some(b)) -> { out = out ++ [bytes.decode_utf8_lossy(b)] }
+      _ -> { more = false }
+    }
+  }
+  out
+}
+
+fn mk_test_req(method: String, raw_path: String, tags: List[String]) -> Request = Request {
+  method = method,
+  path = raw_path,
+  raw_path = raw_path,
+  params = map.empty(),
+  query = map.empty(),
+  headers = map.empty(),
+  body = bytes.utf8(""),
+  body_file = None,
+  route = Some(RouteMeta { method = method, pattern = raw_path, tags = tags, body_limit = None }),
+}
+
+fn test_async_log_body(ch: domain.Channel) -> Unit !Fiber !Timer !Net !io = {
+  let h_err = log_async_with(line => push_log(ch, line), _req => {
+    sleep_ms(80)
+    error_response(http_error(404, "missing"), fastapi_errors())
+  })
+  let r = h_err(mk_test_req("GET", "/api/chat/rooms/r/messages?after=0&wait=1", [ASYNC_LOGGED_TAG]))
+  expect(response_status(r) == 404, "async error status")
+
+  let h_panic = log_async_with(line => push_log(ch, line), _req => {
+    sleep_ms(30)
+    panic("boom-async")
+  })
+  let panicked = catch_panic(() => h_panic(mk_test_req("POST", "/api/fm/save", [ASYNC_LOGGED_TAG])))
+  expect(match panicked { Err(e) -> str.contains(e.message, "boom-async"), Ok(_) -> false }, "async panic propagated")
+}
+
+test "access logging suppresses dummy async sentinel, logs middleware short-circuits, and logs real async status and duration" {
+  let sync_ch = match domain.with_domain_real(() => domain.chan_new(16)) {
+    Ok(c) -> c
+    Err(e) -> panic(e.message)
+  }
+  with ch <- bracket(sync_ch, c => {
+    let _ = domain.with_domain_real(() => domain.chan_close(c))
+    let _ = domain.with_domain_real(() => domain.chan_drop(c))
+    ()
+  })
+  let pass_mw = with_sync_logging_with(line => push_log(ch, line), _req => Ok(raw(200, "text/plain", ASYNC_PASS_SENTINEL)))
+  let _ = pass_mw(mk_test_req("GET", "/api/chat/rooms/r/messages?wait=1", [ASYNC_LOGGED_TAG]))
+  assert len(drain_logs(ch)) == 0
+
+  # Middleware short-circuit (204 preflight or 413 body limit) MUST still be logged.
+  let preflight_mw = with_sync_logging_with(line => push_log(ch, line), _req => Ok(text(204, "")))
+  let _ = preflight_mw(mk_test_req("OPTIONS", "/api/fm/stats", [ASYNC_LOGGED_TAG]))
+  let reject_mw = with_sync_logging_with(line => push_log(ch, line), _req => Err(http_error(413, "too large")))
+  let _ = reject_mw(mk_test_req("POST", "/api/fm/delete", [ASYNC_LOGGED_TAG]))
+  let sync_lines = drain_logs(ch)
+  assert len(sync_lines) == 2
+  assert str.starts_with(sync_lines[0], "OPTIONS /api/fm/stats -> 204 (")
+  assert str.starts_with(sync_lines[1], "POST /api/fm/delete -> 413 (")
+
+  # Async handler logging measures real elapsed ms and real status (including error and panic).
+  let ran = with_reactor(() => test_async_log_body(ch))
+  assert match ran { Ok(_) -> true, Err(_) -> false }
+  let async_lines = drain_logs(ch)
+  assert len(async_lines) == 2
+  assert str.starts_with(async_lines[0], "GET /api/chat/rooms/r/messages?after=0&wait=1 -> 404 (")
+  assert not str.ends_with(async_lines[0], "(0ms)")
+  assert str.starts_with(async_lines[1], "POST /api/fm/save -> 500 (")
+}
+
+fn panicking_prep() -> PollPrep = {
+  panic("simulated db read panic before hub_wait")
+  PollGone
+}
+
+test "panic-safe WakeHub ticket cleanup leaves zero active rooms or waiters" {
+  let ran = with_reactor(() =>
+    with_wake_hub(hub => {
+      let tk = hub_ticket(hub, "r999")?
+      assert hub_stats(hub).active_rooms == 1
+      let pre = catch_panic(panicking_prep)
+      match pre {
+        Err(_) -> hub_ticket_close(hub, tk)
+        Ok(_) -> hub_ticket_close(hub, tk)
+      }
+      let st = hub_stats(hub)
+      assert st.active_rooms == 0
+      assert st.total_waiters == 0
+      Ok(())
+    })
+  )
+  assert match ran { Ok(Ok(_)) -> true, _ -> false }
 }

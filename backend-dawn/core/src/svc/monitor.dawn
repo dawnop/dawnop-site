@@ -32,7 +32,7 @@ use util/jsonx.{obj, jint, jstr, jbool}
 # one reading with no /proc file behind it (statvfs), so it still asks the OS
 # through std/io.disk_space on both paths.
 
-pub fn server_block(cpu_cell: TtlCell) -> Json !Fs !io = {
+pub fn server_block_clock(cpu_cell: TtlCell) -> Json !Fs !io.Clock !io = {
   let space = match io.disk_space("/") {
     Ok(s) -> s
     Err(_) -> DiskSpace { total = 0, available = 0 }
@@ -47,7 +47,7 @@ pub fn server_block(cpu_cell: TtlCell) -> Json !Fs !io = {
   match io.read_file("/proc/stat") {
     Ok(stat) -> obj([
       ("source", jstr("proc")),
-      ("cpu_percent", JNum(cpu_percent(cpu_cell, CPU_SNAPSHOT_MAX_AGE_S))),
+      ("cpu_percent", JNum(cpu_percent_clock(cpu_cell, CPU_SNAPSHOT_MAX_AGE_S))),
       ("cpu_count", jint(cpu_count_of(stat))),
       ("load", loadavg()),
       ("mem", meminfo()),
@@ -59,6 +59,9 @@ pub fn server_block(cpu_cell: TtlCell) -> Json !Fs !io = {
     Err(_m) -> no_proc_server(disk)
   }
 }
+
+pub fn server_block(cpu_cell: TtlCell) -> Json !Fs !io =
+  io.with_clock_real(() => server_block_clock(cpu_cell))
 
 ## The block for a host with no /proc: the same keys, zero numbers, null load.
 ## `source` is what the page keys off to say the local metrics are unavailable.
@@ -124,12 +127,14 @@ pub effect CpuWait {
   fn read_sample() -> (Int, Int)
 }
 
+fn cpu_percent_clock(cell: TtlCell, max_age_s: Int) -> Float !Fs !io.Clock !io = {
+  with handle CpuWait { wait_window(ms) => sleep_ms(ms)
+    read_sample() => cpu_sample() }
+  cpu_percent_sampled(cell, max_age_s)
+}
+
 fn cpu_percent(cell: TtlCell, max_age_s: Int) -> Float !Fs !io =
-  io.with_clock_real(() => {
-    with handle CpuWait { wait_window(ms) => sleep_ms(ms)
-      read_sample() => cpu_sample() }
-    cpu_percent_sampled(cell, max_age_s)
-  })
+  io.with_clock_real(() => cpu_percent_clock(cell, max_age_s))
 
 fn cpu_percent_sampled(cell: TtlCell, max_age_s: Int) -> Float !CpuWait !io.Clock !io = {
   let prev = cpu_prev(cell, max_age_s)

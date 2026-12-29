@@ -15,7 +15,7 @@ use util/http.{Upstream, fetch_stream, ok_stream, stream_response, close_stream,
 use web/router.{Route, route_get, route_post, tagged}
 use util/jsonx.{obj, jstr, jint}
 use db/runtime.{with_db}
-use svc/auth.{Auth, guarded, guarded_flexible}
+use svc/auth.{Auth, current_user, guarded, guarded_flexible}
 use util/jsonread.{body_obj, str_or, str_list}
 use util/paths.{fm_split, parent_rel, basename, ext, fm_join, full, guess_mime, safe_persisted_mime, require_admissible_names}
 use repo/repo_fm.{fs_data, get_row, ledger_insert, search_files, entry_json, stats_db, validate_fm_ancestors, validate_fm_file_target, validate_register_preflight, finalize_register}
@@ -41,8 +41,14 @@ use json/parser.{parse}
 # innermost thing that owns a whole outbound unit of work: web's `Handler` type
 # is closed at `!io`, so a closure emitting `!Upstream` cannot BE a route (see
 # util/http). Routes that never call out keep plain `guarded`.
-fn guarded_out(a: Auth, cl: HttpCell, req: Request, body: fn() -> Result[Response, HttpError] !Random !Upstream !io) -> Result[Response, HttpError] !io =
-  guarded(a, req, () => with_upstream(cl, () => with_random_real(body)))
+fn guarded_out_upstream(
+  a: Auth,
+  req: Request,
+  body: fn() -> Result[Response, HttpError] !Random !Upstream !io,
+) -> Result[Response, HttpError] !Upstream !io = {
+  let _u = current_user(a, req)?
+  with_random_real(body)
+}
 
 ## GET /api/fm?path= — directory listing (FsData).
 pub fn fm_list(a: Auth) -> Handler =
@@ -161,9 +167,8 @@ pub fn sign(a: Auth) -> Handler =
 ## dirs, quota}. Local (DB) figures are exact; remote is the 600s-cached qiniu
 ## bucket space (null when unavailable); quota prefers the storage respack
 ## capacity over the settings value, like the FastAPI handler.
-pub fn stats(a: Auth, cl: HttpCell, space_cell: TtlCell, respack_cell: TtlCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn stats_upstream(a: Auth, space_cell: TtlCell, respack_cell: TtlCell, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       {
         let (used_local, files, dirs) = as_http(with_db(a.db, () => stats_db()), 500)?
         {
@@ -180,6 +185,9 @@ pub fn stats(a: Auth, cl: HttpCell, space_cell: TtlCell, respack_cell: TtlCell) 
           ])))
         }
       })
+
+pub fn stats(a: Auth, cl: HttpCell, space_cell: TtlCell, respack_cell: TtlCell) -> Handler =
+  req => with_upstream(cl, () => stats_upstream(a, space_cell, respack_cell, req))
 
 # qiniu bucket space through a 600s TTL cell: 7-day series, last non-zero point;
 # JNull on failure or no data (stats lag by up to an hour) — the null caches too
@@ -225,9 +233,8 @@ fn quota_bytes(a: Auth, respack_cell: TtlCell) -> Int !Upstream !io = {
 ## fallback when a cross-origin 302 to qiniu is CORS-blocked). Binary body (G6).
 pub fn content(a: Auth, cl: HttpCell) -> Handler = content_with_download(a, cl, None)
 
-fn content_with_download(a: Auth, cl: HttpCell, download_origin: Option[String]) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () => {
+pub fn content_upstream(a: Auth, download_origin: Option[String], req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () => {
     let rel = fm_split(qparam(req, "path"))
     match as_http(with_db(a.db, () => get_row(rel)), 500)? {
       Some(o) ->
@@ -246,7 +253,7 @@ fn content_with_download(a: Auth, cl: HttpCell, download_origin: Option[String])
             }
             let url = signed_url(a.qiniu, k, "")
             let r = as_http_with(as_outbound(fetch_stream(url, [])), mutation_failure)?
-            # a non-2xx body is qiniu's error, not the file — serving it would
+            # a non-2xx body is qiniu's error, not the file: serving it would
             # hand the browser a JSON error under the file's content type. Close
             # the stream (don't leak the connection) and map to an error.
             if not ok_stream(r) {
@@ -261,6 +268,9 @@ fn content_with_download(a: Auth, cl: HttpCell, download_origin: Option[String])
       None -> Err(http_error(404, "文件不存在"))
     }
   })
+
+fn content_with_download(a: Auth, cl: HttpCell, download_origin: Option[String]) -> Handler =
+  req => with_upstream(cl, () => content_upstream(a, download_origin, req))
 
 # a name collision is a 409; everything else takes the caller's code (500 for a
 # database failure, 502 when the object store is the one that failed)
@@ -435,9 +445,8 @@ fn qparam(req: Request, name: String) -> String = unwrap_or(query(req, name), ""
 ## POST /api/fm/delete: {path, items:[{path}]}. Atomically removes every
 ## requested metadata subtree, then best-effort collects unreferenced objects.
 ## Returns FsData + {deleted}.
-pub fn delete(a: Auth, cl: HttpCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn delete_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       {
         let m = as_http(body_obj(body_text(req)?), 422)?
         let cur = fm_split(str_or(m, "path", ""))
@@ -447,10 +456,12 @@ pub fn delete(a: Auth, cl: HttpCell) -> Handler =
         Ok(json_ok(merge_deleted(base, deleted)))
       })
 
-## POST /api/fm/create-file — {path, name}. Creates an empty file object.
-pub fn create_file(a: Auth, cl: HttpCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn delete(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => delete_upstream(a, req))
+
+## POST /api/fm/create-file: {path, name}. Creates an empty file object.
+pub fn create_file_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       {
         let m = as_http(body_obj(body_text(req)?), 422)?
         let cur = fm_split(str_or(m, "path", ""))
@@ -467,12 +478,14 @@ pub fn create_file(a: Auth, cl: HttpCell) -> Handler =
         }
       })
 
-## POST /api/fm/save — {path, content}. Writes text to a NEW qiniu key (CDN
+pub fn create_file(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => create_file_upstream(a, req))
+
+## POST /api/fm/save: {path, content}. Writes text to a NEW qiniu key (CDN
 ## caches by URL, so overwrite would read stale), updates the DB, deletes the
 ## old key. Returns {path}.
-pub fn save(a: Auth, cl: HttpCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn save_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       {
         let m = as_http(body_obj(body_text(req)?), 422)?
         let rel = fm_split(str_or(m, "path", ""))
@@ -485,11 +498,13 @@ pub fn save(a: Auth, cl: HttpCell) -> Handler =
         }
       })
 
-## POST /api/fm/copy — {path, destination, sources[]}. Copies each subtree;
+pub fn save(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => save_upstream(a, req))
+
+## POST /api/fm/copy: {path, destination, sources[]}. Copies each subtree;
 ## files get a fresh qiniu object (new uuid key), dirs are recreated.
-pub fn copy(a: Auth, cl: HttpCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn copy_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       {
         let m = as_http(body_obj(body_text(req)?), 422)?
         let cur = fm_split(str_or(m, "path", ""))
@@ -499,12 +514,14 @@ pub fn copy(a: Auth, cl: HttpCell) -> Handler =
         Ok(json_ok(as_http_with(with_db(a.db, () => do_copy(a.qiniu, sources, dest, cur, 0)), mutation_failure)?))
       })
 
-## POST /api/fm/register — {path, key, size?, content_type?}. Confirms the
+pub fn copy(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => copy_upstream(a, req))
+
+## POST /api/fm/register: {path, key, size?, content_type?}. Confirms the
 ## object exists in qiniu (stat), records the FileObject with qiniu's authoritative
 ## size/mime, clears the ledger row. Rejects if the object isn't really there.
-pub fn register(a: Auth, cl: HttpCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn register_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       {
         let m = as_http(body_obj(body_text(req)?), 422)?
         let rel = fm_split(str_or(m, "path", ""))
@@ -523,6 +540,9 @@ pub fn register(a: Auth, cl: HttpCell) -> Handler =
           }
         }
       })
+
+pub fn register(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => register_upstream(a, req))
 
 fn register_preflight(a: Auth, rel: String, key: String) -> Result[Unit, String] !io =
   with_db(a.db, () => validate_register_preflight(rel, key))
@@ -592,9 +612,8 @@ pub fn fm_search(a: Auth) -> Handler =
 ## ride through the backend (qiniu won't accept a client PUT), recovered byte-exact
 ## from the raw request Bytes (Request.body) via the multipart parser, then
 ## re-POSTed to qiniu. Matches FastAPI: form field `path` (target dir) + file part.
-pub fn upload(a: Auth, cl: HttpCell) -> Handler =
-  req =>
-  guarded_out(a, cl, req, () =>
+pub fn upload_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  guarded_out_upstream(a, req, () =>
       match header(req, "content-type") {
         None -> Err(http_error(422, "expected multipart/form-data"))
         Some(ct) ->
@@ -609,6 +628,9 @@ pub fn upload(a: Auth, cl: HttpCell) -> Handler =
             }
           }
       })
+
+pub fn upload(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => upload_upstream(a, req))
 
 # The `path` form field (target directory), decoded from the part's Bytes as
 # UTF-8. Bytes that are not UTF-8 cannot name a directory the client meant, so

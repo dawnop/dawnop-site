@@ -1,8 +1,9 @@
 # SQL consumer of the real native adapter, independent of the HTTP entry.
 use std/io
 use std/str
-use site_sqlite/db/native_sqlite.{with_db}
-use site_core/db/sql.{Db, execute, db_query, scalar_int, busy_timeout, with_immediate_tx, ColInt, ColStr, VInt, VStr, VNull, QueryResult}
+use site_sqlite/db/native_sqlite.{with_db, with_db_pool}
+use site_core/db/runtime.{with_db as with_pool_db}
+use site_core/db/sql.{Db, execute, db_query, scalar_int, busy_timeout, in_transaction, with_immediate_tx, ColInt, ColStr, VInt, VStr, VNull, QueryResult}
 use sql_scenarios/cache_scenarios.{cache_suite, cache_write, cache_read, cache_write_now, cache_read_now}
 use sql_scenarios/scenarios.{demand, check, sql_suite, fts_suite}
 
@@ -90,6 +91,37 @@ test "native closes body Err and panic connections without retaining locks" {
       execute("create table abandoned(id integer)", [])?
       execute("rollback", [])
     }))
+  })
+}
+
+test "native persistent SQLite pool works cleanly under sanitizers when engine >= 3.51.3" {
+  temporary(path => {
+    match with_db_pool(path, "", 2, true, false, pool_db => {
+      let ok1: Result[Unit, String] = with_pool_db(pool_db, () => {
+        execute("create temp table _san_pool_reuse(id integer)", [])?
+        execute("insert into _san_pool_reuse values (7)", [])
+      })
+      demand(ok1)
+      # Panic in transaction triggers OP_RESET rollback and busy_timeout restore.
+      let _ = catch_panic(() => {
+        let _: Result[Unit, String] = with_pool_db(pool_db, () => {
+          demand(execute("begin immediate", []))
+          demand(busy_timeout(77))
+          panic("pool-san-panic")
+        })
+        ()
+      })
+      # Overflow beyond pool_size=2 falls back without deadlock.
+      let v = with_pool_db(pool_db, () => {
+        check(not demand(in_transaction()), "san-reset-tx")
+        check(demand(scalar_int("PRAGMA busy_timeout", [])) == 5000, "san-reset-timeout")
+        with_pool_db(pool_db, () => with_pool_db(pool_db, () => scalar_int("select 99", [])))
+      })
+      check(v == Ok(99), "san-pool-overflow")
+    }) {
+      Ok(_) -> ()
+      Err(m) -> check(str.contains(m, "site.db.engine"), "pool-startup-unexpected-error")
+    }
   })
 }
 
