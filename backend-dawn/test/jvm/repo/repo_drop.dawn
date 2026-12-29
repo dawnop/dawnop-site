@@ -13,6 +13,7 @@ test "the schema is created once and creating it again is a no-op" {
   let c = drop_test_db()
   assert with_jdbc(c, () => ensure_schema()) == Ok(())
   assert with_jdbc(c, () => scalar_int("select count(*) from sqlite_master where name in ('upload_drops', 'drop_pending')", [])) == Ok(2)
+  assert with_jdbc(c, () => scalar_int("select count(*) from sqlite_master where type = 'index' and name in ('idx_drop_pending_rel', 'idx_drop_pending_drop_id')", [])) == Ok(2)
 }
 
 test "upgrading hash-only links discards capabilities but preserves files and orphan accounting" {
@@ -40,7 +41,7 @@ test "upgrading hash-only links discards capabilities but preserves files and or
 test "a reservation is visible only to the drop that made it" {
   let c = drop_test_db()
   let _b = with_jdbc(c, () => exec("begin immediate", []))
-  let _r = with_jdbc(c, () => reserve_key("k1", 7, "in/a.txt", 100))
+  let _r = with_jdbc(c, () => reserve_key("k1", 7, "in/a.txt", 100, 1000))
   let _e = with_jdbc(c, () => exec("commit", []))
   match with_jdbc(c, () => pending_for("k1", 7)) {
     Ok(Some(p)) -> {
@@ -57,13 +58,56 @@ test "a reservation is visible only to the drop that made it" {
 
 test "a reserved name is not free for another key, but is for its own" {
   let c = drop_test_db()
+  let _d = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, max_files, max_file_bytes, max_total_bytes) values (7, 'h7', 'in', '2026-10-01', 5000, 5, 100, 500)", []))
   let _b = with_jdbc(c, () => exec("begin immediate", []))
-  let _r = with_jdbc(c, () => reserve_key("k1", 7, "in/a.txt", 100))
+  let _r = with_jdbc(c, () => reserve_key("k1", 7, "in/a.txt", 100, 1000))
   let _e = with_jdbc(c, () => exec("commit", []))
-  assert with_jdbc(c, () => rel_free("in/a.txt", "k2")) == Ok(false)
-  assert with_jdbc(c, () => rel_free("in/a.txt", "k1")) == Ok(true)
+  assert with_jdbc(c, () => rel_free("in/a.txt", "k2", 1000)) == Ok(false)
+  assert with_jdbc(c, () => rel_free("in/a.txt", "k1", 1000)) == Ok(true)
   # an orphan descendant blocks the name as surely as a row at it
   let _o = with_jdbc(c, () => exec("insert into files (path, is_dir, key, content_type, size, created_at, updated_at) values ('in/b.txt/x', 0, 'kx', 'text/plain', 1, 'now', 'now')", []))
-  assert with_jdbc(c, () => rel_free("in/b.txt", "")) == Ok(false)
-  assert with_jdbc(c, () => rel_free("in/c.txt", "")) == Ok(true)
+  assert with_jdbc(c, () => rel_free("in/b.txt", "", 1000)) == Ok(false)
+  assert with_jdbc(c, () => rel_free("in/c.txt", "", 1000)) == Ok(true)
+}
+
+test "expired, revoked, exhausted and stale drop reservations do not block filenames" {
+  let c = drop_test_db()
+  let _d1 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes) values (1, 'h1', 'in', '2026-10-01', 2000, 0, 5, 100, 500)", []))
+  let _d2 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes) values (2, 'h2', 'in', '2026-10-01', 9000, 1, 5, 100, 500)", []))
+  let _d3 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes, used_files) values (3, 'h3', 'in', '2026-10-01', 9000, 0, 1, 100, 500, 1)", []))
+  let _d4 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes) values (4, 'h4', 'in', '2026-10-01', 99999, 0, 5, 100, 500)", []))
+  let _b = with_jdbc(c, () => exec("begin immediate", []))
+  let _r1 = with_jdbc(c, () => reserve_key("k-exp", 1, "in/exp.txt", 100, 1500))
+  let _r2 = with_jdbc(c, () => reserve_key("k-rev", 2, "in/rev.txt", 100, 1500))
+  let _r3 = with_jdbc(c, () => reserve_key("k-exh", 3, "in/exh.txt", 100, 1500))
+  let _r4 = with_jdbc(c, () => reserve_key("k-stale", 4, "in/stale.txt", 100, 1000))
+  let _e = with_jdbc(c, () => exec("commit", []))
+  # Before expiry: drop 1 blocks in/exp.txt; after expiry: it does not.
+  assert with_jdbc(c, () => rel_free("in/exp.txt", "other", 1999)) == Ok(false)
+  assert with_jdbc(c, () => rel_free("in/exp.txt", "other", 2000)) == Ok(true)
+  # Revoked and exhausted drops never block.
+  assert with_jdbc(c, () => rel_free("in/rev.txt", "other", 1500)) == Ok(true)
+  assert with_jdbc(c, () => rel_free("in/exh.txt", "other", 1500)) == Ok(true)
+  # Stale reservation past PENDING_TTL_S does not block even on an active drop.
+  assert with_jdbc(c, () => rel_free("in/stale.txt", "other", 1000 + PENDING_TTL_S - 1)) == Ok(false)
+  assert with_jdbc(c, () => rel_free("in/stale.txt", "other", 1000 + PENDING_TTL_S)) == Ok(true)
+}
+
+test "prune_pending removes expired, revoked and stale rows while preserving active ones and pending_uploads" {
+  let c = drop_test_db()
+  let _d1 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes) values (1, 'h1', 'in', '2026-10-01', 2000, 0, 5, 100, 500)", []))
+  let _d2 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes) values (2, 'h2', 'in', '2026-10-01', 99999, 1, 5, 100, 500)", []))
+  let _d3 = with_jdbc(c, () => exec("insert into upload_drops (id, token_hash, dir, created_at, expires_at, revoked, max_files, max_file_bytes, max_total_bytes) values (3, 'h3', 'in', '2026-10-01', 99999, 0, 5, 100, 500)", []))
+  let _b = with_jdbc(c, () => exec("begin immediate", []))
+  let _r1 = with_jdbc(c, () => reserve_key("k-exp", 1, "in/1.txt", 100, 1900))
+  let _r2 = with_jdbc(c, () => reserve_key("k-rev", 2, "in/2.txt", 100, 1900))
+  let _r3 = with_jdbc(c, () => reserve_key("k-stale", 3, "in/3.txt", 100, 1000))
+  let _r4 = with_jdbc(c, () => reserve_key("k-live", 3, "in/4.txt", 100, 8500))
+  let _e = with_jdbc(c, () => exec("commit", []))
+  let pruned = with_jdbc(c, () => with_immediate_tx(() => prune_pending(1000 + PENDING_TTL_S)))
+  assert pruned == Ok(3)
+  assert with_jdbc(c, () => scalar_int("select count(*) from drop_pending", [])) == Ok(1)
+  assert with_jdbc(c, () => scalar_int("select count(*) from drop_pending where key = 'k-live'", [])) == Ok(1)
+  # pending_uploads is untouched so --sweep-orphans still cleans up orphaned objects.
+  assert with_jdbc(c, () => scalar_int("select count(*) from pending_uploads", [])) == Ok(4)
 }

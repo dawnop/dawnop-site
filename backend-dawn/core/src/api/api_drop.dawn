@@ -30,7 +30,7 @@ use util/paths.{fm_split, full, basename}
 use api/api_util.{single_header}
 use svc/auth.{Auth, guard_routes}
 use repo/repo_drop.{DropRow}
-use svc/drop.{Refusal, NotFound, Gone, TooLarge, Invalid, Unprocessable, LengthRequired, NoFreeName,
+use svc/drop.{Refusal, NotFound, Gone, TooLarge, Invalid, Unprocessable, LengthRequired, NoFreeName, TooManyRequests,
   DropErr, Refused, Failed, DropStatus, DropSpec, drop_info, grant_direct, register_direct, put_file, put_precheck,
   create_drop, list_all, revoke, remove, status_text, drop_status,
   DEFAULT_EXPIRES_S, DEFAULT_MAX_FILES, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TOTAL_BYTES, MAX_MAX_FILE_BYTES }
@@ -46,6 +46,7 @@ fn refusal_error(r: Refusal) -> HttpError =
     Unprocessable(m) -> http_error(422, m)
     LengthRequired(m) -> http_error(411, m)
     NoFreeName(m) -> http_error(409, m)
+    TooManyRequests(m) -> http_error(429, m)
   }
 
 fn drop_error(e: DropErr) -> HttpError =

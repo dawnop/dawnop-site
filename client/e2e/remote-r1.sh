@@ -252,4 +252,21 @@ if "$bin" connect "$code" "${srv[@]}" --listen "127.0.0.1:$(free_port)" >/dev/nu
 fi
 grep -q 'no remote is online' "$work/none.err" || { cat "$work/none.err" >&2; fail "unexpected message with nothing online"; }
 
+step "a default 1-use code works end to end: remote exhausts it, connect still connects"
+onecode="$(admin issue 1)"
+"$bin" remote "$onecode" "${srv[@]}" --name box-one >"$work/one-remote.out" 2>"$work/one-remote.err" &
+one_rpid=$!
+pids+=("$one_rpid")
+wait_for "$work/one-remote.out" '^published' 60 || { cat "$work/one-remote.err" "$work/one-remote.out" >&2; fail "1-use remote never published"; }
+[ "$(admin used "$onecode")" = 1 ] || fail "1-use code did not record 1 use"
+l3="$(free_port)"
+"$bin" connect "$onecode" "${srv[@]}" --name box-one --listen "127.0.0.1:$l3" >"$work/one-connect.out" 2>"$work/one-connect.err" &
+one_cpid=$!
+pids+=("$one_cpid")
+wait_for "$work/one-connect.out" '^ready\.' 60 || { cat "$work/one-connect.err" "$work/one-remote.err" >&2; fail "connect failed on an exhausted 1-use code"; }
+[ "$(timeout 30 ssh -p "$l3" "${sshopts[@]}" -i "$work/agent" -o "User=$who" 127.0.0.1 'echo one-use-ok' || true)" = one-use-ok ] || fail "ssh over 1-use code failed"
+kill "$one_cpid" 2>/dev/null || true
+kill -TERM "$one_rpid"
+wait_exit "$one_rpid" 10 || fail "box-one ignored SIGTERM"
+
 echo "ALL OK"

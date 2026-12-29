@@ -45,7 +45,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 		"POST /api/net/remote/register":  {201, `{"remote_id":"r1","ssh_authorized_keys":["ssh-ed25519 AAAA k"],"derp":{"host":"derp.example","port":8443,"cert_pin":"","stun_port":3478},"heartbeat_s":20,"expires_at":1800000000}`},
 		"POST /api/net/remote/heartbeat": {200, `{"ok":true}`},
 		"POST /api/net/remote/close":     {200, `{"ok":true}`},
-		"GET /api/net/remote/lookup":     {200, `{"items":[{"name":"pe","address":"tcAAAA","host_key":"ssh-ed25519 AAAA h","last_seen":5}]}`},
+		"GET /api/net/remote/lookup":     {200, `{"items":[{"name":"pe","address":"tcAAAA","host_key":"ssh-ed25519 AAAA h","last_seen":5}],"derp":{"host":"derp.example","port":8443,"cert_pin":"sha256-raw:ab","stun_port":3478}}`},
 	}, &codes)
 	defer srv.Close()
 	r := &Remote{HC: srv.Client(), Server: srv.URL, Code: "ABCDEFGH"}
@@ -62,9 +62,9 @@ func TestRemoteRoundTrip(t *testing.T) {
 	if err := r.Heartbeat(ctx, "r1"); err != nil {
 		t.Fatal(err)
 	}
-	items, err := r.Lookup(ctx)
-	if err != nil || len(items) != 1 || items[0].Name != "pe" || items[0].Address != "tcAAAA" || items[0].HostKey != "ssh-ed25519 AAAA h" {
-		t.Fatalf("lookup: %+v %v", items, err)
+	items, relay, err := r.Lookup(ctx)
+	if err != nil || len(items) != 1 || items[0].Name != "pe" || items[0].Address != "tcAAAA" || items[0].HostKey != "ssh-ed25519 AAAA h" || relay.HostPort() != "derp.example:8443" || relay.CertPin != "sha256-raw:ab" || relay.STUNPort != 3478 {
+		t.Fatalf("lookup: %+v %+v %v", items, relay, err)
 	}
 	if err := r.Close(ctx, "r1"); err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestRemoteErrors(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Detail != "远程会话已结束" {
 		t.Errorf("detail: %v", err)
 	}
-	if _, err := r.Lookup(context.Background()); err == nil || IsGone(err) {
+	if _, _, err := r.Lookup(context.Background()); err == nil || IsGone(err) {
 		t.Errorf("404: %v", err)
 	}
 	if _, err := r.Config(context.Background()); err == nil {
@@ -115,7 +115,7 @@ func TestRemoteRefusesRedirect(t *testing.T) {
 	defer srv.Close()
 	hc := NewHTTPClient()
 	r := &Remote{HC: hc, Server: srv.URL, Code: "ABCDEFGH"}
-	if _, err := r.Lookup(context.Background()); err == nil {
+	if _, _, err := r.Lookup(context.Background()); err == nil {
 		t.Fatal("redirect followed")
 	}
 	if hits.Load() != 0 {

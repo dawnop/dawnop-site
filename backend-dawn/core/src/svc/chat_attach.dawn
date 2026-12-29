@@ -51,7 +51,7 @@ use util/chat_token
 use util/crypto.{hmac_sha256_hex, uuid_hex}
 use util/errkind.{upstream}
 use util/http.{Upstream, as_outbound, fetch}
-use util/paths.{ext, key_ext_ok, strip_trailing_slash, safe_persisted_mime, parent_rel}
+use util/paths.{ext, key_ext_ok, strip_trailing_slash, safe_persisted_mime}
 use util/representation.{collect, stat_size, Published}
 use util/time.{utc_date}
 use util/jsonx.{obj, jint, jstr, jbool, jopt_int}
@@ -340,8 +340,7 @@ pub fn complete(a: Auth, source: String, slug: String, member_key: String, room_
     Err(m) -> return reject(a, att, no(422, m, 0))
   }
   let representation = collect(a.qiniu, att.key, st.size)?
-  let dir = parent_rel(att.mirror_path)
-  let _d = with_db(a.db, () => ensure_dirs(dir))?
+  let _d = with_db(a.db, () => ensure_dirs(att.mirror_path))?
   let mime = safe_persisted_mime(st.mime)
   let done = with_db(a.db, () => with_immediate_tx(() => complete_tx(a.secret, member_key, att, verdict, st, mime, representation, now)))?
   match done {

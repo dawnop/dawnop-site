@@ -32,15 +32,25 @@ pub type DropRow = {
 ## land and the largest object the signed token admits.
 pub type DropPending = { key: String, drop_id: Int, rel: String, size_limit: Int }
 
+## How long an unconsumed direct-upload reservation can hold a filename or count
+## against a drop's pending cap (1h max upload credential + 1h grace).
+pub const PENDING_TTL_S: Int = 7200
+
 const DDL_DROPS: String = "create table if not exists upload_drops (id integer primary key, token text not null default '', token_hash text not null unique, label text not null default '', dir text not null, created_at text not null, expires_at integer not null, revoked integer not null default 0, max_files integer not null, max_file_bytes integer not null, max_total_bytes integer not null, used_files integer not null default 0, used_bytes integer not null default 0, last_used_at text)"
 
 const DDL_PENDING: String = "create table if not exists drop_pending (key text primary key, drop_id integer not null, rel text not null, size_limit integer not null, created_at text not null)"
 
-## Create the two tables when they are missing. Idempotent, and cheap when they
+const DDL_PENDING_REL_IDX: String = "create index if not exists idx_drop_pending_rel on drop_pending (rel)"
+
+const DDL_PENDING_DROP_IDX: String = "create index if not exists idx_drop_pending_drop_id on drop_pending (drop_id)"
+
+## Create the two tables and indexes when they are missing. Idempotent, and cheap when present.
 ## Explicit prepare migration. Requests require this schema to exist already.
 pub fn ensure_schema() -> Result[Unit, String] !Db !io = {
   let _d = execute(DDL_DROPS, [])?
   let _p = execute(DDL_PENDING, [])?
+  let _ir = execute(DDL_PENDING_REL_IDX, [])?
+  let _id = execute(DDL_PENDING_DROP_IDX, [])?
   # The user explicitly chose to discard hash-only links. Upgrade atomically;
   # uploaded files and the pending_uploads orphan ledger are left untouched.
   if not has_column("upload_drops", "token")? {
@@ -133,14 +143,45 @@ pub fn dir_present(dir: String) -> Result[Bool, String] !Db !io =
   }
 
 ## Whether a new file may be created at `rel` without touching anything: no row
-## there, no orphan descendants under it, and no other drop key reserved for it.
+## there, no orphan descendants under it, and no live drop reservation for it.
+## Reservations from expired, revoked, exhausted, or deleted drops and stale
+## reservations older than PENDING_TTL_S do not block filenames.
 ## `own_key` is the key asking, whose own reservation does not count against it.
-pub fn rel_free(rel: String, own_key: String) -> Result[Bool, String] !Db !io = {
+pub fn rel_free(rel: String, own_key: String, now: Int) -> Result[Bool, String] !Db !io = {
   let subtree = subtree_rows(rel)?
   if len(subtree) > 0 {
     Ok(false)
   } else {
-    Ok(not exists_query("select count(*) from drop_pending where rel = ? and key <> ?", [PStr(rel), PStr(own_key)])?)
+    Ok(not exists_query(
+      "select count(*) from drop_pending p join upload_drops d on d.id = p.drop_id where p.rel = ? and p.key <> ? and d.revoked = 0 and d.expires_at > ? and d.used_files < d.max_files and d.used_bytes < d.max_total_bytes and p.created_at > datetime(?, 'unixepoch')",
+      [PStr(rel), PStr(own_key), PInt(now), PInt(now - PENDING_TTL_S)],
+    )?)
+  }
+}
+
+## Count pending direct-upload reservations currently held by `drop_id`.
+pub fn pending_count(drop_id: Int) -> Result[Int, String] !Db !io =
+  scalar_int("select count(*) from drop_pending where drop_id = ?", [PInt(drop_id)])
+
+## Drop stale reservations for one drop older than PENDING_TTL_S. Never touches
+## pending_uploads so --sweep-orphans still sees any uncollected objects.
+pub fn prune_drop_stale(drop_id: Int, now: Int) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("drop stale pending prune")?
+  exec("delete from drop_pending where drop_id = ? and created_at <= datetime(?, 'unixepoch')", [PInt(drop_id), PInt(now - PENDING_TTL_S)])
+}
+
+## Remove drop_pending rows that can no longer be registered: older than
+## PENDING_TTL_S, or belonging to a deleted, revoked, or expired drop.
+## Never touches pending_uploads so --sweep-orphans still collects orphan objects.
+pub fn prune_pending(now: Int) -> Result[Int, String] !Db !io = {
+  let _t = require_tx("drop pending prune")?
+  if not exists_query("select count(*) from sqlite_master where type = 'table' and name = 'drop_pending'", [])? {
+    Ok(0)
+  } else {
+    exec(
+      "delete from drop_pending where created_at <= datetime(?, 'unixepoch') or drop_id not in (select id from upload_drops where revoked = 0 and expires_at > ?)",
+      [PInt(now - PENDING_TTL_S), PInt(now)],
+    )
   }
 }
 
@@ -148,10 +189,10 @@ pub fn rel_free(rel: String, own_key: String) -> Result[Bool, String] !Db !io = 
 ## accepts and nothing else does, and in pending_uploads, the orphan ledger the
 ## sweeper and the reference-aware GC already read. The caller holds the
 ## transaction, so the two rows exist together or not at all.
-pub fn reserve_key(key: String, drop_id: Int, rel: String, size_limit: Int) -> Result[Unit, String] !Db !io = {
+pub fn reserve_key(key: String, drop_id: Int, rel: String, size_limit: Int, now: Int) -> Result[Unit, String] !Db !io = {
   let _t = require_tx("drop key reservation")?
-  let _d = exec("insert into drop_pending (key, drop_id, rel, size_limit, created_at) values (?, ?, ?, ?, datetime('now'))",
-    [PStr(key), PInt(drop_id), PStr(rel), PInt(size_limit)])?
+  let _d = exec("insert into drop_pending (key, drop_id, rel, size_limit, created_at) values (?, ?, ?, ?, datetime(?, 'unixepoch'))",
+    [PStr(key), PInt(drop_id), PStr(rel), PInt(size_limit), PInt(now)])?
   let _l = ledger_insert(key, full(rel))?
   Ok(())
 }

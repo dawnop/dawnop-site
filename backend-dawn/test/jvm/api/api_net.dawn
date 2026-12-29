@@ -1,5 +1,13 @@
 use std/str
+use std/list
 use std/bytes
+use db/jdbc.{open, with_jdbc, db_connection}
+use db/runtime.{DbConfig, DbOps}
+use db/sql.{exec, query, PStr, PInt, ColStr, str_at}
+use qiniu/creds.{Qiniu}
+use repo/repo_net
+use util/crypto.{sha256_hex}
+use web/types.{response_status, response_headers, response_body, Text}
 use site_core/util/errkind.{conflict}
 test "the code is read from its header only, and once" {
   let none: Map[String, List[String]] = map.empty()
@@ -78,5 +86,94 @@ test "the net routes are gated by the relay settings" {
       assert e.headers == []
     }
     Ok(_) -> { assert false }
+  }
+}
+
+test "exhausted 1-use code lookup returns derp and no-store, and heartbeat/close carry no-store" {
+  let c = open("jdbc:sqlite::memory:")
+  let _s = with_jdbc(c, () => repo_net.ensure_schema())
+  let _st = with_jdbc(c, () => exec("create table settings (key text primary key, value text not null)", []))
+  let _k = with_jdbc(c, () => exec("insert into settings (key, value) values ('net_authorized_keys', 'ssh-ed25519 AAAA test')", []))
+  let a = Auth {
+    db = DbConfig { path = "", ext = "", connect = (_p, _e) => DbOps { ..db_connection(c), close = () => () } },
+    secret = "s",
+    expire_min = 1,
+    storage_quota = 1,
+    qiniu = Qiniu { ak = "", sk = "", bucket = "", domain = "", expires = 3600, rs_host = "", up_host = "", fusion_host = "" },
+  }
+  let tc = TcConfig { derp_host = "derp.example", derp_port = 8443, cert_pin = "sha256-raw:ab", stun_port = 3478 }
+  let code = "ABCD2345"
+  let exp = system_s() + 3600
+  let _ins = with_jdbc(c, () => exec("insert into net_tokens (token_hash, token, note, created_at, expires_at, max_uses, used, revoked) values (?, ?, '', datetime('now'), ?, 1, 0, 0)", [
+    PStr(sha256_hex(code)),
+    PStr(code),
+    PInt(exp),
+  ]))
+  let none: Map[String, List[String]] = map.empty()
+  let hdrs = map.from([("x-net-token", [code])])
+  # Register spends the 1 use.
+  let reg_req = Request {
+    method = "POST", path = "/api/net/remote/register", raw_path = "/api/net/remote/register", params = none, query = none, headers = hdrs,
+    body = bytes.utf8("{\"name\":\"box\",\"address\":\"tcAbCdEfGhIjKlMnOpQrStUvWxYz0123456789\"}"), body_file = None, route = None,
+  }
+  let reg_resp = match remote_register_ep(a, tc)(reg_req) {
+    Ok(r) -> r
+    Err(e) -> panic("register failed: ${e.status} ${e.message}")
+  }
+  assert response_status(reg_resp) == 201
+  # Config refuses the now-exhausted 1-use code with 410.
+  let cfg_req = Request {
+    method = "GET", path = "/api/net/remote/config", raw_path = "/api/net/remote/config", params = none, query = none, headers = hdrs,
+    body = bytes.utf8(""), body_file = None, route = None,
+  }
+  match remote_config_ep(a, tc)(cfg_req) {
+    Err(e) -> { assert e.status == 410 }
+    Ok(_) -> { assert false }
+  }
+  # Lookup succeeds on the exhausted 1-use code and carries derp + no-store.
+  let lk_req = Request {
+    method = "GET", path = "/api/net/remote/lookup", raw_path = "/api/net/remote/lookup", params = none, query = none, headers = hdrs,
+    body = bytes.utf8(""), body_file = None, route = None,
+  }
+  match remote_lookup_ep(a, tc)(lk_req) {
+    Ok(r) -> {
+      assert response_status(r) == 200
+      assert list.any(response_headers(r), kv => kv == ("Cache-Control", "no-store"))
+      let body = match response_body(r) {
+        Text(s) -> s
+        _ -> panic("expected text body")
+      }
+      assert str.contains(body, "\"derp\"")
+      assert str.contains(body, "derp.example")
+      assert str.contains(body, "\"box\"")
+    }
+    Err(e) -> panic("lookup failed: ${e.status} ${e.message}")
+  }
+  # Heartbeat and close carry Cache-Control: no-store on 200 responses.
+  let rid = match with_jdbc(c, () => query("select remote_id from net_remotes limit 1", [], [ColStr])) {
+    Ok([row]) -> str_at(row, 0)
+    _ -> panic("missing remote_id")
+  }
+  let hb_req = Request {
+    method = "POST", path = "/api/net/remote/heartbeat", raw_path = "/api/net/remote/heartbeat", params = none, query = none, headers = hdrs,
+    body = bytes.utf8("{\"remote_id\":\"${rid}\"}"), body_file = None, route = None,
+  }
+  match remote_heartbeat_ep(a, tc)(hb_req) {
+    Ok(r) -> {
+      assert response_status(r) == 200
+      assert list.any(response_headers(r), kv => kv == ("Cache-Control", "no-store"))
+    }
+    Err(e) -> panic("heartbeat failed: ${e.status} ${e.message}")
+  }
+  let cl_req = Request {
+    method = "POST", path = "/api/net/remote/close", raw_path = "/api/net/remote/close", params = none, query = none, headers = hdrs,
+    body = bytes.utf8("{\"remote_id\":\"${rid}\"}"), body_file = None, route = None,
+  }
+  match remote_close_ep(a, tc)(cl_req) {
+    Ok(r) -> {
+      assert response_status(r) == 200
+      assert list.any(response_headers(r), kv => kv == ("Cache-Control", "no-store"))
+    }
+    Err(e) -> panic("close failed: ${e.status} ${e.message}")
   }
 }

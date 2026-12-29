@@ -82,6 +82,22 @@ fn charge(day: Int, source: String, size: Int, minute: Int) -> Result[Unit, Stri
   Ok(())
 }
 
+fn quota_check(day: Int, minute: Int, digest: String, ttl: Int, size: Int, now: Int) -> Result[Option[Refusal], String] !Db !io = {
+  let conf = limits()?
+  let limit = (k: String) => unwrap_or(map.get(conf, k), 0)
+  let (sc, sb, sm, mc) = budget(day, digest)?
+  let (gc, gb, _gm, _gmc) = budget(day, "global")?
+  let count = scalar_int("select count(*) from pastes where expires_at is null or expires_at>?", [PInt(now)])?
+  let stored = scalar_int("select coalesce(sum(size_bytes),0) from pastes where expires_at is null or expires_at>?", [PInt(now)])?
+  if ttl == 0 && limit("allow_permanent") != 1 { Ok(Some(no(422, "未开放永久保存", 0))) }
+  else if size > limit("max_bytes") { Ok(Some(no(413, "正文超过大小限制", 0))) }
+  else if sm == minute && mc >= limit("source_minute") { Ok(Some(no(429, "提交过于频繁，请稍后重试", 60 - now % 60))) }
+  else if sc >= limit("source_day") || sb + size > limit("source_day_bytes") { Ok(Some(no(429, "今日提交额度已用完", 86400 - now % 86400))) }
+  else if gc >= limit("global_day") || gb + size > limit("global_day_bytes") { Ok(Some(no(503, "今日提交已暂停，请明日重试", 86400 - now % 86400))) }
+  else if count >= limit("stored_count") || stored + size > limit("stored_bytes") { Ok(Some(no(503, "存储已满，暂时无法发布", 300))) }
+  else { Ok(None) }
+}
+
 pub fn create(secret: String, source: String, title: String, content: String, ttl: Int, format: String, language: Option[String], visibility: String, burn: Bool, token_hash: String, password: Option[String], salt: Bytes, now: Int, id: String) -> Result[Result[Paste, Refusal], String] !Db !io = {
   match validate_password(password) { Err(e) -> return Ok(Err(e))
     Ok(_) -> { } }
@@ -92,35 +108,35 @@ pub fn create(secret: String, source: String, title: String, content: String, tt
       let minute = now / 60
       let key = hmac_sha256_hex(secret, "paste-source-key-v1")
       let digest = hmac_sha256_hex(key, "${day}:${source}")
+      # Pre-check quotas read-only and run bcrypt before acquiring the write lock:
+      # a refused request never pays for bcrypt and SQLite writers never stall on hashing.
+      let pw_p = match password {
+        Some(pw) -> {
+          match quota_check(day, minute, digest, ttl, size, now)? {
+            Some(r) -> return Ok(Err(r))
+            None -> ()
+          }
+          PStr(paste_unlock.hash_password(pw, salt))
+        }
+        None -> PNull
+      }
       with_immediate_tx(() => {
-        let conf = limits()?
-        let limit = (k: String) => unwrap_or(map.get(conf, k), 0)
         # Housekeeping shares the transaction; deleting never refunds daily budgets.
         let _clean = cleanup(now)?
-        let (sc, sb, sm, mc) = budget(day, digest)?
-        let (gc, gb, _gm, _gmc) = budget(day, "global")?
-        let count = scalar_int("select count(*) from pastes", [])?
-        let stored = scalar_int("select coalesce(sum(size_bytes),0) from pastes", [])?
-        if ttl == 0 && limit("allow_permanent") != 1 { Ok(Err(no(422, "未开放永久保存", 0))) }
-        else if size > limit("max_bytes") { Ok(Err(no(413, "正文超过大小限制", 0))) }
-        else if sm == minute && mc >= limit("source_minute") { Ok(Err(no(429, "提交过于频繁，请稍后重试", 60 - now % 60))) }
-        else if sc >= limit("source_day") || sb + size > limit("source_day_bytes") { Ok(Err(no(429, "今日提交额度已用完", 86400 - now % 86400))) }
-        else if gc >= limit("global_day") || gb + size > limit("global_day_bytes") { Ok(Err(no(503, "今日提交已暂停，请明日重试", 86400 - now % 86400))) }
-        else if count >= limit("stored_count") || stored + size > limit("stored_bytes") { Ok(Err(no(503, "存储已满，暂时无法发布", 300))) }
-        else {
-          let expires: Option[Int] = if ttl == 0 { None } else { Some(now + ttl) }
-          let p = Paste { id = id, title = title, content = content, created_at = now, expires_at = expires, size_bytes = size, format = format, language = language, visibility = visibility, burn_after_read = burn, has_password = password != None }
-          let exp_p = match expires { Some(e) -> PInt(e)
-            None -> PNull }
-          let lang_p = match language { Some(l) -> PStr(l)
-            None -> PNull }
-          # Hashed here, after every quota passed: a refused request never pays for bcrypt.
-          let pw_p = match password { Some(pw) -> PStr(paste_unlock.hash_password(pw, salt))
-            None -> PNull }
-          let _i = exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash,password_hash) values(?,?,?,?,?,?,?,?,?,?,?,?)", [PStr(p.id), PStr(title), PStr(content), PInt(now), exp_p, PInt(size), PStr(format), lang_p, PStr(visibility), PInt(bool_int(burn)), PStr(token_hash), pw_p])?
-          charge(day, digest, size, minute)?
-          charge(day, "global", size, minute)?
-          Ok(Ok(p))
+        match quota_check(day, minute, digest, ttl, size, now)? {
+          Some(r) -> Ok(Err(r))
+          None -> {
+            let expires: Option[Int] = if ttl == 0 { None } else { Some(now + ttl) }
+            let p = Paste { id = id, title = title, content = content, created_at = now, expires_at = expires, size_bytes = size, format = format, language = language, visibility = visibility, burn_after_read = burn, has_password = password != None }
+            let exp_p = match expires { Some(e) -> PInt(e)
+              None -> PNull }
+            let lang_p = match language { Some(l) -> PStr(l)
+              None -> PNull }
+            let _i = exec("insert into pastes(id,title,content,created_at,expires_at,size_bytes,format,language,visibility,burn_after_read,delete_token_hash,password_hash) values(?,?,?,?,?,?,?,?,?,?,?,?)", [PStr(p.id), PStr(title), PStr(content), PInt(now), exp_p, PInt(size), PStr(format), lang_p, PStr(visibility), PInt(bool_int(burn)), PStr(token_hash), pw_p])?
+            charge(day, digest, size, minute)?
+            charge(day, "global", size, minute)?
+            Ok(Ok(p))
+          }
         }
       })
     }

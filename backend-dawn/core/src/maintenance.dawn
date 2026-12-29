@@ -51,7 +51,11 @@ pub fn check_schema(db: DbConfig) -> Result[Unit, String] !io =
 
 pub fn cleanup(db: DbConfig) -> Result[Int, String] !io = {
   let now = system_s()
-  with_db(without_extension(db), () => with_immediate_tx(() => repo_paste.cleanup(now)))
+  with_db(without_extension(db), () => with_immediate_tx(() => {
+    let n = repo_paste.cleanup(now)?
+    let _d = repo_drop.prune_pending(now)?
+    Ok(n)
+  }))
 }
 
 # Rows removed per transaction, so a backlog never holds the writer for long.

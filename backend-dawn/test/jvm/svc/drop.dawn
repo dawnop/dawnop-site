@@ -1,5 +1,5 @@
 use rep_support
-use site_core/repo/repo_drop.{ensure_schema}
+use site_core/repo/repo_drop.{ensure_schema, PENDING_TTL_S}
 use db/jdbc.{DbConn, open, with_jdbc}
 # ---- tests ----
 
@@ -149,7 +149,7 @@ test "the final write re-checks quota with the real size and writes nothing on r
 test "the final write consumes a reservation once and refuses its replay" {
   let c = commit_test_db()
   let p = DropPending { key = "k3", drop_id = 1, rel = "in/c.txt", size_limit = 100 }
-  let _r = with_jdbc(c, () => with_immediate_tx(() => with_jdbc(c, () => reserve_key("k3", 1, "in/c.txt", 100))))
+  let _r = with_jdbc(c, () => with_immediate_tx(() => with_jdbc(c, () => reserve_key("k3", 1, "in/c.txt", 100, 0))))
   let first = with_jdbc(c, () => with_immediate_tx(() => with_jdbc(c, () => commit_tx(1, "c.txt", "k3", Some(p), "text/plain", 5, 0, rep_support.publication("k3", 5)))))
   assert committed(first) == Some("c.txt")
   assert with_jdbc(c, () => scalar_int("select count(*) from drop_pending", [])) == Ok(0)
@@ -179,4 +179,28 @@ test "spilled body size errors retain drop Failed mapping" {
     }
     let _ = io.delete(dir)
   })
+}
+
+test "reserve_tx caps active pending reservations per drop and reclaims stale ones" {
+  let c = commit_test_db()
+  let d = DropRow { ..row(0, 0), max_files = 1, expires_at = 50000 }
+  let _u = with_jdbc(c, () => exec("update upload_drops set max_files = 1, expires_at = 50000 where id = 1", []))
+  assert pending_cap(d) == 4
+  for i in range(0, 4) {
+    match with_jdbc(c, () => with_immediate_tx(() => reserve_tx(d, "f.txt", "k-${i}", 1000))) {
+      Ok(Ok(_name)) -> { assert true }
+      _ -> { assert false }
+    }
+  }
+  # 5th concurrent reservation is refused with TooManyRequests (429).
+  match with_jdbc(c, () => with_immediate_tx(() => reserve_tx(d, "f.txt", "k-over", 1000))) {
+    Ok(Err(TooManyRequests(_m))) -> { assert true }
+    _ -> { assert false }
+  }
+  # Once those reservations age past PENDING_TTL_S, reserve_tx reclaims them and admits a fresh one.
+  match with_jdbc(c, () => with_immediate_tx(() => reserve_tx(d, "f.txt", "k-fresh", 1000 + PENDING_TTL_S))) {
+    Ok(Ok(name)) -> { assert name == "f.txt" }
+    _ -> { assert false }
+  }
+  assert with_jdbc(c, () => scalar_int("select count(*) from drop_pending where drop_id = 1", [])) == Ok(1)
 }

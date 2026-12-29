@@ -520,7 +520,7 @@ def run(g, base, token, fake, db_path, fake_base, spend):  # noqa: C901 - a case
             )[0][0]
             == hashlib.sha1(pic).hexdigest(),
             "directories": [
-                d[0]
+                re.sub(r"\d{4}-\d\d", "<yyyy-mm>", d[0])
                 for d in sql(
                     "select path from files where is_dir=1 and path like 'chat%' order by path"
                 )
