@@ -2,15 +2,16 @@
 # third-party pair (lighthouse + qiniu) memoizes in a 120s TTL cell like the
 # FastAPI TTLCache, `?refresh=1` busts it. server/vault stay live every call.
 use util/http_runtime.{HttpCell, with_upstream}
+use util/http_batch.{UpstreamBatch}
 use std/map
 use std/io
-use web/types.{Handler, json_ok, query}
+use web/types.{Request, Response, HttpError, Handler, json_ok, query}
 use web/router.{Route, route_get}
-use svc/auth.{Auth, guard_routes}
+use svc/auth.{Auth, current_user, guard_routes}
 use db/runtime.{with_db}
 use repo/repo_settings.{setting_int}
 use util/runtime_ttl.{TtlCell, cache_get, cache_put}
-use svc/monitor.{server_block}
+use svc/monitor.{server_block_clock}
 use svc/monitor_batch.{MonitorConfig, collect_monitor}
 use qiniu/stats.{field}
 use json/value.{Json, JBool, JInt, JObj}
@@ -43,36 +44,57 @@ pub type MonCfg = {
 ## including the cache hits: `server_block` sits outside the 120s cell above,
 ## so the interval a reading covers is the interval between requests rather
 ## than whatever the cache TTL happens to be.
-pub fn get_monitor(a: Auth, cl: HttpCell, cfg: MonCfg, cell: TtlCell, respack_cell: TtlCell, cpu_cell: TtlCell) -> Handler =
-  req => {
-    let refresh = match query(req, "refresh") {
-      Some(v) -> v == "1" || v == "true"
-      None -> false
-    }
-    with_upstream(cl, () => {
-      let cached: Option[Json] = if refresh { None } else { cached_json(cell, 120) }
-      let packs = cached_json(respack_cell, 300)
-      let result = collect_monitor(MonitorConfig { qiniu = a.qiniu,
-        tencent_id = cfg.tencent_id, tencent_key = cfg.tencent_key,
-        region = cfg.region, instance = cfg.instance,
-        vault_alive = cfg.vault_alive, vault_public = cfg.vault_public }, cached, packs)
-      let vault = result.vault
-      let server = io.with_fs_real(() => server_block(cpu_cell))
-      let third = result.third
-      match cached { None -> cache_put(cell, render(third))
-        Some(_) -> () }
-      match result.packs { Some(j) -> cache_put(respack_cell, render(j))
-        None -> () }
-      let qn = with_quota(a, field(third, "qiniu"))
-      Ok(json_ok(obj([
-        ("server", server),
-        ("lighthouse", field(third, "lighthouse")),
-        ("qiniu", qn),
-        ("vault", vault),
-        ("cached_at", field(third, "cached_at")),
-      ])))
-    })
+fn get_monitor_core(
+  a: Auth,
+  cfg: MonCfg,
+  cell: TtlCell,
+  respack_cell: TtlCell,
+  cpu_cell: TtlCell,
+  req: Request,
+) -> Result[Response, HttpError] !UpstreamBatch !io.Clock !io = {
+  let refresh = match query(req, "refresh") {
+    Some(v) -> v == "1" || v == "true"
+    None -> false
   }
+  let cached: Option[Json] = if refresh { None } else { cached_json(cell, 120) }
+  let packs = cached_json(respack_cell, 300)
+  let result = collect_monitor(MonitorConfig { qiniu = a.qiniu,
+    tencent_id = cfg.tencent_id, tencent_key = cfg.tencent_key,
+    region = cfg.region, instance = cfg.instance,
+    vault_alive = cfg.vault_alive, vault_public = cfg.vault_public }, cached, packs)
+  let vault = result.vault
+  let server = io.with_fs_real(() => server_block_clock(cpu_cell))
+  let third = result.third
+  match cached { None -> cache_put(cell, render(third))
+    Some(_) -> () }
+  match result.packs { Some(j) -> cache_put(respack_cell, render(j))
+    None -> () }
+  let qn = with_quota(a, field(third, "qiniu"))
+  Ok(json_ok(obj([
+    ("server", server),
+    ("lighthouse", field(third, "lighthouse")),
+    ("qiniu", qn),
+    ("vault", vault),
+    ("cached_at", field(third, "cached_at")),
+  ])))
+}
+
+## Cooperative async handler for GET /api/monitor (with auth check).
+pub fn monitor_async(
+  a: Auth,
+  cfg: MonCfg,
+  cell: TtlCell,
+  respack_cell: TtlCell,
+  cpu_cell: TtlCell,
+  req: Request,
+) -> Result[Response, HttpError] !UpstreamBatch !io.Clock !io = {
+  let _u = current_user(a, req)?
+  get_monitor_core(a, cfg, cell, respack_cell, cpu_cell, req)
+}
+
+pub fn get_monitor(a: Auth, cl: HttpCell, cfg: MonCfg, cell: TtlCell, respack_cell: TtlCell, cpu_cell: TtlCell) -> Handler =
+  req =>
+  with_upstream(cl, () => io.with_clock_real(() => get_monitor_core(a, cfg, cell, respack_cell, cpu_cell, req)))
 
 fn cached_json(cell: TtlCell, ttl: Int) -> Option[Json] !io =
   match parse(cache_get(cell, ttl)?) {

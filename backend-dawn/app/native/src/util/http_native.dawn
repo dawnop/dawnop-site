@@ -4,7 +4,7 @@ use std/io
 use std/bytes
 use std/str
 use std/map
-use std/net.{with_reactor, with_timeout}
+use std/net.{Fiber, Timer, Net, with_reactor, with_timeout}
 use site_core/util/http.{HeadResp, Upstream, OutReq, OutBody, NoBody, TextBody, RawBody, FileBody, HttpResp, BytesResp, StreamResp, pending, request_parts, response_stream}
 use site_core/util/http_batch.{UpstreamBatch, BatchReq, BatchReply, unique_ids, batch_fault, failed}
 use web/types.{BodySource}
@@ -19,6 +19,7 @@ use tls/outbound.{
   OutCompositeFile,
   OutboundRequest,
   OutboundBatchItem,
+  OutboundBatchReply,
   outbound_req,
   outbound_head,
   outbound_send,
@@ -168,6 +169,27 @@ pub fn with_upstream[T](cfg: HttpNativeConfig, body: fn() -> T !Upstream !Upstre
   body()
 }
 
+## Cooperative reactor-native Upstream and UpstreamBatch handler.
+## Calls tls/outbound directly on the enclosing reactor fiber with zero nested
+## with_reactor calls so concurrent connections keep progressing.
+pub fn with_upstream_reactor[T, !e](
+  cfg: HttpNativeConfig,
+  body: fn() -> T !Upstream !UpstreamBatch !e,
+) -> T !Fiber !Timer !Net !io !e = {
+  with handle UpstreamBatch { exchange_batch(requests) => batch_reply_reactor(requests) }
+  with handle Upstream {
+    exchange_head(req) => head_reply_reactor(req)
+    exchange(req) => text_reply_reactor(req)
+    exchange_bytes(req) => bytes_reply_reactor(req)
+    exchange_stream(req) => stream_reply_reactor(cfg, req)
+    exchange_start(req) => {
+      let res = text_reply_reactor(req)
+      Ok(pending(req.budget_s, () => res))
+    }
+  }
+  body()
+}
+
 fn validate_head_headers(headers: List[(String, String)]) -> Result[List[(String, String)], ForeignError] = {
   for (name, value) in headers {
     if not valid_token(name) || not safe_value(value) {
@@ -175,6 +197,21 @@ fn validate_head_headers(headers: List[(String, String)]) -> Result[List[(String
     }
   }
   Ok(headers)
+}
+
+fn head_reply_reactor(req: OutReq) -> Result[HeadResp, ForeignError] !Fiber !Timer !Net !io = {
+  if req.method != "HEAD" || req.budget_s <= 0 || req.budget_s > 10 {
+    return Err(fault("RequestError", "invalid metadata request"))
+  }
+  let out_req = build_request(req, 0)?
+  match outbound_head(out_req.url, out_req.headers, out_req.cfg, out_req.server_name) {
+    Err(e) -> Err(map_err(e))
+    Ok(head) -> {
+      let status = check_status(head.status)?
+      let headers = validate_head_headers(head.headers)?
+      Ok(HeadResp { status = status, headers = headers })
+    }
+  }
 }
 
 fn head_reply(req: OutReq) -> Result[HeadResp, ForeignError] !io = {
@@ -193,6 +230,17 @@ fn head_reply(req: OutReq) -> Result[HeadResp, ForeignError] !io = {
   }
 }
 
+fn send_raw_reactor(req: OutReq, max_body_bytes: Int) -> Result[ClientResponse, ForeignError] !Fiber !Timer !Net !io = {
+  let out_req = build_request(req, max_body_bytes)?
+  match outbound_send(out_req) {
+    Err(e) -> Err(map_err(e))
+    Ok(resp) -> {
+      let _ = check_status(resp.status)?
+      Ok(resp)
+    }
+  }
+}
+
 fn send_raw(req: OutReq, max_body_bytes: Int) -> Result[ClientResponse, ForeignError] !io = {
   let out_req = build_request(req, max_body_bytes)?
   let ran = with_reactor(() => outbound_send(out_req))
@@ -206,15 +254,24 @@ fn send_raw(req: OutReq, max_body_bytes: Int) -> Result[ClientResponse, ForeignE
   }
 }
 
+fn to_bytes_resp(resp: ClientResponse) -> Result[BytesResp, ForeignError] =
+  Ok(BytesResp { status = resp.status, bytes = resp.body })
+
 fn text_reply(req: OutReq) -> Result[HttpResp, ForeignError] !io = {
   let resp = send_raw(req, TEXT_LIMIT)?
   Ok(HttpResp { status = resp.status, body = bytes.decode_utf8_lossy(resp.body) })
 }
 
-fn bytes_reply(req: OutReq) -> Result[BytesResp, ForeignError] !io = {
-  let resp = send_raw(req, 0)?
-  Ok(BytesResp { status = resp.status, bytes = resp.body })
+fn text_reply_reactor(req: OutReq) -> Result[HttpResp, ForeignError] !Fiber !Timer !Net !io = {
+  let resp = send_raw_reactor(req, TEXT_LIMIT)?
+  Ok(HttpResp { status = resp.status, body = bytes.decode_utf8_lossy(resp.body) })
 }
+
+fn bytes_reply(req: OutReq) -> Result[BytesResp, ForeignError] !io =
+  to_bytes_resp(send_raw(req, 0)?)
+
+fn bytes_reply_reactor(req: OutReq) -> Result[BytesResp, ForeignError] !Fiber !Timer !Net !io =
+  to_bytes_resp(send_raw_reactor(req, 0)?)
 
 fn cleanup_idempotent(dir: String) -> Unit !io =
   io.with_fs_real(() => {
@@ -223,47 +280,32 @@ fn cleanup_idempotent(dir: String) -> Unit !io =
     ()
   })
 
-fn stream_reply(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, ForeignError] !io = {
-  let out_req = build_request(req, 0)?
-  let dir = match io.with_fs_real(() => io.temp_dir(cfg.temp_parent, "site-http-")) {
-    Ok(d) -> d
-    Err(e) -> return Err(fault("HostError", "cannot create staging directory: ${e.kind}"))
-  }
-  let body_path = "${dir}/body"
-  let tried = catch_panic(() => catch_fault(() =>
-      with_reactor(() => {
-        let total_ms = req.budget_s * 1000
-        match with_timeout(total_ms, () =>
-            with_outbound_stream(out_req, (head, reader0) => {
-              let status = check_status(head.status)?
-              io.with_fs_real(() => io.write_bytes(body_path, bytes.utf8("")))?
-              var reader = reader0
-              var more = true
-              while more {
-                let (chunk, next_r) = outbound_body_next(reader, BLOCK)?
-                reader = next_r
-                if len(chunk) == 0 {
-                  more = false
-                } else {
-                  io.with_fs_real(() => io.append_bytes(body_path, chunk))?
-                }
-              }
-              Ok(status)
-            })
-        ) {
-          Some(inner) -> inner
-          None -> {
-            let err: Result[Int, ForeignError] = Err(ForeignError { kind = "outbound.timeout", message = "outbound stream timed out", cause = None })
-            err
+fn stream_into_file(out_req: OutboundRequest, budget_s: Int, body_path: String) -> Result[Int, ForeignError] !Fiber !Timer !Net !io = {
+  let total_ms = budget_s * 1000
+  match with_timeout(total_ms, () =>
+      with_outbound_stream(out_req, (head, reader0) => {
+        let status = check_status(head.status)?
+        io.with_fs_real(() => io.write_bytes(body_path, bytes.utf8("")))?
+        var reader = reader0
+        var more = true
+        while more {
+          let (chunk, next_r) = outbound_body_next(reader, BLOCK)?
+          reader = next_r
+          if len(chunk) == 0 {
+            more = false
+          } else {
+            io.with_fs_real(() => io.append_bytes(body_path, chunk))?
           }
         }
+        Ok(status)
       })
-  ))
-  let status_res: Result[Int, ForeignError] = match tried {
-    Err(_) -> Err(fault("HostError", "outbound streaming panicked"))
-    Ok(Err(e)) | Ok(Ok(Err(e))) | Ok(Ok(Ok(Err(e)))) -> Err(map_err(e))
-    Ok(Ok(Ok(Ok(s)))) -> Ok(s)
+  ) {
+    Some(inner) -> inner
+    None -> Err(ForeignError { kind = "outbound.timeout", message = "outbound stream timed out", cause = None })
   }
+}
+
+fn finish_stream(dir: String, body_path: String, status_res: Result[Int, ForeignError]) -> Result[StreamResp, ForeignError] !io =
   match status_res {
     Err(e) -> {
       cleanup_idempotent(dir)
@@ -280,6 +322,39 @@ fn stream_reply(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, Foreig
       })
     }
   }
+
+fn stream_reply(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, ForeignError] !io = {
+  let out_req = build_request(req, 0)?
+  let dir = match io.with_fs_real(() => io.temp_dir(cfg.temp_parent, "site-http-")) {
+    Ok(d) -> d
+    Err(e) -> return Err(fault("HostError", "cannot create staging directory: ${e.kind}"))
+  }
+  let body_path = "${dir}/body"
+  let tried = catch_panic(() => catch_fault(() =>
+      with_reactor(() => stream_into_file(out_req, req.budget_s, body_path))
+  ))
+  let status_res: Result[Int, ForeignError] = match tried {
+    Err(_) -> Err(fault("HostError", "outbound streaming panicked"))
+    Ok(Err(e)) | Ok(Ok(Err(e))) | Ok(Ok(Ok(Err(e)))) -> Err(map_err(e))
+    Ok(Ok(Ok(Ok(s)))) -> Ok(s)
+  }
+  finish_stream(dir, body_path, status_res)
+}
+
+fn stream_reply_reactor(cfg: HttpNativeConfig, req: OutReq) -> Result[StreamResp, ForeignError] !Fiber !Timer !Net !io = {
+  let out_req = build_request(req, 0)?
+  let dir = match io.with_fs_real(() => io.temp_dir(cfg.temp_parent, "site-http-")) {
+    Ok(d) -> d
+    Err(e) -> return Err(fault("HostError", "cannot create staging directory: ${e.kind}"))
+  }
+  let body_path = "${dir}/body"
+  let tried = catch_panic(() => catch_fault(() => stream_into_file(out_req, req.budget_s, body_path)))
+  let status_res: Result[Int, ForeignError] = match tried {
+    Err(_) -> Err(fault("HostError", "outbound streaming panicked"))
+    Ok(Err(e)) | Ok(Ok(Err(e))) -> Err(map_err(e))
+    Ok(Ok(Ok(s))) -> Ok(s)
+  }
+  finish_stream(dir, body_path, status_res)
 }
 
 fn format_headers(hdrs: Map[String, List[String]]) -> String = {
@@ -298,11 +373,7 @@ type PreparedBatch = {
   error: Option[ForeignError],
 }
 
-fn batch_reply(requests: List[BatchReq]) -> List[BatchReply] !io = {
-  if len(requests) == 0 { return [] }
-  if not unique_ids(requests) {
-    return map(requests, r => failed(r.id, batch_fault("duplicate or empty outbound batch ID")))
-  }
+fn prepare_batch(requests: List[BatchReq]) -> (List[OutboundBatchItem], List[PreparedBatch]) !io = {
   var valid_items: List[OutboundBatchItem] = []
   var entries: List[PreparedBatch] = []
   for item in requests {
@@ -317,6 +388,58 @@ fn batch_reply(requests: List[BatchReq]) -> List[BatchReply] !io = {
       }
     }
   }
+  (valid_items, entries)
+}
+
+fn format_batch_replies(entries: List[PreparedBatch], raw_replies: List[OutboundBatchReply]) -> List[BatchReply] =
+  map(entries, entry => match entry.error {
+    Some(err) -> failed(entry.id, err)
+    None -> {
+      let r = raw_replies[entry.valid_index]
+      let ms = if r.elapsed_ms < 0 { 0 } else { r.elapsed_ms }
+      match r.result {
+        Err(e) -> {
+          let code = if outbound_is_timeout(e) { 28 } else { 1 }
+          BatchReply {
+            id = entry.id,
+            exit_code = code,
+            status = 0,
+            headers = "",
+            body = "",
+            elapsed_ms = ms,
+            error = Some(map_err(e)),
+          }
+        }
+        Ok(resp) -> match check_status(resp.status) {
+          Err(e) -> BatchReply {
+            id = entry.id,
+            exit_code = 1,
+            status = 0,
+            headers = "",
+            body = "",
+            elapsed_ms = ms,
+            error = Some(e),
+          }
+          Ok(status) -> BatchReply {
+            id = entry.id,
+            exit_code = 0,
+            status = status,
+            headers = format_headers(resp.headers),
+            body = bytes.decode_utf8_lossy(resp.body),
+            elapsed_ms = ms,
+            error = None,
+          }
+        }
+      }
+    }
+  })
+
+fn batch_reply(requests: List[BatchReq]) -> List[BatchReply] !io = {
+  if len(requests) == 0 { return [] }
+  if not unique_ids(requests) {
+    return map(requests, r => failed(r.id, batch_fault("duplicate or empty outbound batch ID")))
+  }
+  let (valid_items, entries) = prepare_batch(requests)
   if len(valid_items) == 0 {
     return map(entries, e => failed(e.id, match e.error { Some(err) -> err
       None -> batch_fault("batch preparation failed") }))
@@ -331,49 +454,22 @@ fn batch_reply(requests: List[BatchReq]) -> List[BatchReply] !io = {
         None -> failed(entry.id, mapped)
       })
     }
-    Ok(raw_replies) ->
-      map(entries, entry => match entry.error {
-        Some(err) -> failed(entry.id, err)
-        None -> {
-          let r = raw_replies[entry.valid_index]
-          let ms = if r.elapsed_ms < 0 { 0 } else { r.elapsed_ms }
-          match r.result {
-            Err(e) -> {
-              let code = if outbound_is_timeout(e) { 28 } else { 1 }
-              BatchReply {
-                id = entry.id,
-                exit_code = code,
-                status = 0,
-                headers = "",
-                body = "",
-                elapsed_ms = ms,
-                error = Some(map_err(e)),
-              }
-            }
-            Ok(resp) -> match check_status(resp.status) {
-              Err(e) -> BatchReply {
-                id = entry.id,
-                exit_code = 1,
-                status = 0,
-                headers = "",
-                body = "",
-                elapsed_ms = ms,
-                error = Some(e),
-              }
-              Ok(status) -> BatchReply {
-                id = entry.id,
-                exit_code = 0,
-                status = status,
-                headers = format_headers(resp.headers),
-                body = bytes.decode_utf8_lossy(resp.body),
-                elapsed_ms = ms,
-                error = None,
-              }
-            }
-          }
-        }
-      })
+    Ok(raw_replies) -> format_batch_replies(entries, raw_replies)
   }
+}
+
+fn batch_reply_reactor(requests: List[BatchReq]) -> List[BatchReply] !Fiber !Timer !Net !io = {
+  if len(requests) == 0 { return [] }
+  if not unique_ids(requests) {
+    return map(requests, r => failed(r.id, batch_fault("duplicate or empty outbound batch ID")))
+  }
+  let (valid_items, entries) = prepare_batch(requests)
+  if len(valid_items) == 0 {
+    return map(entries, e => failed(e.id, match e.error { Some(err) -> err
+      None -> batch_fault("batch preparation failed") }))
+  }
+  let raw_replies = outbound_batch(valid_items, BATCH_CONCURRENCY)
+  format_batch_replies(entries, raw_replies)
 }
 
 test "timeout errors map to TimeoutException for 504 classification" {

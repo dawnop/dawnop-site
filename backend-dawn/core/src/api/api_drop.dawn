@@ -112,22 +112,17 @@ fn lift_public[T](r: Result[T, DropErr]) -> Result[T, HttpError] !io =
 fn drop_token(req: Request) -> Result[String, HttpError] =
   single_header(req, "x-drop-token", "X-Drop-Token 只能出现一次")
 
-# A route closure is the innermost thing that owns a whole unit of work, so the
-# production Clock, Random and Upstream handlers are installed here (util/clock and
-# util/http say why they cannot go in main).
-fn public(cl: HttpCell, body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !Upstream !io) -> Handler =
-  req =>
-  with_upstream(cl, () => {
-    io.with_clock_real(() => {
-      with_random_real(() => body(req))
-    })
-  })
+fn public_upstream(
+  req: Request,
+  body: fn(Request) -> Result[Response, HttpError] !io.Clock !Random !Upstream !io,
+) -> Result[Response, HttpError] !Upstream !io =
+  io.with_clock_real(() => with_random_real(() => body(req)))
 
 ## GET /api/drop: what the upload page shows. The directory is reported by its
 ## last segment only.
-pub fn info(a: Auth, cl: HttpCell) -> Handler =
-  public(cl, req => {
-    let token = drop_token(req)?
+pub fn info_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  public_upstream(req, rq => {
+    let token = drop_token(rq)?
     let d = lift_public(drop_info(a, token))?
     Ok(json_ok(obj([
       ("label", jstr(d.label)),
@@ -141,13 +136,16 @@ pub fn info(a: Auth, cl: HttpCell) -> Handler =
     ])))
   })
 
+pub fn info(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => info_upstream(a, req))
+
 ## POST /api/drop/upload-token {name, size}: a direct-upload credential for one
 ## file, in the same shape the admin's /api/fm/upload-token hands the browser
 ## (token, key, up_host), with the server-chosen `name` in place of `path`.
-pub fn upload_token(a: Auth, cl: HttpCell) -> Handler =
-  public(cl, req => {
-    let token = drop_token(req)?
-    let m = json_map(req)?
+pub fn upload_token_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  public_upstream(req, rq => {
+    let token = drop_token(rq)?
+    let m = json_map(rq)?
     let name = req_str(m, "name")?
     let size = req_int(m, "size")?
     let g = lift_public(grant_direct(a, token, name, size))?
@@ -159,26 +157,35 @@ pub fn upload_token(a: Auth, cl: HttpCell) -> Handler =
     ])))
   })
 
+pub fn upload_token(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => upload_token_upstream(a, req))
+
 ## POST /api/drop/register {key}: record a direct upload. 201 {name, size}.
-pub fn register(a: Auth, cl: HttpCell) -> Handler =
-  public(cl, req => {
-    let token = drop_token(req)?
-    let m = json_map(req)?
+pub fn register_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  public_upstream(req, rq => {
+    let token = drop_token(rq)?
+    let m = json_map(rq)?
     let key = req_str(m, "key")?
     let (name, size) = lift_public(register_direct(a, token, key))?
     Ok(receipt(name, size))
   })
 
+pub fn register(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => register_upstream(a, req))
+
 ## PUT /api/drop/files/{name}: the one-step upload, `curl -T file -H
 ## "X-Drop-Token: ..." .../api/drop/files/<name>`. 201 {name, size}.
-pub fn put(a: Auth, cl: HttpCell) -> Handler =
-  public(cl, req => {
-    let token = drop_token(req)?
-    let name = param(req, "name")?
-    let done = lift_public(put_file(a, token, name, declared_length(req), req.body_file))?
+pub fn put_upstream(a: Auth, req: Request) -> Result[Response, HttpError] !Upstream !io =
+  public_upstream(req, rq => {
+    let token = drop_token(rq)?
+    let name = param(rq, "name")?
+    let done = lift_public(put_file(a, token, name, declared_length(rq), rq.body_file))?
     let (stored, size) = done
     Ok(receipt(stored, size))
   })
+
+pub fn put(a: Auth, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => put_upstream(a, req))
 
 ## The one-step PUT's pre-body guard: the server runs it on the bodyless request
 ## before it reads a byte or makes a temp file, so a request the link would

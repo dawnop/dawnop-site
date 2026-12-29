@@ -1,9 +1,17 @@
 # Native application callbacks share the pure-Dawn outbound HTTP/TLS handlers.
+use std/net.{Fiber, Timer, Net}
 use util/http_native as native_http
 use util/http_native.{HttpNativeConfig}
 use site_core/util/http_runtime.{HttpCell}
 use site_core/util/http as http
+use site_core/util/http.{Upstream}
 use site_core/util/http_batch as batch
+use site_core/util/http_batch.{UpstreamBatch}
+
+pub fn with_upstream_reactor[T, !e](
+  body: fn() -> T !Upstream !UpstreamBatch !e,
+) -> T !Fiber !Timer !Net !io !e =
+  native_http.with_upstream_reactor(HttpNativeConfig { temp_parent = "" }, body)
 
 pub fn new_client() -> HttpCell = {
   let cfg = HttpNativeConfig { temp_parent = "" }

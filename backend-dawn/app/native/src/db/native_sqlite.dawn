@@ -3,13 +3,14 @@
 # std/domain worker so concurrent fibers never share transaction state or locks.
 use std/bytes
 use std/domain
+use std/io
 use std/str
 use std/fmt.{parse_int}
-use site_core/db/runtime.{DbConfig, DbOps}
+use site_core/db/runtime.{DbConfig, DbOps, with_db as with_runtime_db, without_extension}
 use sqlite/sqlite
 use site_core/backup
 use site_core/util/ferr.{fe_text}
-use site_core/db/sql.{Db, SqlV, PInt, PFloat, PStr, PNull, Col, ColInt, ColFloat, ColStr, Cell, VInt, VFloat, VStr, VNull, QueryResult}
+use site_core/db/sql.{Db, SqlV, PInt, PFloat, PStr, PNull, Col, ColInt, ColFloat, ColStr, Cell, VInt, VFloat, VStr, VNull, QueryResult, execute as sql_execute, scalar_int as sql_scalar_int, busy_timeout as sql_busy_timeout, in_transaction as sql_in_transaction}
 
 fn value(p: SqlV) -> sqlite.Value = match p {
   PInt(n) -> sqlite.Integer(n)
@@ -131,7 +132,7 @@ pub fn with_db[T, !e](path: String, ext: String, body: fn() -> Result[T, String]
 }
 
 # ---- Per-work-unit independent sqlite.with_db worker over std/domain ----
-# Command opcodes: 1=query, 2=execute, 3=changes, 4=last_id, 5=busy_timeout, 6=in_tx, 7=close
+# Command opcodes: 1=query, 2=execute, 3=changes, 4=last_id, 5=busy_timeout, 6=in_tx, 7=close, 8=reset, 9=reopen
 
 const OP_QUERY: Int = 1
 const OP_EXECUTE: Int = 2
@@ -140,6 +141,9 @@ const OP_LAST_ID: Int = 4
 const OP_BUSY_TIMEOUT: Int = 5
 const OP_IN_TX: Int = 6
 const OP_CLOSE: Int = 7
+const OP_RESET: Int = 8
+const OP_REOPEN: Int = 9
+const POOL_SLOT_STRIDE: Int = 1024
 
 fn put_i64(b: bytes.Buf, n: Int) -> bytes.Buf = bytes.put_bytes(b, bytes.pack_ints([n], 8))
 fn put_f64(b: bytes.Buf, x: Float) -> bytes.Buf = bytes.put_bytes(b, bytes.pack_floats([x], 8))
@@ -340,15 +344,29 @@ fn send_reply(rep_ch: domain.Channel, data: Bytes) -> Unit !io = {
   ()
 }
 
-fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) -> Result[Unit, ForeignError] !io = {
+fn worker_reset(c: sqlite.Db) -> Result[Unit, String] !io = {
+  if result(sqlite.in_transaction(c))? {
+    result(sqlite.execute(c, "ROLLBACK", []))?
+  }
+  result(sqlite.busy_timeout(c, 5000))
+}
+
+# Serve commands on an open SQLite handle. Returns Ok(true) to reopen the
+# database path (when the underlying file on disk was replaced) or Ok(false)
+# to terminate the worker cleanly.
+fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) -> Result[Bool, ForeignError] !io = {
   send_reply(rep_ch, enc_unit_ok())
   var running = true
+  var reopen = false
   while running {
     let next = domain.with_domain_real(() => domain.chan_recv_bytes(req_ch))
     match next {
       Ok(Some(cmd)) -> {
         let op = bytes.at(cmd, 0)
         if op == OP_CLOSE {
+          running = false
+        } else if op == OP_REOPEN {
+          reopen = true
           running = false
         } else if op == OP_QUERY {
           let (sql, o1) = get_str(cmd, 1)
@@ -388,6 +406,11 @@ fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) ->
             Ok(b) -> enc_bool_ok(b)
             Err(m) -> enc_err(m)
           })
+        } else if op == OP_RESET {
+          send_reply(rep_ch, match worker_reset(c) {
+            Ok(_) -> enc_unit_ok()
+            Err(m) -> enc_err(m)
+          })
         } else {
           send_reply(rep_ch, enc_err("unknown db op"))
         }
@@ -395,7 +418,7 @@ fn worker_serve(c: sqlite.Db, req_ch: domain.Channel, rep_ch: domain.Channel) ->
       _ -> { running = false }
     }
   }
-  Ok(())
+  Ok(reopen)
 }
 
 fn ensure_wal(c: sqlite.Db, create_wal: Bool) -> Result[Unit, ForeignError] !io = {
@@ -416,25 +439,31 @@ fn ensure_wal(c: sqlite.Db, create_wal: Bool) -> Result[Unit, ForeignError] !io 
   Ok(())
 }
 
-fn worker_main(path: String, ext: String, create_wal: Bool, query_only: Bool, req_id: Int, rep_id: Int) -> Int !io = {
+fn worker_main(path: String, ext: String, create_wal: Bool, query_only: Bool, verify_engine: Bool, req_id: Int, rep_id: Int) -> Int !io = {
   let req_ch = domain.channel_from_id(req_id)
   let rep_ch = domain.channel_from_id(rep_id)
-  let run = sqlite.with_db(path, c => {
-    # Set busy_timeout BEFORE any query: even SELECT sqlite_version() initializes
-    # the SQLite schema reader on a fresh handle and would fail immediately with
-    # SQLITE_BUSY if busy_timeout were still 0ms during a WAL checkpoint.
-    sqlite.busy_timeout(c, 5000)?
-    let _ = check_engine(c)?
-    ensure_wal(c, create_wal)?
-    load_simple(c, ext)?
-    if query_only { sqlite.execute(c, "PRAGMA query_only=ON", [])? }
-    worker_serve(c, req_ch, rep_ch)
-  })
-  match run {
-    Ok(_) -> ()
-    Err(e) -> {
-      let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, enc_err(fe_text(e))))
-      ()
+  var keep_serving = true
+  while keep_serving {
+    let run = sqlite.with_db(path, c => {
+      # Set busy_timeout BEFORE any query: even SELECT sqlite_version() initializes
+      # the SQLite schema reader on a fresh handle and would fail immediately with
+      # SQLITE_BUSY if busy_timeout were still 0ms during a WAL checkpoint.
+      sqlite.busy_timeout(c, 5000)?
+      if verify_engine {
+        let _ = check_engine(c)?
+      }
+      ensure_wal(c, create_wal)?
+      load_simple(c, ext)?
+      if query_only { sqlite.execute(c, "PRAGMA query_only=ON", [])? }
+      worker_serve(c, req_ch, rep_ch)
+    })
+    match run {
+      Ok(true) -> ()
+      Ok(false) -> { keep_serving = false }
+      Err(e) -> {
+        let _ = domain.with_domain_real(() => domain.chan_send_bytes(rep_ch, enc_err(fe_text(e))))
+        keep_serving = false
+      }
     }
   }
   0
@@ -463,28 +492,34 @@ fn close_worker(handle: domain.DomainHandle, req_ch: domain.Channel, rep_ch: dom
   ()
 }
 
-fn open_ops(path: String, ext: String, create_wal: Bool, query_only: Bool) -> DbOps !io = {
+type PoolWorker = {
+  handle: domain.DomainHandle,
+  req_ch: domain.Channel,
+  rep_ch: domain.Channel,
+}
+
+fn spawn_worker(path: String, ext: String, create_wal: Bool, query_only: Bool, verify_engine: Bool) -> Result[PoolWorker, String] !io = {
   let req_ch = match domain.with_domain_real(() => domain.chan_new(2)) {
     Ok(ch) -> ch
-    Err(e) -> panic(fe_text(e))
+    Err(e) -> return Err(fe_text(e))
   }
   let rep_ch = match domain.with_domain_real(() => domain.chan_new(2)) {
     Ok(ch) -> ch
     Err(e) -> {
       let _ = domain.with_domain_real(() => domain.chan_drop(req_ch))
-      panic(fe_text(e))
+      return Err(fe_text(e))
     }
   }
   let req_id = domain.channel_id(req_ch)
   let rep_id = domain.channel_id(rep_ch)
   let handle = match domain.with_domain_real(() =>
-      domain.domain_spawn(() => worker_main(path, ext, create_wal, query_only, req_id, rep_id))
+      domain.domain_spawn(() => worker_main(path, ext, create_wal, query_only, verify_engine, req_id, rep_id))
   ) {
     Ok(h) -> h
     Err(e) -> {
       let _ = domain.with_domain_real(() => domain.chan_drop(req_ch))
       let _ = domain.with_domain_real(() => domain.chan_drop(rep_ch))
-      panic(fe_text(e))
+      return Err(fe_text(e))
     }
   }
   let ready = match domain.with_domain_real(() => domain.chan_recv_bytes(rep_ch)) {
@@ -493,12 +528,15 @@ fn open_ops(path: String, ext: String, create_wal: Bool, query_only: Bool) -> Db
     Err(e) -> Err(fe_text(e))
   }
   match ready {
-    Ok(_) -> ()
+    Ok(_) -> Ok(PoolWorker { handle = handle, req_ch = req_ch, rep_ch = rep_ch })
     Err(msg) -> {
       close_worker(handle, req_ch, rep_ch)
-      panic(msg)
+      Err(msg)
     }
   }
+}
+
+fn make_db_ops(req_ch: domain.Channel, rep_ch: domain.Channel, on_close: fn() -> Unit !io) -> DbOps =
   DbOps {
     query = (q, ps, cols) => {
       let frame = bytes.buf() |> bytes.put(OP_QUERY) |> put_str(q) |> put_params(ps) |> put_cols(cols) |> bytes.freeze
@@ -515,9 +553,230 @@ fn open_ops(path: String, ext: String, create_wal: Bool, query_only: Bool) -> Db
     last_id = () => dec_int(rpc(req_ch, rep_ch, bytes.buf() |> bytes.put(OP_LAST_ID) |> bytes.freeze)?),
     busy_timeout = ms => dec_unit(rpc(req_ch, rep_ch, bytes.buf() |> bytes.put(OP_BUSY_TIMEOUT) |> put_i64(ms) |> bytes.freeze)?),
     in_transaction = () => dec_bool(rpc(req_ch, rep_ch, bytes.buf() |> bytes.put(OP_IN_TX) |> bytes.freeze)?),
-    close = () => close_worker(handle, req_ch, rep_ch),
+    close = on_close,
+  }
+
+fn open_ops_with(path: String, ext: String, create_wal: Bool, query_only: Bool, verify_engine: Bool) -> DbOps !io = {
+  let w = match spawn_worker(path, ext, create_wal, query_only, verify_engine) {
+    Ok(worker) -> worker
+    Err(msg) -> panic(msg)
+  }
+  make_db_ops(w.req_ch, w.rep_ch, () => close_worker(w.handle, w.req_ch, w.rep_ch))
+}
+
+fn open_ops(path: String, ext: String, create_wal: Bool, query_only: Bool) -> DbOps !io =
+  open_ops_with(path, ext, create_wal, query_only, true)
+
+fn close_pool_workers(workers: List[PoolWorker]) -> Unit !io = {
+  for w in workers {
+    close_worker(w.handle, w.req_ch, w.rep_ch)
   }
 }
+
+fn read_shm_salt(shm_path: String) -> Option[Bytes] !io =
+  io.with_fs_real(() => match io.read_range(shm_path, 16, 8) {
+    Ok(b) if len(b) == 8 -> Some(b)
+    _ -> None
+  })
+
+fn is_shm_replaced(shm_path: String) -> Bool !io =
+  io.with_fs_real(() => {
+    if not io.exists(shm_path) {
+      true
+    } else {
+      match io.read_file("/proc/self/maps") {
+        Ok(maps) -> str.contains(maps, shm_path ++ " (deleted)")
+        Err(_) -> false
+      }
+    }
+  })
+
+fn enc_pool_meta(gen: Int, salt: Option[Bytes]) -> Bytes = {
+  let b = put_i64(bytes.buf(), gen)
+  match salt {
+    Some(s) -> bytes.freeze(bytes.put_bytes(bytes.put(b, 1), s))
+    None -> bytes.freeze(bytes.put(b, 0))
+  }
+}
+
+fn dec_pool_meta(data: Bytes) -> (Int, Option[Bytes]) = {
+  let (gen, o1) = get_i64(data, 0)
+  if bytes.at(data, o1) == 1 && len(data) >= o1 + 9 {
+    (gen, Some(bytes.slice(data, o1 + 1, o1 + 9)))
+  } else {
+    (gen, None)
+  }
+}
+
+fn current_pool_gen(meta_ch: domain.Channel, shm_path: String) -> Int !io = {
+  let disk_salt = read_shm_salt(shm_path)
+  match domain.with_domain_real(() => domain.chan_recv_bytes(meta_ch)) {
+    Ok(Some(raw)) -> {
+      let (gen0, cached_salt) = dec_pool_meta(raw)
+      let (next_gen, next_salt) = if disk_salt == cached_salt && disk_salt != None {
+        (gen0, cached_salt)
+      } else if is_shm_replaced(shm_path) {
+        (gen0 + 1, None)
+      } else {
+        (gen0, disk_salt)
+      }
+      let _ = domain.with_domain_real(() => domain.chan_send_bytes(meta_ch, enc_pool_meta(next_gen, next_salt)))
+      next_gen
+    }
+    _ -> 0
+  }
+}
+
+fn refresh_pool_salt(meta_ch: domain.Channel, shm_path: String, expected_gen: Int) -> Unit !io = {
+  let disk_salt = read_shm_salt(shm_path)
+  match domain.with_domain_real(() => domain.chan_recv_bytes(meta_ch)) {
+    Ok(Some(raw)) -> {
+      let (gen0, cached_salt) = dec_pool_meta(raw)
+      let next_salt = if gen0 == expected_gen { disk_salt } else { cached_salt }
+      let _ = domain.with_domain_real(() => domain.chan_send_bytes(meta_ch, enc_pool_meta(gen0, next_salt)))
+      ()
+    }
+    _ -> ()
+  }
+}
+
+fn with_db_pool_impl[T](
+  path: String,
+  ext: String,
+  pool_size: Int,
+  create_wal: Bool,
+  query_only: Bool,
+  verify_engine: Bool,
+  body: fn(DbConfig) -> T !io,
+) -> Result[T, String] !io = {
+  if pool_size <= 0 || pool_size >= POOL_SLOT_STRIDE { return Err("pool_size must be in 1..1023") }
+  var workers: List[PoolWorker] = []
+  for _ in 0..pool_size {
+    match spawn_worker(path, ext, create_wal, query_only, verify_engine) {
+      Ok(w) -> { workers = workers ++ [w] }
+      Err(msg) -> {
+        close_pool_workers(workers)
+        return Err(msg)
+      }
+    }
+  }
+  let abs_path = io.with_fs_real(() => match io.real_path(path) {
+    Ok(p) -> p
+    Err(_) -> path
+  })
+  let shm_path = abs_path ++ "-shm"
+  let pool_ch = match domain.with_domain_real(() => domain.chan_new(pool_size)) {
+    Ok(ch) -> ch
+    Err(e) -> {
+      close_pool_workers(workers)
+      return Err(fe_text(e))
+    }
+  }
+  let meta_ch = match domain.with_domain_real(() => domain.chan_new(1)) {
+    Ok(ch) -> ch
+    Err(e) -> {
+      let _ = domain.with_domain_real(() => domain.chan_close(pool_ch))
+      let _ = domain.with_domain_real(() => domain.chan_drop(pool_ch))
+      close_pool_workers(workers)
+      return Err(fe_text(e))
+    }
+  }
+  let _ = domain.with_domain_real(() => domain.chan_send_bytes(meta_ch, enc_pool_meta(0, read_shm_salt(shm_path))))
+  for idx in 0..pool_size {
+    match domain.with_domain_real(() => domain.chan_send_int(pool_ch, idx)) {
+      Ok(true) -> ()
+      Ok(false) -> {
+        let _ = domain.with_domain_real(() => domain.chan_close(meta_ch))
+        let _ = domain.with_domain_real(() => domain.chan_drop(meta_ch))
+        let _ = domain.with_domain_real(() => domain.chan_close(pool_ch))
+        let _ = domain.with_domain_real(() => domain.chan_drop(pool_ch))
+        close_pool_workers(workers)
+        return Err("failed to populate database pool channel")
+      }
+      Err(e) -> {
+        let _ = domain.with_domain_real(() => domain.chan_close(meta_ch))
+        let _ = domain.with_domain_real(() => domain.chan_drop(meta_ch))
+        let _ = domain.with_domain_real(() => domain.chan_close(pool_ch))
+        let _ = domain.with_domain_real(() => domain.chan_drop(pool_ch))
+        close_pool_workers(workers)
+        return Err(fe_text(e))
+      }
+    }
+  }
+  let frozen_workers = workers
+  let db = DbConfig {
+    path = path,
+    ext = ext,
+    connect = (req_path, req_ext) => {
+      if req_path == path && (req_ext == "" || req_ext == ext) {
+        match domain.with_domain_real(() => domain.chan_try_recv_int(pool_ch)) {
+          Ok(Some(token)) -> {
+            let idx = token % POOL_SLOT_STRIDE
+            let w_gen0 = token / POOL_SLOT_STRIDE
+            let w = frozen_workers[idx]
+            let target_gen = current_pool_gen(meta_ch, shm_path)
+            let w_gen = if w_gen0 < target_gen {
+              match rpc(w.req_ch, w.rep_ch, bytes.buf() |> bytes.put(OP_REOPEN) |> bytes.freeze) {
+                Ok(raw) -> match dec_unit(raw) {
+                  Ok(_) -> {
+                    refresh_pool_salt(meta_ch, shm_path, target_gen)
+                    target_gen
+                  }
+                  Err(msg) -> panic(msg)
+                }
+                Err(msg) -> panic(msg)
+              }
+            } else {
+              w_gen0
+            }
+            make_db_ops(w.req_ch, w.rep_ch, () => {
+              let reset_ok = match rpc(w.req_ch, w.rep_ch, bytes.buf() |> bytes.put(OP_RESET) |> bytes.freeze) {
+                Ok(raw) -> match dec_unit(raw) {
+                  Ok(_) -> true
+                  Err(_) -> false
+                }
+                Err(_) -> false
+              }
+              if reset_ok {
+                let _ = domain.with_domain_real(() => domain.chan_try_send_int(pool_ch, w_gen * POOL_SLOT_STRIDE + idx))
+                ()
+              }
+            })
+          }
+          Err(e) if e.kind == "domain.would_block" -> open_ops_with(req_path, req_ext, create_wal, query_only, verify_engine)
+          _ -> open_ops_with(req_path, req_ext, create_wal, query_only, verify_engine)
+        }
+      } else {
+        open_ops_with(req_path, req_ext, create_wal, query_only, verify_engine)
+      }
+    },
+  }
+  let outcome = catch_panic(() => body(db))
+  let _ = domain.with_domain_real(() => domain.chan_close(pool_ch))
+  let _ = domain.with_domain_real(() => domain.chan_close(meta_ch))
+  close_pool_workers(frozen_workers)
+  let _ = domain.with_domain_real(() => domain.chan_drop(pool_ch))
+  let _ = domain.with_domain_real(() => domain.chan_drop(meta_ch))
+  match outcome {
+    Ok(v) -> Ok(v)
+    Err(e) -> panic(e.message)
+  }
+}
+
+## Run body with a persistent pool of std/domain SQLite workers.
+## Each worker opens SQLite, checks version and WAL, and loads ext once.
+## Burst concurrency beyond pool_size falls back to ephemeral open_ops so
+## checkouts never deadlock; on exit or panic every pooled worker is closed
+## and joined cleanly.
+pub fn with_db_pool[T](
+  path: String,
+  ext: String,
+  pool_size: Int,
+  create_wal: Bool,
+  query_only: Bool,
+  body: fn(DbConfig) -> T !io,
+) -> Result[T, String] !io =
+  with_db_pool_impl(path, ext, pool_size, create_wal, query_only, true, body)
 
 ## Per-work-unit DbConfig matching app/jvm/src/db/db.dawn.
 pub fn config(path: String, ext: String) -> DbConfig =
@@ -537,4 +796,76 @@ pub fn with_database[T](path: String, ext: String, migrate: Bool, body: fn(DbCon
     open_ops(requested, requested_ext, migrate, query_only)
   } }
   Ok(body(db))
+}
+
+fn with_temp_db_file[T](body: fn(String) -> T !io) -> T !io = {
+  let path = match io.with_fs_real(() => io.temp_file("", "sqlite-pool-")) {
+    Ok(p) -> p
+    Err(e) -> panic(e.message)
+  }
+  bracket(path, p => io.with_fs_real(() => {
+    let _ = io.delete(p)
+    let _ = io.delete(p ++ "-wal")
+    let _ = io.delete(p ++ "-shm")
+    ()
+  }), body)
+}
+
+test "persistent SQLite pool reuses workers, resets leaked transactions on panic, and falls back on burst overflow" {
+  with_temp_db_file(path => {
+    # 1. Worker reuse across with_db and without_extension calls (TEMP table proves same handle).
+    let reused = with_db_pool_impl(path, "", 1, true, false, false, pool_db => {
+      let r1: Result[Unit, String] = with_runtime_db(pool_db, () => {
+        sql_execute("CREATE TEMP TABLE _pool_marker(v INTEGER)", [])?
+        sql_execute("INSERT INTO _pool_marker VALUES (42)", [])
+      })
+      assert r1 == Ok(())
+      let r2 = with_runtime_db(pool_db, () => sql_scalar_int("SELECT v FROM _pool_marker", []))
+      assert r2 == Ok(42)
+      let r3 = with_runtime_db(without_extension(pool_db), () => sql_scalar_int("SELECT v FROM _pool_marker", []))
+      assert r3 == Ok(42)
+
+      # 2. Panic inside an open transaction + custom busy_timeout triggers OP_RESET on release.
+      let panicked = catch_panic(() => {
+        let _: Result[Unit, String] = with_runtime_db(pool_db, () => {
+          assert sql_execute("BEGIN IMMEDIATE", []) == Ok(())
+          assert sql_busy_timeout(123) == Ok(())
+          assert sql_execute("CREATE TABLE leaked_after_panic(id INTEGER)", []) == Ok(())
+          panic("simulated handler panic")
+        })
+        ()
+      })
+      assert match panicked {
+        Err(e) -> str.contains(e.message, "simulated handler panic")
+        Ok(_) -> false
+      }
+      # Same pooled worker is returned cleanly with transaction rolled back and busy_timeout=5000.
+      let after_reset: Result[Unit, String] = with_runtime_db(pool_db, () => {
+        assert sql_in_transaction()? == false
+        assert sql_scalar_int("PRAGMA busy_timeout", [])? == 5000
+        # TEMP table still exists on the reused worker, proving it was reset rather than discarded.
+        assert sql_scalar_int("SELECT v FROM _pool_marker", [])? == 42
+        # Uncommitted table was rolled back and write lock is free.
+        sql_execute("BEGIN IMMEDIATE", [])?
+        sql_execute("CREATE TABLE leaked_after_panic(id INTEGER)", [])?
+        sql_execute("ROLLBACK", [])
+      })
+      assert after_reset == Ok(())
+      true
+    })
+    assert reused == Ok(true)
+
+    # 3. Burst overflow (> pool_size simultaneous checkouts) falls back to ephemeral worker without deadlock.
+    let overflow = with_db_pool_impl(path, "", 2, true, false, false, pool_db => {
+      with_runtime_db(pool_db, () => {
+        let _ = sql_scalar_int("SELECT 1", [])
+        with_runtime_db(pool_db, () => {
+          let _ = sql_scalar_int("SELECT 2", [])
+          # 3rd simultaneous checkout exceeds pool_size=2 and uses ephemeral fallback.
+          with_runtime_db(pool_db, () => sql_scalar_int("SELECT 3", []))
+        })
+      })
+    })
+    assert overflow == Ok(Ok(3))
+  })
 }

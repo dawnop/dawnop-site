@@ -57,7 +57,7 @@ use util/local_empty
 # repeated here so the backend no longer leans on the proxy for it: a
 # Content-Length over it is a 413 before the temp file exists, and a body that
 # runs past it unannounced is cut off and its partial file deleted.
-const DAV_PUT_MAX_BYTES: Int = 536870912
+pub const DAV_PUT_MAX_BYTES: Int = 536870912
 
 # ---- small string helpers ----
 
@@ -865,7 +865,7 @@ fn lock_response(req: Request, rel: String) -> Response !Random !io = {
 # The verbs dav_routes actually registers. Also the source of `Allow` — the two
 # used to be independent literals that could drift apart silently, so the inline
 # test below pins Allow to this list.
-const DAV_VERBS: List[String] =
+pub const DAV_VERBS: List[String] =
   ["OPTIONS", "PROPFIND", "HEAD", "GET", "PUT", "DELETE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK"]
 
 const ALLOW: String = "OPTIONS, PROPFIND, HEAD, GET, PUT, DELETE, MKCOL, MOVE, COPY, LOCK, UNLOCK"
@@ -886,13 +886,13 @@ fn unauthorized() -> HttpError =
 
 # Ok = authorized; Err = the 401 to answer. The shared HMAC cache and SQLite
 # lease check current account state without holding a write lock over bcrypt.
-fn dav_auth(a: Auth, req: Request) -> Result[Unit, HttpError] !io =
+pub fn dav_auth_clock(a: Auth, req: Request) -> Result[Unit, HttpError] !io.Clock !io =
   match header(req, "authorization") {
     None -> Err(unauthorized())
     Some(h) -> {
       # Same scheme rule as the Bearer side (svc/auth.scheme_param): the scheme is
       # case-insensitive, so `basic` mounts too. This one only ever widens what is
-      # accepted — a client that worked before spelled it "Basic" and still does.
+      # accepted, so clients spelling it "Basic" keep working.
       let cred = scheme_param(h, "basic")
       if cred == "" {
         Err(unauthorized())
@@ -907,8 +907,8 @@ fn dav_auth(a: Auth, req: Request) -> Result[Unit, HttpError] !io =
             } else {
               let user = parts[0]
               let pass = join(list.drop(parts, 1), ":")
-              match with_db(without_extension(a.db), () => io.with_clock_real(() => with_random_real(() =>
-                  dav_credentials.authenticate(a.secret, user, pass, dav_credentials.verify_password)))) {
+              match with_db(without_extension(a.db), () => with_random_real(() =>
+                  dav_credentials.authenticate(a.secret, user, pass, dav_credentials.verify_password))) {
                 Ok(true) -> Ok(())
                 _ -> Err(unauthorized())
               }
@@ -918,6 +918,9 @@ fn dav_auth(a: Auth, req: Request) -> Result[Unit, HttpError] !io =
       }
     }
   }
+
+fn dav_auth(a: Auth, req: Request) -> Result[Unit, HttpError] !io =
+  io.with_clock_real(() => dav_auth_clock(a, req))
 
 # base64-decode to UTF-8 text; malformed base64 and non-UTF-8 payload bytes are
 # both an Err instead of a panic. The caller answers 401 either way: credentials
@@ -935,41 +938,69 @@ fn b64_decode_try(s: String) -> Result[String, String] !io = {
 # since the route spills its body to disk and an anonymous client could otherwise
 # have the temp file written in full before its 401 (dawn-lang#310). The handler
 # still calls dav_auth itself, as depth: a route that loses its guard stays closed.
-fn dav_guard(a: Auth) -> Guard =
+pub fn dav_guard(a: Auth) -> Guard =
   req => dav_auth(a, req)
+
+# Fast, non-blocking pre-body guard for non-PUT WebDAV AsyncRoutes: rejects
+# missing or malformed Basic Authorization headers with 401 before reading any
+# request body, while deferring database lookup and bcrypt lease waiting to
+# dav_auth_clock inside the cooperative fiber.
+pub fn dav_header_guard() -> Guard = req =>
+  match header(req, "authorization") {
+    None -> Err(unauthorized())
+    Some(h) -> {
+      let cred = scheme_param(h, "basic")
+      if cred == "" {
+        Err(unauthorized())
+      } else {
+        match b64_decode_try(cred) {
+          Err(_e) -> Err(unauthorized())
+          Ok(raw_cred) ->
+            if len(str.split(raw_cred, ":")) < 2 {
+              Err(unauthorized())
+            } else {
+              Ok(())
+            }
+        }
+      }
+    }
+  }
 
 # ---- routes ----
 
-fn dav_handler(a: Auth, cl: HttpCell, method: String, download_origin: Option[String]) -> Handler =
-  req => {
-    if method == "OPTIONS" { return Ok(options_response()) }
-    dav_auth(a, req)?
-    let rel = dav_rel(req)?
-    if method == "PROPFIND" { let _ = propfind_depth(req)? }
-    if method == "GET" || method == "HEAD" || method == "PROPFIND" {
-      match download_origin {
-        Some(origin) -> if not configured(a.qiniu, origin) { return Err(http_error(503, UNAVAILABLE)) }
-        None -> return Err(http_error(503, UNAVAILABLE))
-      }
+pub fn dav_handler_async(
+  a: Auth,
+  method: String,
+  download_origin: Option[String],
+  req: Request,
+) -> Result[Response, HttpError] !Upstream !io.Clock !io = {
+  if method == "OPTIONS" { return Ok(options_response()) }
+  dav_auth_clock(a, req)?
+  let rel = dav_rel(req)?
+  if method == "PROPFIND" { let _ = propfind_depth(req)? }
+  if method == "GET" || method == "HEAD" || method == "PROPFIND" {
+    match download_origin {
+      Some(origin) -> if not configured(a.qiniu, origin) { return Err(http_error(503, UNAVAILABLE)) }
+      None -> return Err(http_error(503, UNAVAILABLE))
     }
-    # One installation point for the whole of WebDAV: this dispatcher is
-    # the innermost thing that owns a request, and the closure it lives in
-    # is a web `Handler`, whose type is closed at `!io` (util/http says
-    # why). GET/PUT/DELETE/MOVE/COPY all reach qiniu from in here.
-    with_upstream(cl, () => with_random_real(() =>
-        match method {
-          "PROPFIND" -> propfind(a, req, rel)
-          "HEAD" | "GET" -> get_or_head(a, req, rel, unwrap_or(download_origin, ""))
-          "PUT" -> put(a, req, rel)
-          "DELETE" -> del(a, rel)
-          "MKCOL" -> mkcol(a, rel)
-          "MOVE" -> move_or_copy(a, req, rel, true)
-          "COPY" -> move_or_copy(a, req, rel, false)
-          "LOCK" -> Ok(lock_response(req, rel))
-          "UNLOCK" -> Ok(text(204, ""))
-          _ -> Err(http_error(405, "method not allowed"))
-        }))
   }
+  with_random_real(() =>
+      match method {
+        "PROPFIND" -> propfind(a, req, rel)
+        "HEAD" | "GET" -> get_or_head(a, req, rel, unwrap_or(download_origin, ""))
+        "PUT" -> put(a, req, rel)
+        "DELETE" -> del(a, rel)
+        "MKCOL" -> mkcol(a, rel)
+        "MOVE" -> move_or_copy(a, req, rel, true)
+        "COPY" -> move_or_copy(a, req, rel, false)
+        "LOCK" -> Ok(lock_response(req, rel))
+        "UNLOCK" -> Ok(text(204, ""))
+        _ -> Err(http_error(405, "method not allowed"))
+      })
+}
+
+fn dav_handler(a: Auth, cl: HttpCell, method: String, download_origin: Option[String]) -> Handler =
+  req => with_upstream(cl, () => io.with_clock_real(() => dav_handler_async(a, method, download_origin, req)))
 
 ## All WebDAV routes under /dav/{rest*} (the tail matches /dav and any depth).
 pub fn dav_routes(a: Auth, cl: HttpCell) -> List[Route] = dav_routes_with_download(a, cl, None)

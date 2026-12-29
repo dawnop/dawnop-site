@@ -15,12 +15,13 @@ use util/chat_hub.{ChatHub}
 use util/chat_token
 use db/sql.{Db, with_immediate_tx}
 use db/runtime.{with_db}
+use util/http.{Upstream}
 use util/http_runtime.{HttpCell, with_upstream}
 use util/errkind.{KUpstream, KTimeout, split_kind}
 use repo/repo_chat_att
 use repo/repo_chat_att.{Att, Filter}
 use api/api_util.{qint}
-use svc/auth.{Auth, guard_routes}
+use svc/auth.{Auth, current_user, guard_routes}
 use svc/chat_admin
 use svc/chat
 use svc/chat_attach
@@ -369,7 +370,7 @@ fn store_failed(msg: String) -> HttpError !io = {
     _ -> http_error(500, "服务器内部错误") }
 }
 
-fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler = req => with_upstream(cl, () => {
+fn attachments_destroyed_core(a: Auth, hub: ChatHub, req: Request) -> Result[Response, HttpError] !Upstream !io = {
   let m = json_body(req)?
   let ids = req_ids(m, "每次销毁 1 至 100 个")?
   let block = unwrap_or(opt_bool_strict(m, "block")?, false)
@@ -386,7 +387,15 @@ fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler = req =
     }
     Err(e) -> Err(refusal(e))
   }
-})
+}
+
+pub fn attachments_destroyed_upstream(a: Auth, hub: ChatHub, req: Request) -> Result[Response, HttpError] !Upstream !io = {
+  let _u = current_user(a, req)?
+  attachments_destroyed_core(a, hub, req)
+}
+
+fn attachments_destroyed(a: Auth, hub: ChatHub, cl: HttpCell) -> Handler =
+  req => with_upstream(cl, () => attachments_destroyed_core(a, hub, req))
 
 fn blocked_list(a: Auth) -> Handler = _req => {
   let rows = db(a, () => repo_chat_att.blocked_list())?
