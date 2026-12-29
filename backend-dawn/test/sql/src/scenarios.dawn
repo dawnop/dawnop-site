@@ -162,7 +162,7 @@ fn business_suite() -> Result[Unit, String] !Db !io = {
   repo_drop.ensure_schema()?
   let drop = with_immediate_tx(() => repo_drop.insert_drop("s4-hash", "s4", "", 2000000000, 3, 1024, 3072, "s4-token"))?
   let reservation: Result[Unit, String] = with_immediate_tx(() => {
-    repo_drop.reserve_key("s4-reserved", drop.id, "s4-file.txt", 1024)?
+    repo_drop.reserve_key("s4-reserved", drop.id, "s4-file.txt", 1024, 1800000000)?
     check(repo_drop.pending_for("s4-reserved", drop.id)? != None, "drop-reservation")
     repo_drop.charge(drop.id, 12)?
     Ok(())
