@@ -18,6 +18,7 @@ import zipfile
 from pathlib import Path
 
 APP = Path("/opt/dawnop-dawn/native")
+SYSTEMD_DIR = Path("/etc/systemd/system")
 REPO = "dawnop/dawnop-site"
 PROXY_KEYS = "http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY".split()
 LEGACY_FILES = (
@@ -121,7 +122,9 @@ def successful_run(run, sha):
 
 def successful_jobs(jobs):
     required = {
+        "changes",
         "backend",
+        "download-metadata",
         "native-entry",
         "download-transport (stock)",
         "download-transport (pinned)",
@@ -134,11 +137,13 @@ def successful_jobs(jobs):
         "frontend",
         "python",
         "backup-mutants",
+        "client",
+        "remote-e2e",
     }
     names = {job["name"] for job in jobs}
     if (
         not required <= names
-        or len(jobs) < 26
+        or len(jobs) < 35
         or any(j["status"] != "completed" or j["conclusion"] != "success" for j in jobs)
     ):
         raise ValueError("full CI jobs are incomplete or unsuccessful")
@@ -189,6 +194,73 @@ def service_port(unit_path):
     text = unit_path.read_text()
     match = re.search(r"(?m)^Environment=DAWN_PORT=(\d+)\s*$", text)
     return int(match.group(1)) if match else 8001
+
+
+def unit_is_active(unit):
+    return (
+        subprocess.run(
+            ["systemctl", "is-active", "--quiet", unit],
+            capture_output=True,
+            timeout=30,
+        ).returncode
+        == 0
+    )
+
+
+def unit_is_enabled(unit):
+    return (
+        subprocess.run(
+            ["systemctl", "is-enabled", "--quiet", unit],
+            capture_output=True,
+            timeout=30,
+        ).returncode
+        == 0
+    )
+
+
+def service_main_pid(unit="dawnop-native.service"):
+    raw = command(["systemctl", "show", "-p", "MainPID", "--value", unit])
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
+def restore_timer_state(unit, was_enabled, was_active):
+    if was_enabled and was_active:
+        subprocess.run(
+            ["systemctl", "enable", "--now", unit],
+            capture_output=True,
+            timeout=30,
+        )
+    elif was_enabled:
+        subprocess.run(
+            ["systemctl", "enable", unit],
+            capture_output=True,
+            timeout=30,
+        )
+        subprocess.run(
+            ["systemctl", "stop", unit],
+            capture_output=True,
+            timeout=30,
+        )
+    elif was_active:
+        subprocess.run(
+            ["systemctl", "disable", unit],
+            capture_output=True,
+            timeout=30,
+        )
+        subprocess.run(
+            ["systemctl", "start", unit],
+            capture_output=True,
+            timeout=30,
+        )
+    else:
+        subprocess.run(
+            ["systemctl", "disable", "--now", unit],
+            capture_output=True,
+            timeout=30,
+        )
 
 
 def wait_local_health(port, timeout_s=15.0):
@@ -243,18 +315,19 @@ def install(release, sha):
     command([dest / "dawnop-native", "--engine-info"])
     current = APP / "current"
     old = current.resolve() if current.exists() else None
-    was_active = (
-        subprocess.run(
-            ["systemctl", "is-active", "--quiet", "dawnop-native.service"]
-        ).returncode
-        == 0
-    )
+    was_active = unit_is_active("dawnop-native.service")
+    was_enabled = unit_is_enabled("dawnop-native.service")
+    native_timer_was_active = unit_is_active("dawnop-native-cleanup.timer")
+    native_timer_was_enabled = unit_is_enabled("dawnop-native-cleanup.timer")
+    jvm_timer_was_active = unit_is_active("dawnop-paste-cleanup.timer")
+    jvm_timer_was_enabled = unit_is_enabled("dawnop-paste-cleanup.timer")
+    jvm_service_was_active = unit_is_active("dawnop-dawn.service")
     units = [
         p
         for p in (dest / "deploy").iterdir()
         if p.suffix in {".service", ".timer", ".slice"}
     ]
-    system_files = [Path("/etc/systemd/system") / p.name for p in units]
+    system_files = [SYSTEMD_DIR / p.name for p in units]
     saved = {
         p: p.read_bytes() if p.exists() else None
         for p in (*system_files, *LEGACY_FILES)
@@ -272,20 +345,40 @@ def install(release, sha):
         atomic_link(dest, current)
         command(["systemd-analyze", "verify", *units])
         for unit in units:
-            shutil.copy2(unit, Path("/etc/systemd/system") / unit.name)
+            shutil.copy2(unit, SYSTEMD_DIR / unit.name)
         command(["systemctl", "daemon-reload"])
-        # Candidate installation always leaves cleanup with the existing JVM unless switched.
-        command(["systemctl", "disable", "--now", "dawnop-native-cleanup.timer"])
-        command(["systemctl", "enable", "--now", "dawnop-paste-cleanup.timer"])
+        # Production native mode owns hourly cleanup. Disable the legacy JVM
+        # cleanup timer only when present/active so native-only hosts succeed.
+        if jvm_timer_was_active or jvm_timer_was_enabled:
+            command(["systemctl", "disable", "--now", "dawnop-paste-cleanup.timer"])
+        command(["systemctl", "enable", "--now", "dawnop-native-cleanup.timer"])
+        # Stop the mutually exclusive JVM daemon before binding :8001.
+        if jvm_service_was_active:
+            command(["systemctl", "stop", "dawnop-dawn.service"])
         command(["systemctl", "enable", "dawnop-native.service"])
         command(["systemctl", "restart", "dawnop-native.service"])
+        pid_before = service_main_pid("dawnop-native.service")
         wait_local_health(port)
+        if not unit_is_active("dawnop-native.service"):
+            raise ValueError("dawnop-native.service is not active after health check")
+        pid_after = service_main_pid("dawnop-native.service")
+        if pid_after <= 0 or (pid_before > 0 and pid_after != pid_before):
+            raise ValueError(
+                "dawnop-native.service MainPID unstable across health check "
+                f"({pid_before} -> {pid_after})"
+            )
     except BaseException:
         subprocess.run(
             ["systemctl", "stop", "dawnop-native.service"],
             capture_output=True,
             timeout=30,
         )
+        if not was_enabled:
+            subprocess.run(
+                ["systemctl", "disable", "dawnop-native.service"],
+                capture_output=True,
+                timeout=30,
+            )
         if old:
             atomic_link(old, current)
         else:
@@ -296,8 +389,21 @@ def install(release, sha):
             else:
                 path.write_bytes(content)
         command(["systemctl", "daemon-reload"])
+        restore_timer_state(
+            "dawnop-native-cleanup.timer",
+            native_timer_was_enabled,
+            native_timer_was_active,
+        )
+        if jvm_timer_was_enabled or jvm_timer_was_active:
+            restore_timer_state(
+                "dawnop-paste-cleanup.timer",
+                jvm_timer_was_enabled,
+                jvm_timer_was_active,
+            )
         if was_active:
             command(["systemctl", "restart", "dawnop-native.service"])
+        elif jvm_service_was_active:
+            command(["systemctl", "start", "dawnop-dawn.service"])
         raise
     if old and old != dest:
         atomic_link(old, APP / ".prev")

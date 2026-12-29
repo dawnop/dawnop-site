@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install a zero traffic candidate. Always invoke without proxy env prefixes.
+# Install or roll back the standalone native Dawn release. Always invoke without proxy env prefixes.
 set -euo pipefail
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 [[ $(id -u) == 0 ]] || { echo 'run as root' >&2; exit 1; }
@@ -40,7 +40,7 @@ download() {
 # This trusted entrypoint pins the helper's Git blob independently of downloads.
 # Update the pin in the same commit whenever deploy_native.py changes. Invoke the
 # entrypoint from the requested commit; older helper versions fail closed.
-EXPECTED_HELPER_BLOB="92002b01c3c4ad3de111dd58a8ab745fa9deec1f"
+EXPECTED_HELPER_BLOB="440daff9ddbfb172f183bec2be3821d6c7545ced"
 download "https://raw.githubusercontent.com/dawnop/dawnop-site/$1/backend-dawn/deploy/deploy_native.py" -o "$NATIVE_TMP/install.py"
 python3 - "$NATIVE_TMP/install.py" "$EXPECTED_HELPER_BLOB" <<'PY'
 import hashlib

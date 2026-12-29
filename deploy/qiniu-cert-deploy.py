@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# acme.sh 续期后调用（部署于服务器 /home/dawn/qiniu-cert-deploy.py，由 Le_ReloadCmd 触发）：
+# acme.sh 续期后调用（部署于服务器，由 acme.sh 的 Le_ReloadCmd 触发）：
 # 把 /etc/ssl/dawnop/ 的新通配符证书上传七牛，并把 DOMAINS 里的加速域名改绑到新 certID。
 # 七牛 AK/SK 从后端 .env 读，不打印。幂等：每次上传生成一张新证书对象。
 import base64

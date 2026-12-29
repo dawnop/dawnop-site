@@ -17,7 +17,7 @@ esac
 BIN="$ROOT/.dawn/$VERSION/dawnc"
 if [[ ! -f "$BIN" ]]; then
   mkdir -p "$(dirname "$BIN")"
-  curl -fsSL --retry 3 -o "$BIN.part" \
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 -o "$BIN.part" \
     "https://github.com/dawnop/dawn-lang/releases/download/$VERSION/dawnc-linux-x86_64"
   printf '%s  %s\n' "$SHA" "$BIN.part" | sha256sum -c - >&2
   mv "$BIN.part" "$BIN"

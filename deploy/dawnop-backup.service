@@ -38,8 +38,8 @@ ExecStart=/opt/dawnop/backup-db.sh
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/opt/dawnop/data /opt/dawnop/backups
-# jar、lib/、native 包和 tokenizer 只读；PrivateTmp 供 JDBC 解包动态库。
-ReadOnlyPaths=/opt/dawnop-dawn /opt/dawnop/backend/extensions
+# jar、lib/、native 包和 tokenizer 只读；旧路径加 `-` 前缀，后续移除时不阻塞启动。
+ReadOnlyPaths=/opt/dawnop-dawn -/opt/dawnop/backend/extensions
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

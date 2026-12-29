@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
+import contract_download  # noqa: E402
 import contract_fixture  # noqa: E402
 import contract_qiniu_fake  # noqa: E402
 import contract_run  # noqa: E402
@@ -135,6 +136,7 @@ class Units:
                 "Group=dawnop", f"Group={self.gid}"
             )
             text = text.replace("dawnop-paste-cleanup", self.name + "-jvm-cleanup")
+            text = text.replace("dawnop-dawn.service", self.name + "-jvm.service")
             text = text.replace(
                 str(self.release / self.name), str(self.release / "dawnop-native")
             )
@@ -582,6 +584,7 @@ def rollback(units, work):
     java = units.base / "jdk/bin/java"
     unit = Path("/run/systemd/system") / (units.name + "-jvm.service")
     text = (ROOT / "backend-dawn/deploy/dawnop-dawn.service").read_text()
+    text = text.replace("dawnop-native.service", units.service_unit.name)
     text = text.replace("User=dawnop", f"User={units.uid}").replace(
         "Group=dawnop", f"Group={units.gid}"
     )
@@ -642,6 +645,109 @@ def rollback(units, work):
         command(["systemctl", "stop", unit.name], good=False)
 
 
+def download_handoff(units):
+    # Default off: DAV PROPFIND fails closed with 503 when DAWN_DOWNLOAD_HANDOFF is off.
+    off_prop = units.exchange(
+        entry.request(
+            "PROPFIND",
+            "/dav/docs/notes.txt",
+            [("Authorization", "Basic " + entry.AUTH), ("Depth", "0")],
+        )
+    )
+    demand(
+        off_prop.startswith(b"HTTP/1.1 503"),
+        "download-handoff-off-propfind-503: " + repr(off_prop[:200]),
+    )
+    origin = units.peer.base.replace("http://127.0.0.1", "https://localhost")
+    original_env = units.envfile.read_text()
+    units.stop()
+    try:
+        contract_download.prepare_rows(units.db, origin)
+        for path in units.data.iterdir():
+            os.chown(path, units.uid, units.gid)
+            path.chmod(0o600)
+        units.envfile.write_text(
+            original_env.rstrip("\n")
+            + f"\nDAWN_DOWNLOAD_HANDOFF=on\nDAWN_DOWNLOAD_ORIGIN={origin}\n"
+        )
+        units.envfile.chmod(0o644)
+        units.start()
+        prop = units.exchange(
+            entry.request(
+                "PROPFIND",
+                "/dav/docs/notes.txt",
+                [("Authorization", "Basic " + entry.AUTH), ("Depth", "0")],
+            )
+        )
+        demand(
+            prop.startswith(b"HTTP/1.1 207") and b"notes.txt" in prop,
+            "download-handoff-on-propfind-207: " + repr(prop[:300]),
+        )
+        dav_get = units.exchange(
+            entry.request(
+                "GET",
+                "/dav/docs/notes.txt",
+                [
+                    ("Authorization", "Basic " + entry.AUTH),
+                    ("User-Agent", "WebDAVFS/3.0"),
+                ],
+            )
+        )
+        status, _, headers, body = entry.parse_wire(dav_get)
+        hdrs = dict(headers)
+        demand(
+            status == 200
+            and not body
+            and hdrs.get("x-accel-redirect") == "/_dawn_object"
+            and hdrs.get("x-dawn-download-target", "").startswith("/")
+            and "token=" in hdrs.get("x-dawn-download-target", "")
+            and bool(hdrs.get("x-dawn-download-type")),
+            "download-handoff-dav-headers: " + repr((status, hdrs, body[:100])),
+        )
+        form = (
+            f"username={contract_fixture.FIXTURE_USER}&"
+            f"password={contract_fixture.FIXTURE_PW}"
+        ).encode()
+        login = units.exchange(
+            entry.request(
+                "POST",
+                "/api/auth/login",
+                [
+                    ("Content-Length", str(len(form))),
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                ],
+                form,
+            )
+        )
+        token = json.loads(login.split(b"\r\n\r\n", 1)[1])["access_token"]
+        fm_get = units.exchange(
+            entry.request(
+                "GET",
+                "/api/fm/content?path=docs/notes.txt",
+                [("Authorization", "Bearer " + token)],
+            )
+        )
+        fm_status, _, fm_headers, fm_body = entry.parse_wire(fm_get)
+        fm_hdrs = dict(fm_headers)
+        demand(
+            fm_status == 200
+            and not fm_body
+            and fm_hdrs.get("x-accel-redirect") == "/_dawn_object"
+            and fm_hdrs.get("x-dawn-download-target", "").startswith("/")
+            and "token=" in fm_hdrs.get("x-dawn-download-target", ""),
+            "download-handoff-fm-headers: " + repr((fm_status, fm_hdrs, fm_body[:100])),
+        )
+        print(
+            "PASS packaged systemd K2 download handoff (PROPFIND 207 + DAV/FM X-Accel-Redirect)",
+            flush=True,
+        )
+    finally:
+        units.stop()
+        units.envfile.write_text(original_env)
+        units.envfile.chmod(0o644)
+        units.start()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", type=Path, required=True)
@@ -660,6 +766,7 @@ def main():
         sigterm_and_kill_recovery(units)
         cleanup_timers(units)
         shipped = transfers(units, work, "shipped")
+        download_handoff(units)
         rollback(units, work)
         summary = {
             "wall_s": round(time.monotonic() - started, 3),

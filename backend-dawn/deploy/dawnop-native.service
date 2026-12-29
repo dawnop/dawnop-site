@@ -1,9 +1,14 @@
 [Unit]
 Description=dawnop.com standalone native backend (Dawn ELF)
 After=network.target
+# Mutually exclusive with the JVM rollback daemon on loopback :8001.
+Conflicts=dawnop-dawn.service
 
 [Service]
 Type=simple
+# Standalone production Dawn native daemon serving :8001 (with cooperative
+# WakeHub chat long-poll, pure-Dawn outbound TLS, and K2 download handoff
+# controlled via DAWN_DOWNLOAD_HANDOFF / DAWN_DOWNLOAD_ORIGIN in DAWNOP_ENV).
 User=dawnop
 Group=dawnop
 WorkingDirectory=/opt/dawnop-dawn/native/current

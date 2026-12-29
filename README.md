@@ -15,8 +15,8 @@
 
 | 层 | 选型 |
 |----|------|
-| 后端 | **[Dawn](https://github.com/dawnop/dawn-lang)**（自制语言，编译到 JVM 字节码） |
-| DB | SQLite |
+| 后端 | **[Dawn](https://github.com/dawnop/dawn-lang)**（自制语言，生产为独立 Native ELF，JVM 字节码保留用于回滚） |
+| DB | SQLite（WAL 模式） |
 | 鉴权 | OAuth2 Password + JWT |
 | 对象存储 | 七牛云 Kodo |
 | 前端 | Vue 3 + Vite + Element Plus |
@@ -24,29 +24,28 @@
 | 搜索 | SQLite FTS5 + wangfenjin/simple 扩展（中文字级 + 拼音） |
 | 部署 | Nginx + systemd |
 
-> **后端跑在 Dawn 上。** 站点最初是 FastAPI + SQLAlchemy 写的；M6 用 strangler-fig 的方式
+> **后端跑在 Dawn Native 上。** 站点最初是 FastAPI + SQLAlchemy 写的；M6 用 strangler-fig 的方式
 > 逐个路由迁到 [dawn-lang](https://github.com/dawnop/dawn-lang)（同作者的自制语言），
-> 2026-07 全量切流，2026-12 FastAPI 实现从仓库删除（回滚 = 还原上一个 jar）。
-> `backend-dawn/scripts/contract_*.py` 加 `golden/*.json` 钉住线上 JSON/XML 形状。
+> 2026-07 全量切流至 Dawn JVM，2026-12 切换至独立纯 Dawn Native 守护进程并移除 FastAPI 实现
+> （保留 JVM 单元作回滚）。`backend-dawn/scripts/contract_*.py` 加 `golden/*.json` 钉住线上 JSON/XML 形状。
 
 ## 目录结构
 
 ```
 backend-dawn/   Dawn 后端。core/src 共享全部路由、业务与可移植 Db/Upstream 接口（零 Java）
-                app/jvm/src 保存 JVM listener/JDBC/JDK HTTP；app/native/src/main.dawn 是 stdin/stdout 单交换入口；core/backup.dawn 是双臂备份维护逻辑
-                native 的 SQLite/curl 与有界 fd teardown 独立；test/ 和 scripts/native-entry 验证字节、状态与资源
-                scripts/native-package 与 deploy/native-package.md 提供私有 SQLite 包、真单元验收和 0% 候选安装
+                app/native/src/main.dawn 是生产独立常驻 TCP 守护进程（合作式 WakeHub 聊天长轮询、纯 Dawn tls/outbound、K2 下载交接）
+                app/jvm/src 保存 JVM 回滚入口（listener/JDBC/JDK HTTP）；core/backup.dawn 是双臂备份维护逻辑
+                scripts/native-package 与 deploy/native-package.md 提供私有 SQLite 生产发布包、真单元验收与部署/撤回
 config/         .env 模板（`.env.example`）与本地开发的默认配置/分词扩展位置
 tests/          部署、备份、服务器漂移的 Python 测试（pytest）
 frontend/       Vue 3 + Vite
 client/         dawnnet 远程控制客户端（Go，MIT；remote / connect）。构建与端到端见 client/README.md
-deploy/         nginx / systemd / 证书 / vaultwarden
+deploy/         备份脚本/单元 / 证书 / fail2ban / vaultwarden（nginx 配置在私有 ops 仓）
 docs/           设计文档、文章、viz 组件
-scripts/        工具链解析（fetch-dawn.sh）+ 四个门禁：服务器身份 / Claude 署名 / 服务器
-                配置漂移 / 前端文件名判词，前两个另接在 git hook 上；两个负控脚本
-                （改坏生产文件验证门禁真能转红，不进 CI）
+scripts/        工具链解析（fetch-dawn.sh / fetch-dawn-native.sh）+ 门禁：服务器身份 / Claude 署名 / 服务器
+                配置漂移 / 配置默认值 / 前端文件名判词；负控脚本验证门禁真能转红
 .dawn-version   钉住的 Dawn 编译器版本（单一事实源，CI 与本地共用）
-.dawn-version.sha256  每个 tag 的编译器 jar sha256（升钉时同批更新）
+.dawn-version.sha256  每个 tag 的编译器 jar sha256（升钉时同批更新 fetch-dawn-native.sh 摘要）
 ```
 
 ## 本地开发
@@ -98,12 +97,17 @@ cd frontend && npm run lint && npm run format:check
 
 ## 部署
 
-CI 在每次 push 到 main 时构建并测试后端，产出 `backend-dawn.jar` + `lib/` 作为 artifact；
-`backend-dawn/deploy/deploy.sh` 拉取该 artifact 部署（自带健康检查与失败自动回滚）。
-前端 `npm run build` 后把 `dist/` 传到服务器。细节见 [`deploy/README.md`](./deploy/README.md)。
+CI 在每次 push 到 main 时构建并验收全部门禁，产出独立 Native 发布包 `backend-native-<sha>`
+（以及供回滚使用的 JVM 包 `backend-dawn-<sha>`）：
 
-下载 K2 的表示合同、离线门及服务器待办见 [设计](docs/download-k2-design.md) 和
-[维护清单](docs/download-k2-maintenance.md)。生产下载门仍为 BLOCKED，本刀不授权部署。
+- 生产发布：`backend-dawn/deploy/deploy-native.sh <full-sha>` 拉取并校验 `backend-native-<sha>`，
+  切换 `dawnop-native.service` 与 `dawnop-native-cleanup.timer`，完成回环健康与 PID 校验（失败自动回滚）。
+- JVM 回滚：`backend-dawn/deploy/deploy.sh` 与 `dawnop-dawn.service` 作为回滚通道保留。
+- 前端：`npm run build` 后把 `dist/` 传到服务器。细节见 [`deploy/README.md`](./deploy/README.md)。
+
+K2 下载交接（`DAWN_DOWNLOAD_HANDOFF=on` + Nginx 内部 `/_dawn_object`）已在 `dawnop.com` 与
+`dav.dawnop.com` 生产上线；表示合同与维护细节见 [设计](docs/download-k2-design.md) 和
+[维护清单](docs/download-k2-maintenance.md)。
 
 ## 更多
 

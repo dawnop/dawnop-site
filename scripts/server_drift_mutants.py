@@ -136,6 +136,7 @@ MUTANTS: list[tuple[str, str, Callable[[str], str], set[str]]] = [
             "test_backup_timer_missing_on_server_is_reported",
             "test_an_unknown_script_under_opt_dawnop_is_reported",
             "test_backup_script_edited_on_the_server_is_reported",
+            "test_the_dawn_unit_compared_is_the_tracked_one",
         },
     ),
     (

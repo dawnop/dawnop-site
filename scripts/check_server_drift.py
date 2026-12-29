@@ -17,15 +17,16 @@
 是纯函数，`tests/test_server_drift.py` 用假的两张表喂它，
 `scripts/server_drift_mutants.py` 给每条判词配了能转红的变异体。
 
-    scripts/check_server_drift.py                    # 比对，有差异就 exit 1
-    scripts/check_server_drift.py --host dawn@host   # 换机器
-    scripts/check_server_drift.py --print-remote     # 只打印将要在服务器上跑的那段 shell
+    scripts/check_server_drift.py --host <user>@<server> # 比对，有差异就 exit 1
+    DAWNOP_DEPLOY_HOST=<user>@<server> scripts/check_server_drift.py
+    scripts/check_server_drift.py --print-remote         # 只打印将要在服务器上跑的那段 shell
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,11 +38,26 @@ REPO = Path(__file__).resolve().parents[1]
 # 组名同时是 remote 脚本里的第一列。加一组要同时改这里和 REMOTE_SCRIPT，
 # test_every_manifest_group_is_emitted_by_the_remote_script 会追问。
 GROUPS = {
-    "unit:dawnop-dawn": "Dawn 单元（生产）",
+    "unit:dawnop-native": "Native 生产单元、slice 与 cleanup service/timer",
+    "unit:dawnop-dawn": "Dawn JVM 回滚单元与 cleanup service/timer",
     "unit:dawnop-backup": "库备份的 service + timer（#263）",
     "backup-engine": "库备份的公开引擎配置",
     "opt-scripts": "/opt/dawnop 下装机的脚本（正本在 deploy/）",
     "stale-scripts": "/opt/dawnop-dawn 下不该有任何 .sh",
+}
+
+FROM_DAWN_DEPLOY_DIR = {
+    "unit:dawnop-native": [
+        "dawnop-native.service",
+        "dawnop-native.slice",
+        "dawnop-native-cleanup.service",
+        "dawnop-native-cleanup.timer",
+    ],
+    "unit:dawnop-dawn": [
+        "dawnop-dawn.service",
+        "dawnop-paste-cleanup.service",
+        "dawnop-paste-cleanup.timer",
+    ],
 }
 
 # 服务器上的名字 → 仓库里的正本，正本一律是 `deploy/<同名文件>`。装机时这些文件被
@@ -64,9 +80,19 @@ set -u
 emit() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 sha() { sha256sum <"$1" | cut -d' ' -f1; }
 
-for u in dawnop-dawn; do
-  f="/etc/systemd/system/$u.service"
-  [ -f "$f" ] && emit "unit:$u" "$u.service" "$(sha "$f")"
+for f in \
+  /etc/systemd/system/dawnop-native.service \
+  /etc/systemd/system/dawnop-native.slice \
+  /etc/systemd/system/dawnop-native-cleanup.service \
+  /etc/systemd/system/dawnop-native-cleanup.timer; do
+  [ -f "$f" ] && emit unit:dawnop-native "${f#/etc/systemd/system/}" "$(sha "$f")"
+done
+
+for f in \
+  /etc/systemd/system/dawnop-dawn.service \
+  /etc/systemd/system/dawnop-paste-cleanup.service \
+  /etc/systemd/system/dawnop-paste-cleanup.timer; do
+  [ -f "$f" ] && emit unit:dawnop-dawn "${f#/etc/systemd/system/}" "$(sha "$f")"
 done
 
 # 备份是一个 service 加一个 timer，两个都要盯：只装了 service 而漏装 timer，
@@ -98,12 +124,12 @@ def repo_side() -> dict[str, dict[str, str]]:
     """仓库这边**应该**是什么样。键与 REMOTE_SCRIPT 的第二列对齐。"""
     expected: dict[str, dict[str, str]] = {g: {} for g in GROUPS}
 
-    expected["unit:dawnop-dawn"]["dawnop-dawn.service"] = sha256_of(
-        REPO / "backend-dawn" / "deploy" / "dawnop-dawn.service"
-    )
     for group, names in FROM_DEPLOY_DIR.items():
         for name in names:
             expected[group][name] = sha256_of(REPO / "deploy" / name)
+    for group, units in FROM_DAWN_DEPLOY_DIR.items():
+        for unit in units:
+            expected[group][unit] = sha256_of(REPO / "backend-dawn" / "deploy" / unit)
 
     # stale-scripts 故意留空：这一组的期望就是「什么都没有」，
     # 于是服务器上冒出来的任何 .sh 都会走「只在服务器上」那条。
@@ -152,13 +178,22 @@ def compare(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="dawn@dawnop.com")
+    ap.add_argument(
+        "--host",
+        default=os.environ.get("DAWNOP_DEPLOY_HOST", ""),
+        help="目标主机（<user>@<server>），也可由环境变量 DAWNOP_DEPLOY_HOST 提供",
+    )
     ap.add_argument("--print-remote", action="store_true")
     args = ap.parse_args()
 
     if args.print_remote:
         print(REMOTE_SCRIPT)
         return 0
+
+    if not args.host:
+        raise SystemExit(
+            "缺少目标主机：请传 --host <user>@<server> 或设置 DAWNOP_DEPLOY_HOST"
+        )
 
     proc = subprocess.run(
         ["ssh", "-o", "BatchMode=yes", args.host, "sudo bash -s"],

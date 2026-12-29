@@ -158,10 +158,11 @@ def build(output, work, sha):
         for p in sorted(output.rglob("*"))
         if p.is_file()
     }
+    toolchain = (ROOT / ".dawn-version").read_text().strip()
     result = {
         "schema": 1,
         "commit": sha,
-        "toolchain": "v0.110.0",
+        "toolchain": toolchain,
         "platform": "linux-x86_64",
         "build_platform": platform.platform(),
         "glibc_floor": versions,

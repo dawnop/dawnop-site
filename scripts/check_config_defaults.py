@@ -49,8 +49,6 @@ DAWN_SKIP = {"config.dawn"}
 # 后端读、但**故意不写进模板**的键。模板是一份邀请：写进去的每一行都在说「这个你可以改」。
 # 所以这张名单的每条理由都得答同一个问题——为什么不该邀请人去改它。
 TEMPLATE_OMIT = {
-    "DAWN_DOWNLOAD_HANDOFF": "Isolated prototype has no production approval, so the deployment template omits it.",
-    "DAWN_DOWNLOAD_ORIGIN": "The deployment owner configures this with the default-off download prototype.",
     "QINIU_RS_HOST": "它存在只是为了让契约假桶"
     "（backend-dawn/scripts/contract_qiniu_fake.py）把 Dawn 指到 127.0.0.1。"
     "真实部署永远不该设，写进模板等于邀请人去设。",
