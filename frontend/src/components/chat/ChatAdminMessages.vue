@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { chatAdmin as api } from '../../api/chatApi'
 import { confirmDanger } from '../../utils/confirm'
@@ -21,6 +21,9 @@ const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
 const selection = ref([])
+const rowSelectable = (row) => !row.hidden
+const recallableIds = computed(() => selection.value.filter((r) => !r.deleted).map((r) => r.id))
+const deletableIds = computed(() => selection.value.filter((r) => !r.hidden).map((r) => r.id))
 const f = ref({ room: '', q: '', source: '', member: '', state: 'all', att: 'all' })
 const auto = ref(false)
 let timer = 0
@@ -35,9 +38,19 @@ async function load() {
     if (st === 'live') p.deleted = 0
     else if (st === 'recalled') Object.assign(p, { deleted: 1, hidden: 0 })
     else if (st === 'hidden') p.hidden = 1
+    const prevSelectedLive = new Set(selection.value.filter((r) => !r.deleted).map((r) => r.id))
     const r = await api.messages(p)
     items.value = r.items
     total.value = r.total
+    // 刷新后若原本勾选的正常消息已被撤回或删除，自动摘除其勾选态
+    if (selection.value.length) {
+      const nextById = new Map(r.items.map((row) => [row.id, row]))
+      selection.value = selection.value
+        .map((row) => nextById.get(row.id))
+        .filter(
+          (row) => row && rowSelectable(row) && !(prevSelectedLive.has(row.id) && row.deleted),
+        )
+    }
     if (!r.items.length && page.value > 1) {
       page.value--
       return load()
@@ -50,10 +63,12 @@ async function load() {
 }
 function filter() {
   page.value = 1
+  selection.value = []
   load()
 }
 function goPage(p) {
   page.value = p
+  selection.value = []
   load()
 }
 function onSource(row) {
@@ -77,6 +92,7 @@ async function recall(ids) {
   try {
     const { recalled } = await api.recallMessages(ids)
     ElMessage.success(`已撤回 ${recalled} 条`)
+    selection.value = []
     emit('changed')
     load()
   } catch {
@@ -93,6 +109,7 @@ async function del(ids) {
   try {
     const { deleted } = await api.deleteMessages(ids)
     ElMessage.success(`已删除 ${deleted} 条`)
+    selection.value = []
     emit('changed')
     load()
   } catch {
@@ -114,6 +131,7 @@ async function doBan() {
     await api.ban({ message_id: banning.value.id, ...ban.value })
     ElMessage.success('已封禁')
     banning.value = null
+    selection.value = []
     emit('changed')
     load()
   } catch {
@@ -199,7 +217,7 @@ function attChanged() {
       empty-text="没有符合条件的消息"
       @selection-change="(s) => (selection = s)"
     >
-      <el-table-column type="selection" width="42" />
+      <el-table-column type="selection" width="42" :selectable="rowSelectable" />
       <el-table-column label="时间" width="136">
         <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
       </el-table-column>
@@ -247,6 +265,7 @@ function attChanged() {
       v-else
       v-model:selection="selection"
       selectable
+      :row-selectable="rowSelectable"
       :items="items"
       :loading="loading"
       empty-text="没有符合条件的消息"
@@ -277,16 +296,12 @@ function attChanged() {
       <el-button
         type="warning"
         plain
-        :disabled="!selection.length"
-        @click="recall(selection.map((r) => r.id))"
-        >批量撤回{{ selection.length ? `（${selection.length}）` : '' }}</el-button
+        :disabled="!recallableIds.length"
+        @click="recall(recallableIds)"
+        >批量撤回{{ recallableIds.length ? `（${recallableIds.length}）` : '' }}</el-button
       >
-      <el-button
-        type="danger"
-        plain
-        :disabled="!selection.length"
-        @click="del(selection.map((r) => r.id))"
-        >批量删除{{ selection.length ? `（${selection.length}）` : '' }}</el-button
+      <el-button type="danger" plain :disabled="!deletableIds.length" @click="del(deletableIds)"
+        >批量删除{{ deletableIds.length ? `（${deletableIds.length}）` : '' }}</el-button
       >
       <span class="muted">共 {{ total }} 条</span>
     </div>

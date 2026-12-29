@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { fmtDate } from '../../utils/format'
 import { useRouter } from 'vue-router'
 import { Rank, Document, Collection, Top, Bottom } from '@element-plus/icons-vue'
@@ -34,6 +34,7 @@ const loading = ref(true)
 const counts = ref({}) // page.id -> 文章数（仅文章列表页）
 const tableRef = ref(null)
 let sortable = null
+let unmounted = false
 
 async function load() {
   loading.value = true
@@ -105,10 +106,17 @@ async function remove(p) {
   load() // 无论成败都刷新：失败时留着旧行更容易误导
 }
 
+function destroySortable() {
+  if (!sortable) return
+  sortable.destroy()
+  sortable = null
+}
+
 // 行拖拽排序：sortablejs 绑定到 el-table 内部 tbody，拖完同步数据并提交顺序
 function initSortable() {
+  destroySortable()
   const el = tableRef.value?.$el?.querySelector('.el-table__body-wrapper tbody')
-  if (!el || sortable) return
+  if (!el) return
   sortable = Sortable.create(el, {
     handle: '.drag-handle',
     animation: 180,
@@ -130,10 +138,25 @@ function initSortable() {
   })
 }
 
+// 窄屏与桌面端切换时及时销毁或重建拖拽实例
+watch(isMobile, async (mobile) => {
+  if (mobile) {
+    destroySortable()
+  } else {
+    await nextTick()
+    if (!unmounted && !isMobile.value) initSortable()
+  }
+})
+
 onMounted(async () => {
   await load()
   await nextTick()
-  if (!isMobile.value) initSortable() // 移动端用上/下按钮排序，不挂拖拽
+  if (!unmounted && !isMobile.value) initSortable() // 移动端用上/下按钮排序，不挂拖拽
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+  destroySortable()
 })
 </script>
 

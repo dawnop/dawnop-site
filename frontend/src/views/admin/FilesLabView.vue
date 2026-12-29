@@ -426,7 +426,11 @@ const {
                 />
               </div>
               <pre v-else-if="isText(sel.selected)" class="pv-text">{{
-                preview.previewErr || preview.previewText || '加载中…'
+                preview.previewErr
+                  ? preview.previewErr
+                  : preview.previewText === null
+                    ? '加载中…'
+                    : preview.previewText || '（空文件）'
               }}</pre>
               <div v-else class="pv-file">
                 <el-icon :size="56" :style="{ color: tintOf(sel.selected) }"
@@ -499,7 +503,8 @@ const {
             @keydown="preview.editKey"
           />
           <pre v-else class="fm-modal-text">{{
-            preview.modal.err || (preview.modal.loaded ? preview.modal.text : '加载中…')
+            preview.modal.err ||
+            (preview.modal.loaded ? preview.modal.text || '（空文件）' : '加载中…')
           }}</pre>
         </template>
         <div v-else class="fm-modal-file">
@@ -547,7 +552,14 @@ const {
     />
 
     <!-- 传输列表：上传/下载进度（右下角浮层） -->
-    <div v-if="transfers.tasks.length" class="fm-tasks">
+    <div
+      v-if="transfers.tasks.length"
+      class="fm-tasks"
+      :class="{
+        'has-fab': isMobile && !sel.selectMode && !searchOpen,
+        'has-selbar': isMobile && sel.selectMode && sel.selPaths.length,
+      }"
+    >
       <div class="fm-tasks-head" @click="transfers.tasksCollapsed = !transfers.tasksCollapsed">
         <span class="fm-tasks-title">
           <el-icon v-if="transfers.activeCount" class="spin"><Loading /></el-icon>
@@ -1545,12 +1557,20 @@ const {
   .cell-thumb {
     height: 68px;
   }
-  /* 传输列表：右下角浮窗 → 贴底通栏 */
+  /* 传输列表：移动端改 fixed 并抬高层级，避免被悬浮按钮与多选底栏遮挡 */
   .fm-tasks {
+    position: fixed;
     left: 8px;
     right: 8px;
-    bottom: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 1600;
     width: auto;
+  }
+  .fm-tasks.has-fab {
+    right: 78px;
+  }
+  .fm-tasks.has-selbar {
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>

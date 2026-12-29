@@ -24,14 +24,15 @@ export function usePreview({
   textTooLarge,
   loadCwd,
 }) {
-  const previewText = ref('')
+  // null 表示加载中，空串表示已加载的 0 字节文件
+  const previewText = ref(null)
   const previewErr = ref('')
 
   async function selectFile(row) {
     selectedPath.value = row.path
     if (row.is_dir) return
     showInfo.value = true
-    previewText.value = ''
+    previewText.value = null
     previewErr.value = ''
     if (isText(row)) {
       if (textTooLarge(row)) {
@@ -44,7 +45,7 @@ export function usePreview({
         previewText.value = text
       } catch (e) {
         if (selectedPath.value !== row.path) return
-        previewErr.value = e.message || '预览失败'
+        previewErr.value = e?.detail || e.message || '预览失败'
       }
     }
   }
@@ -97,7 +98,7 @@ export function usePreview({
         return true
       } catch (e) {
         if (toRaw(modal.row) !== toRaw(row)) return
-        modal.err = e.message || '预览失败'
+        modal.err = e?.detail || e.message || '预览失败'
       }
     }
   }
@@ -105,6 +106,7 @@ export function usePreview({
     if (!modal.loaded || modal.saving) return
     modal.saved = false
     modal.draft = modal.text
+    modal.view = '正文'
     modal.editing = true
   }
   const dirty = computed(() => modal.show && modal.editing && modal.draft !== modal.text)

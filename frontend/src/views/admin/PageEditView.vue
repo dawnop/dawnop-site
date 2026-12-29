@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, onMounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { Setting } from '@element-plus/icons-vue'
 import { MdEditor } from 'md-editor-v3'
@@ -23,7 +23,7 @@ const id = computed(() => route.params.id)
 const isEdit = computed(() => !!id.value)
 
 const formRef = ref(null)
-const form = ref({
+const blankForm = () => ({
   title: '',
   slug: '',
   type: 'content',
@@ -32,6 +32,7 @@ const form = ref({
   auto_title: false, // 内容页：标题取正文第一个 # 一级标题
   nav_visible: true,
 })
+const form = ref(blankForm())
 
 // 内容页开启「用正文 H1 作标题」时，标题跟随正文第一个一级标题
 watch([() => form.value.auto_title, () => form.value.content], ([auto, content]) => {
@@ -47,17 +48,25 @@ const catTotal = ref(0)
 const catLoaded = ref(false)
 
 const isList = computed(() => form.value.type === 'article_list')
+function validateTitleField() {
+  if (!isList.value && form.value.auto_title) {
+    if (!firstH1(form.value.content)) {
+      return '已开启「用正文标题」，但正文里没有 # 一级标题'
+    }
+    return ''
+  }
+  if (!form.value.title || !form.value.title.trim()) {
+    return '请输入标题'
+  }
+  return ''
+}
 const rules = {
   title: [
     {
-      validator: (_rule, value, cb) => {
-        if (!isList.value && form.value.auto_title) {
-          if (!firstH1(form.value.content)) {
-            cb(new Error('已开启「用正文标题」，但正文里没有 # 一级标题'))
-          } else cb()
-        } else if (!value || !value.trim()) {
-          cb(new Error('请输入标题'))
-        } else cb()
+      validator: (_rule, _value, cb) => {
+        const msg = validateTitleField()
+        if (msg) cb(new Error(msg))
+        else cb()
       },
       trigger: 'blur',
     },
@@ -68,17 +77,19 @@ const slugPreview = computed(() => {
   return s ? `/p/${s}` : '/p/（留空将按标题自动生成）'
 })
 
-async function loadCategoryArticles(slug) {
+async function loadCategoryArticles(slug, seq) {
   if (!slug) return
   try {
     const { data } = await pagesApi.listArticles(slug, 1, 50)
+    if (seq !== loadSeq) return
     catArticles.value = data.items
     catTotal.value = data.total
   } catch (e) {
+    if (seq !== loadSeq) return
     catArticles.value = []
     catTotal.value = 0
   } finally {
-    catLoaded.value = true
+    if (seq === loadSeq) catLoaded.value = true
   }
 }
 
@@ -91,16 +102,27 @@ function serialize() {
 }
 const { takeSnapshot, markSaved } = useUnsavedGuard(serialize)
 
-onMounted(async () => {
+let loadSeq = 0
+async function loadItem() {
+  const my = ++loadSeq
+  form.value = blankForm()
+  publishAt.value = null
+  catArticles.value = []
+  catTotal.value = 0
+  catLoaded.value = false
+  formRef.value?.clearValidate?.()
+
   if (isEdit.value) {
+    showSettings.value = false
     let p
     try {
       p = (await pagesApi.getForEdit(id.value)).data
     } catch (e) {
       // 404 与其他错误都由 axios 拦截器提示过了，这里只负责退回列表
-      router.replace('/admin/pages')
+      if (my === loadSeq) router.replace('/admin/pages')
       return
     }
+    if (my !== loadSeq) return
     form.value = {
       title: p.title,
       slug: p.slug,
@@ -111,7 +133,7 @@ onMounted(async () => {
       nav_visible: p.nav_visible,
     }
     publishAt.value = p.created_at ? new Date(p.created_at) : null
-    if (p.type === 'article_list') loadCategoryArticles(p.slug)
+    if (p.type === 'article_list') loadCategoryArticles(p.slug, my)
   } else {
     // 新建：类型由列表页两个「新建」按钮决定（?type=content|article_list），不可再转换
     const t = route.query.type
@@ -119,16 +141,42 @@ onMounted(async () => {
     showSettings.value = true
   }
   takeSnapshot()
-})
+}
+
+onMounted(loadItem)
+
+watch(
+  () => [route.params.id, route.params.id ? '' : route.query.type],
+  () => {
+    loadItem()
+  },
+)
+
+async function validateForm() {
+  // 设置抽屉懒挂载，未打开过时 formRef 为空，需直接按同一规则校验字段
+  if (formRef.value) {
+    try {
+      await formRef.value.validate()
+      return true
+    } catch {
+      showSettings.value = true
+      ElMessage.warning('请完善必填项')
+      return false
+    }
+  }
+  const msg = validateTitleField()
+  if (msg) {
+    showSettings.value = true
+    await nextTick()
+    formRef.value?.validate().catch(() => {})
+    ElMessage.warning(msg)
+    return false
+  }
+  return true
+}
 
 async function save() {
-  try {
-    await formRef.value.validate()
-  } catch (e) {
-    showSettings.value = true
-    ElMessage.warning('请完善必填项')
-    return
-  }
+  if (!(await validateForm())) return
   saving.value = true
   try {
     const payload = { ...form.value }

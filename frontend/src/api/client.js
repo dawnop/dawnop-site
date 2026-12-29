@@ -9,6 +9,34 @@ const client = axios.create({ baseURL: '/api' })
 // 一次过期只提示一次，见下方 401 分支
 let expiryHandling = false
 
+// 从普通 JSON、text 字符串或 Blob 错误体中提取后端 detail
+async function extractErrorDetail(data) {
+  if (!data) return ''
+  if (typeof data === 'object' && !(typeof Blob !== 'undefined' && data instanceof Blob)) {
+    return typeof data.detail === 'string' ? data.detail : ''
+  }
+  let text = ''
+  if (typeof data === 'string') {
+    text = data
+  } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+    try {
+      text = await data.text()
+    } catch {
+      return ''
+    }
+  }
+  if (!text) return ''
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object' && typeof parsed.detail === 'string') {
+      return parsed.detail
+    }
+  } catch {
+    /* 非 JSON 错误体，忽略 */
+  }
+  return ''
+}
+
 client.interceptors.request.use((config) => {
   progressStart()
   if (auth.token) {
@@ -22,7 +50,7 @@ client.interceptors.response.use(
     progressDone()
     return resp
   },
-  (error) => {
+  async (error) => {
     progressDone()
     const { response, config } = error
     const status = response?.status
@@ -55,8 +83,9 @@ client.interceptors.response.use(
           })
       }
     } else if (status) {
-      const detail = response?.data?.detail
-      ElMessage.error(typeof detail === 'string' ? detail : '请求失败，请稍后重试')
+      const detail = await extractErrorDetail(response?.data)
+      if (detail) error.detail = detail
+      ElMessage.error(detail || '请求失败，请稍后重试')
     } else {
       ElMessage.error('网络异常，请检查连接')
     }

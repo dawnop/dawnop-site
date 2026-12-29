@@ -270,6 +270,8 @@ export function useFileManager() {
     clickTimer = setTimeout(() => preview.selectFile(row), 250)
   }
   function onRowDblclick(row) {
+    // 移动端单击已处理打开与多选勾选，双击一律忽略，避免多选态误进目录或清空勾选
+    if (isMobile.value) return
     clearTimeout(clickTimer)
     row.is_dir ? goto(row.path) : preview.openModal(row)
   }

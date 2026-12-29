@@ -51,6 +51,7 @@ export function useChatNotify() {
   const awayUnread = ref(0)
 
   let baseTitle = typeof document !== 'undefined' && document.title ? document.title : BASE_TITLE
+  let lastAppliedTitle = ''
   let activeNotification = null
   let audioCtx = null
   let lastChimeAt = 0
@@ -81,11 +82,14 @@ export function useChatNotify() {
   }
 
   function applyTitle() {
-    if (typeof document === 'undefined') return
-    document.title = awayUnread.value > 0 ? `(${awayUnread.value}) ${baseTitle}` : baseTitle
+    if (typeof document === 'undefined' || unmounted) return
+    const next = awayUnread.value > 0 ? `(${awayUnread.value}) ${baseTitle}` : baseTitle
+    document.title = next
+    lastAppliedTitle = next
   }
 
   function setBaseTitle(t) {
+    if (unmounted) return
     baseTitle = t ? `${t} · ${BASE_TITLE}` : BASE_TITLE
     applyTitle()
   }
@@ -479,8 +483,20 @@ export function useChatNotify() {
   }
 
   onBeforeUnmount(() => {
+    // 路由离开时 router.afterEach 可能已经写入目标页标题：仅当当前标题仍带本房未读前缀时才剥离，
+    // 避免覆盖新路由的 document.title。
+    if (
+      typeof document !== 'undefined' &&
+      awayUnread.value > 0 &&
+      lastAppliedTitle &&
+      document.title === lastAppliedTitle
+    ) {
+      document.title = baseTitle
+    }
     unmounted = true
-    resetRoom()
+    awayUnread.value = 0
+    applyFavicon(false)
+    closeActiveNotification()
     if (typeof window !== 'undefined') {
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('blur', onBlur)

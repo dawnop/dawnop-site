@@ -25,7 +25,8 @@ export function useTransfers({ fm, conf, cwd, loadCwd, reloadTree, fileInput, di
   }
   const activeCount = computed(() => tasks.value.filter((t) => t.status === 'active').length)
 
-  // 下载：直连七牛流式取字节（传输列表里显示进度），失败回退 302 浏览器直接下载
+  // 下载：直连七牛流式取字节（失败时 fmApi 内部已自动回退后端代理 /fm/content）。
+  // 这里不再通过顶级 <a> 跳转到 /api/fm/download，避免 401/403/404/503 等接口报错把整页 SPA 冲掉。
   async function doDownload(row) {
     const t = addTask('down', row.name)
     try {
@@ -33,15 +34,17 @@ export function useTransfers({ fm, conf, cwd, loadCwd, reloadTree, fileInput, di
       saveBlob(blob, row.name)
       t.pct = 100
       t.status = 'done'
-    } catch {
+    } catch (e) {
       t.status = 'error'
-      t.err = '进度不可用，已转浏览器直接下载'
-      const a = document.createElement('a')
-      a.href = fm.downloadUrl(row.path)
-      a.rel = 'noopener'
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
+      const status = e?.response?.status
+      if (status === 401) {
+        t.err = '登录已过期'
+        return
+      }
+      const detail =
+        e?.detail || (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : '')
+      t.err = detail || e?.message || '下载失败'
+      if (!e?.isAxiosError) ElMessage.error(t.err)
     }
   }
   // 批量下载：并发数走全局配置
@@ -94,7 +97,11 @@ export function useTransfers({ fm, conf, cwd, loadCwd, reloadTree, fileInput, di
         } catch (e) {
           failed++
           task.status = 'error'
-          task.err = e?.response?.data?.detail || e.message || '上传失败'
+          task.err =
+            e?.detail ||
+            (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : '') ||
+            e.message ||
+            '上传失败'
         }
       }
     }

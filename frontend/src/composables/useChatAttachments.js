@@ -126,6 +126,10 @@ export function useChatAttachments(opts) {
       if (it.kind === 'image') {
         if (!it.preview) {
           const p = await probe(blob)
+          if (ctl.signal.aborted) {
+            if (p?.url) URL.revokeObjectURL(p.url)
+            return
+          }
           if (p) Object.assign(it, { preview: p.url, w: p.w, h: p.h })
         }
         blob = await stripJpegExif(blob)
@@ -142,7 +146,7 @@ export function useChatAttachments(opts) {
       if (ctl.signal.aborted) return
       it.size = blob.size
       it.stage = '上传中'
-      const ctx = { key: identity.key, token: opts.token() }
+      const ctx = { key: identity.key, token: opts.token(), signal: ctl.signal }
       const g = await requestAttachment(
         opts.slug,
         { name: it.name, size: blob.size, kind_hint: it.kind },
@@ -160,12 +164,21 @@ export function useChatAttachments(opts) {
         g.up_host,
         it.kind === 'image' ? uploadMime(it.file, blob) : undefined,
       )
+      if (ctl.signal.aborted) return
       it.stage = '确认中'
       it.progress = 1
       it.att = await completeAttachment(opts.slug, g.attachment_id, ctx)
+      if (ctl.signal.aborted) return
       it.state = 'ready'
     } catch (e) {
-      if (e?.name === 'AbortError' || ctl.signal.aborted) return
+      if (
+        e?.name === 'AbortError' ||
+        e?.code === 'ERR_CANCELED' ||
+        e?.name === 'CanceledError' ||
+        ctl.signal.aborted
+      ) {
+        return
+      }
       if (errorStatus(e) === 401) opts.onGate?.()
       it.state = 'error'
       it.error = e?.response ? reason(e) : e?.message || '上传失败'
@@ -187,7 +200,17 @@ export function useChatAttachments(opts) {
     return items.splice(0, items.length)
   }
   function restore(taken) {
-    items.splice(0, items.length, ...taken)
+    if (!taken?.length) return
+    if (!items.length) {
+      items.splice(0, 0, ...taken)
+      return
+    }
+    // 托盘已有新附件时保留未超上限的部分，其余释放本地预览 URL
+    const roomLeft = Math.max(0, lim.value.perMessage - items.length)
+    const keep = taken.slice(0, roomLeft)
+    const drop = taken.slice(roomLeft)
+    if (keep.length) items.splice(0, 0, ...keep)
+    release(drop)
   }
   function release(taken) {
     for (const it of taken) if (it.preview) URL.revokeObjectURL(it.preview)

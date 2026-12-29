@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { Document, Download, Picture, WarningFilled } from '@element-plus/icons-vue'
 import { fmtBytes } from '../../utils/format'
 
@@ -34,7 +34,39 @@ function open(a) {
   if (urls.length) viewer.value = { show: true, urls, index }
 }
 const broken = ref(new Set())
+const failedSrc = new Map() // 记录失败时的 URL，换签拿到新 URL 才清除 broken，避免同 URL 死循环
+
+watch(
+  () => list.value.map((a) => [a.id, src(a)]),
+  (entries) => {
+    const alive = new Set()
+    let changed = false
+    const next = new Set(broken.value)
+    for (const [id, cur] of entries) {
+      alive.add(id)
+      if (next.has(id) && cur && cur !== failedSrc.get(id)) {
+        next.delete(id)
+        failedSrc.delete(id)
+        changed = true
+      }
+    }
+    for (const id of [...next]) {
+      if (!alive.has(id)) {
+        next.delete(id)
+        failedSrc.delete(id)
+        changed = true
+      }
+    }
+    for (const id of [...failedSrc.keys()]) {
+      if (!alive.has(id)) failedSrc.delete(id)
+    }
+    if (changed) broken.value = next
+  },
+)
+
 function onError(a) {
+  const cur = src(a)
+  if (cur) failedSrc.set(a.id, cur)
   broken.value = new Set(broken.value).add(a.id)
   if (a.thumb_url) emit('broken', a.id)
 }
