@@ -158,7 +158,15 @@ export const copy = async (rel, destRel, srcRels) =>
 export async function uploadFile(rel, file, onProgress, nameOverride) {
   const name = nameOverride || file.webkitRelativePath || file.name
   const { data: tk } = await client.post('/fm/upload-token', { path: toFull(rel), name })
-  await directUpload(file, tk.key, tk.token, name.split('/').pop(), onProgress)
+  await directUpload(
+    file,
+    tk.key,
+    tk.token,
+    name.split('/').pop(),
+    onProgress,
+    undefined,
+    tk.up_host,
+  )
   await client.post('/fm/register', {
     path: tk.path,
     key: tk.key,

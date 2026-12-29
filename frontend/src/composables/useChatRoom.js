@@ -288,10 +288,19 @@ export function useChatRoom(slug, hooks = {}) {
     loadingOlder.value = true
     try {
       const r = await getMessages(slug, { before: id, limit: PAGE }, { token: readToken(slug) })
-      const prevTop = list.value.length ? list.value[0].id : 0
+      // 补缺口时取缺口前已有的最新一条消息 id，而不是全列表最旧一条
+      let prevTop = 0
+      if (beforeId) {
+        for (const m of list.value) {
+          if (m.id < beforeId) prevTop = m.id
+          else break
+        }
+      }
       merge(r.items)
       if (gapBeforeId.value && beforeId) {
-        const lowest = r.items.length ? r.items[0].id : 0
+        const lowest = r.items.length
+          ? r.items.reduce((min, m) => Math.min(min, m.id), Infinity)
+          : 0
         // 补到了缺口之前已有的最新一条，或没有更早的了：缺口合上
         gapBeforeId.value = r.more_before && lowest > prevTop ? lowest : 0
       } else {
@@ -299,6 +308,10 @@ export function useChatRoom(slug, hooks = {}) {
       }
       return r.items.length
     } catch (e) {
+      if (errorStatus(e) === 401) {
+        toGate()
+        return 0
+      }
       errorLine.value = errorText(e)
       return 0
     } finally {

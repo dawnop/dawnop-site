@@ -31,6 +31,9 @@ async function loadRooms() {
   loading.value = true
   try {
     rooms.value = (await api.rooms()).items
+    if (sayRoom.value && !rooms.value.some((r) => r.id === sayRoom.value)) {
+      sayRoom.value = ''
+    }
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -333,11 +336,15 @@ function roomActions(r) {
 const sayRoom = ref('')
 const sayText = ref('')
 const saying = ref(false)
-const openRooms = computed(() => rooms.value.filter((r) => r.kind === 'public'))
+// 公开房与密码房均可由站长发言；未手动选择时优先默认公开房，其次首个房间
+const defaultSayRoom = computed(
+  () => rooms.value.find((r) => r.kind === 'public') || rooms.value[0] || null,
+)
+const sayRoomLabel = (r) => (r.kind === 'password' ? `${r.name}（密码）` : r.name)
 async function say() {
   const text = sayText.value.trim()
   if (!text) return
-  const id = sayRoom.value || openRooms.value[0]?.id
+  const id = sayRoom.value || defaultSayRoom.value?.id
   if (!id) return
   saying.value = true
   try {
@@ -507,10 +514,17 @@ async function say() {
         <el-select
           v-model="sayRoom"
           aria-label="发言的房间"
-          :placeholder="openRooms[0]?.name || '房间'"
+          :placeholder="defaultSayRoom ? sayRoomLabel(defaultSayRoom) : '房间'"
           class="say-room"
         >
-          <el-option v-for="r in openRooms" :key="r.id" :label="r.name" :value="r.id" />
+          <el-option v-for="r in rooms" :key="r.id" :label="sayRoomLabel(r)" :value="r.id">
+            <span class="ca-say-opt">
+              <span class="ca-say-opt-name">{{ r.name }}</span>
+              <el-tag v-if="r.kind === 'password'" size="small" type="info" effect="plain"
+                >密码</el-tag
+              >
+            </span>
+          </el-option>
         </el-select>
         <el-input
           v-model="sayText"
@@ -519,7 +533,11 @@ async function say() {
           aria-label="站长发言内容"
           class="say-text"
         />
-        <el-button type="primary" native-type="submit" :loading="saying" :disabled="!sayText.trim()"
+        <el-button
+          type="primary"
+          native-type="submit"
+          :loading="saying"
+          :disabled="!sayText.trim() || !(sayRoom || defaultSayRoom)"
           >发送</el-button
         >
       </form>
@@ -752,7 +770,17 @@ async function say() {
 }
 .say-room {
   flex: none;
-  width: 160px;
+  width: 180px;
+}
+.ca-say-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ca-say-opt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .say-text {
   flex: 1;

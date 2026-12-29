@@ -10,23 +10,31 @@ const props = defineProps({
   emptyText: { type: String, default: '暂无数据' },
   rowKey: { type: String, default: 'id' },
   selectable: { type: Boolean, default: false },
+  rowSelectable: { type: Function, default: null },
 })
 const selection = defineModel('selection', { type: Array, default: () => [] })
 
 const picked = ref(new Set())
-watch(
-  () => props.items,
-  (rows) => {
-    // 翻页或刷新后丢掉已不在列表里的勾选
-    const keep = new Set(rows.map((r) => r[props.rowKey]))
-    picked.value = new Set([...picked.value].filter((k) => keep.has(k)))
-    sync()
-  },
-)
+const canSelect = (row) => !props.rowSelectable || Boolean(props.rowSelectable(row))
+
+function prunePicked(rows) {
+  // 翻页、刷新或行状态变为不可选后，丢掉已不存在或不可选的勾选
+  const keep = new Set(rows.filter(canSelect).map((r) => r[props.rowKey]))
+  picked.value = new Set([...picked.value].filter((k) => keep.has(k)))
+  sync()
+}
+
+watch(() => props.items, prunePicked, { deep: true })
+watch(selection, (rows) => {
+  const nextKeys = new Set((rows || []).filter(canSelect).map((r) => r[props.rowKey]))
+  if (nextKeys.size === picked.value.size && [...nextKeys].every((k) => picked.value.has(k))) return
+  picked.value = nextKeys
+})
 function sync() {
-  selection.value = props.items.filter((r) => picked.value.has(r[props.rowKey]))
+  selection.value = props.items.filter((r) => canSelect(r) && picked.value.has(r[props.rowKey]))
 }
 function toggle(row, on) {
+  if (on && !canSelect(row)) return
   const next = new Set(picked.value)
   if (on) next.add(row[props.rowKey])
   else next.delete(row[props.rowKey])
@@ -43,6 +51,7 @@ function toggle(row, on) {
         <el-checkbox
           v-if="selectable"
           class="acl-check"
+          :disabled="!canSelect(row)"
           :model-value="picked.has(row[rowKey])"
           aria-label="选择此行"
           @change="(v) => toggle(row, v)"

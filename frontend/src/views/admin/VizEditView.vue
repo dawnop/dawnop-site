@@ -6,10 +6,12 @@ import { compileSfc } from '../../viz/compileSfc'
 import { buildComponent, acquireStyle } from '../../viz/runtime'
 import { invalidateViz } from '../../viz/registry'
 import HelpTip from '../../components/HelpTip.vue'
+import { useIsMobile } from '../../composables/useIsMobile'
 import { useUnsavedGuard } from '../../composables/useUnsavedGuard'
 
 const route = useRoute()
 const router = useRouter()
+const isMobile = useIsMobile()
 
 const id = computed(() => route.params.id)
 const isEdit = computed(() => !!id.value)
@@ -55,7 +57,8 @@ const bars = computed(() => [...Array(n.value).keys()])
 `
 /* eslint-enable no-useless-escape */
 
-const form = ref({ slug: '', name: '', source: STARTER })
+const blankForm = () => ({ slug: '', name: '', source: STARTER })
+const form = ref(blankForm())
 const saving = ref(false)
 const compileError = ref('')
 const lastBuilt = ref(null) // { compiled, style }，最近一次成功编译的产物
@@ -77,6 +80,8 @@ const previewHost = ref(null)
 let previewApp = null
 let styleRelease = () => {}
 let compileTimer = null
+let compileSeq = 0
+let unmounted = false
 
 function teardownPreview() {
   if (previewApp) {
@@ -92,17 +97,21 @@ function teardownPreview() {
 }
 
 async function recompile() {
+  const my = ++compileSeq
   compileError.value = ''
   let built
   try {
     built = await compileSfc(form.value.source, form.value.slug || 'preview')
   } catch (e) {
+    if (my !== compileSeq || unmounted) return
     compileError.value = e?.message || String(e)
     lastBuilt.value = null
     return
   }
+  if (my !== compileSeq || unmounted) return
   lastBuilt.value = built
   await nextTick()
+  if (my !== compileSeq || unmounted) return
   teardownPreview()
   const host = previewHost.value
   if (!host) return
@@ -129,22 +138,42 @@ watch(
 const serialize = () => JSON.stringify(form.value)
 const { takeSnapshot, markSaved } = useUnsavedGuard(serialize)
 
-onMounted(async () => {
+let loadSeq = 0
+async function loadItem() {
+  const my = ++loadSeq
+  clearTimeout(compileTimer)
+  teardownPreview()
+  compileError.value = ''
+  lastBuilt.value = null
+  form.value = blankForm()
+  formRef.value?.clearValidate?.()
+
   if (isEdit.value) {
     try {
       const { data: v } = await vizApi.getForEdit(id.value)
+      if (my !== loadSeq || unmounted) return
       form.value = { slug: v.slug, name: v.name || '', source: v.source || '' }
     } catch (e) {
       // 404 与其他错误都由 axios 拦截器提示过了，这里只负责退回列表
-      router.replace('/admin/viz')
+      if (my === loadSeq && !unmounted) router.replace('/admin/viz')
       return
     }
   }
   takeSnapshot()
   recompile()
-})
+}
+
+onMounted(loadItem)
+
+watch(
+  () => route.params.id,
+  () => {
+    loadItem()
+  },
+)
 
 onBeforeUnmount(() => {
+  unmounted = true
   clearTimeout(compileTimer)
   teardownPreview()
 })
@@ -198,7 +227,14 @@ async function save() {
       </div>
     </div>
 
-    <el-form ref="formRef" :model="form" :rules="rules" inline class="meta">
+    <el-form
+      ref="formRef"
+      :model="form"
+      :rules="rules"
+      :inline="!isMobile"
+      :label-position="isMobile ? 'top' : 'right'"
+      class="meta"
+    >
       <el-form-item prop="slug">
         <template #label>
           标识
@@ -221,10 +257,10 @@ async function save() {
 ```</pre>
           </HelpTip>
         </template>
-        <el-input v-model="form.slug" placeholder="如 my-viz" style="width: 220px" />
+        <el-input v-model="form.slug" placeholder="如 my-viz" class="slug-input" />
       </el-form-item>
       <el-form-item label="名称">
-        <el-input v-model="form.name" placeholder="便于识别的名字（可选）" style="width: 260px" />
+        <el-input v-model="form.name" placeholder="便于识别的名字（可选）" class="name-input" />
       </el-form-item>
     </el-form>
 
@@ -252,8 +288,10 @@ async function save() {
 }
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   margin-bottom: 12px;
 }
 .topbar h1 {
@@ -280,6 +318,12 @@ async function save() {
 .meta :deep(.el-form-item) {
   margin-bottom: 0;
 }
+.slug-input {
+  width: 220px;
+}
+.name-input {
+  width: 260px;
+}
 .pane-title code {
   background: #f0f1f3;
   padding: 0.1em 0.4em;
@@ -295,6 +339,7 @@ async function save() {
 .pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -336,5 +381,33 @@ async function save() {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
   line-height: 1.6;
+}
+@media (max-width: 768px) {
+  .viz-edit {
+    height: auto;
+  }
+  .meta {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 12px 14px;
+  }
+  .meta :deep(.el-form-item) {
+    width: 100%;
+    margin-right: 0;
+  }
+  .slug-input,
+  .name-input {
+    width: 100%;
+  }
+  .split {
+    grid-template-columns: 1fr;
+  }
+  .code {
+    min-height: 260px;
+  }
+  .preview-box {
+    min-height: 200px;
+  }
 }
 </style>

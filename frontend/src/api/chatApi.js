@@ -35,13 +35,19 @@ export const postMessage = async (slug, body, { key, token } = {}) =>
 
 // ---- 附件（设计稿 4.2 / 4.4 / 5.5）----
 // 申请上传位：{name,size,kind_hint} -> 201 {attachment_id,key,token,expires_at}
-export const requestAttachment = async (slug, body, { key, token } = {}) =>
-  (await pub.post(`/rooms/${enc(slug)}/attachments`, body, { headers: headers(key, token) })).data
+export const requestAttachment = async (slug, body, { key, token, signal } = {}) =>
+  (
+    await pub.post(`/rooms/${enc(slug)}/attachments`, body, {
+      headers: headers(key, token),
+      signal,
+    })
+  ).data
 // 七牛直传完成后确认：200 回公开形状的附件对象
-export const completeAttachment = async (slug, id, { key, token } = {}) =>
+export const completeAttachment = async (slug, id, { key, token, signal } = {}) =>
   (
     await pub.post(`/rooms/${enc(slug)}/attachments/${id}/complete`, null, {
       headers: headers(key, token),
+      signal,
     })
   ).data
 // 批量换签（最多 100 个 id）：回 [{...附件}] 或 {items:[...]}，失效的是 {id, removed:true}

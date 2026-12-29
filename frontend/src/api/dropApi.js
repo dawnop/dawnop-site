@@ -25,7 +25,15 @@ export async function uploadFile(token, file, onProgress, onStage) {
     hdr(token),
   )
   onStage?.('upload')
-  await directUpload(file, tk.key, tk.token, tk.name || file.name, onProgress)
+  await directUpload(
+    file,
+    tk.key,
+    tk.token,
+    tk.name || file.name,
+    onProgress,
+    undefined,
+    tk.up_host,
+  )
   onStage?.('register')
   return (await http.post('/drop/register', { key: tk.key }, hdr(token))).data
 }

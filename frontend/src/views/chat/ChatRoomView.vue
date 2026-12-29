@@ -280,19 +280,46 @@ watch(
 watch(
   () => room.value?.name,
   (n) => {
-    if (n) notify.setBaseTitle(`${n} · 聊天室`)
+    if (n && route.params.slug === slug) notify.setBaseTitle(`${n} · 聊天室`)
   },
   { immediate: true },
 )
 watch(
   () => route.params.slug,
-  () => {
+  (nextSlug) => {
+    // 离开当前房间路由时组件即将卸载，不再回写标题，避免覆盖目标页标题
+    if (!nextSlug || nextSlug !== slug) return
     notify.resetRoom()
     notify.setBaseTitle(room.value?.name ? `${room.value.name} · 聊天室` : '聊天室')
   },
 )
 
 // ---- 发送 ----
+// 记录仍在待发/失败气泡里的原始附件对象，供重试回退恢复与丢弃/卸载时释放 blob URL
+const pendingAtts = new Map()
+let viewUnmounted = false
+
+function finishSend(cid, text, taken, r) {
+  if (viewUnmounted) {
+    pendingAtts.delete(cid)
+    att.release(taken)
+    return
+  }
+  if (r.ok) {
+    pendingAtts.delete(cid)
+    att.release(taken)
+    const s = room.value?.slowmode_s || 0
+    if (s > 0) cooldownUntil.value = Date.now() + s * 1000
+    return
+  }
+  if (r.restore) {
+    pendingAtts.delete(cid)
+    if (!draft.value && text) draft.value = text
+    if (taken.length) att.restore(taken)
+  }
+  toastFor(r)
+}
+
 async function submit() {
   const text = draft.value.trim()
   const hasAtt = att.items.length > 0
@@ -314,11 +341,13 @@ async function submit() {
   draft.value = ''
   banText.value = ''
   sending.value = true
+  const cid = crypto.randomUUID()
   const taken = att.take()
+  if (taken.length) pendingAtts.set(cid, taken)
   const done = chat.send(
     text,
     nick,
-    undefined,
+    cid,
     taken.map((a) => ({
       id: a.id,
       uid: a.uid,
@@ -334,17 +363,7 @@ async function submit() {
   scrollBottom()
   const r = await done
   sending.value = false
-  if (r.ok) {
-    att.release(taken)
-    const s = room.value?.slowmode_s || 0
-    if (s > 0) cooldownUntil.value = Date.now() + s * 1000
-    return
-  }
-  if (r.restore) {
-    if (!draft.value) draft.value = text
-    att.restore(taken)
-  }
-  toastFor(r)
+  finishSend(cid, text, taken, r)
 }
 function toastFor(r) {
   const text = r.error || '发送失败'
@@ -365,10 +384,22 @@ function toastFor(r) {
 }
 function retry(m) {
   const p = chat.pending.value.find((x) => x.client_id === m.client_id)
-  if (!p) return
-  chat.send(p.body, p.nick, p.client_id, p.attachments).then((r) => {
-    if (!r.ok) toastFor(r)
+  if (!p || p.state === 'sending') return
+  const cid = p.client_id
+  const body = p.body
+  const taken = pendingAtts.get(cid) || []
+  chat.send(body, p.nick, cid, p.attachments).then((r) => {
+    finishSend(cid, body, taken, r)
   })
+}
+function discard(m) {
+  const cid = m.client_id
+  const taken = pendingAtts.get(cid)
+  if (taken) {
+    att.release(taken)
+    pendingAtts.delete(cid)
+  }
+  chat.discard(cid)
 }
 function addFiles(files, pasted = false) {
   if (!files.length || locked.value) return
@@ -459,7 +490,11 @@ onMounted(() => {
   window.visualViewport?.addEventListener('resize', onViewport)
 })
 onBeforeUnmount(() => {
+  viewUnmounted = true
   chat.stop()
+  att.clear()
+  for (const taken of pendingAtts.values()) att.release(taken)
+  pendingAtts.clear()
   clearInterval(tick)
   window.visualViewport?.removeEventListener('resize', onViewport)
   textareaResizeObs?.disconnect()
@@ -620,7 +655,7 @@ onBeforeUnmount(() => {
               :head="r.head"
               :allow-links="room?.allow_links !== false"
               @retry="retry"
-              @discard="(m) => chat.discard(m.client_id)"
+              @discard="discard"
               @att-broken="chat.resignSoon"
             />
           </template>
