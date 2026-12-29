@@ -1,19 +1,18 @@
 # backend-dawn
 
-dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 仓库 `docs/m6.md`）。
-原先的 Python 后端（FastAPI）已于 2026-12 退役并从仓库删除；生产自 2026-07 起全量跑 Dawn。
-`/api` 全部端点在此实现，**契约是 `scripts/golden/*.json`**，钉住的是 Dawn 自己的答案。
-回滚 = 还原上一个 jar（`.prev`，见 [`../deploy/README.md`](../deploy/README.md) 「四、回滚」）。
-曾留待 M6.5 的 **WebDAV**（`core/src/api/webdav.dawn`）与 `POST /api/fm/upload`
-（multipart 代理上传，`core/src/util/multipart.dawn`）也已落地。
+dawnop.com 博客后端的 **Dawn 实现**（生产运行独立常驻 Native ELF `dawnop-native.service`，
+JVM 字节码 `dawnop-dawn.service` 保留用于回滚；原 FastAPI 已于 2026-12 退役并从仓库删除）。
+`/api` 与 `/dav` 全部端点在此实现，**契约是 `scripts/golden/*.json`**，钉住的是 Dawn 自己的答案。
+回滚可恢复 Native `.prev` 或切换回 JVM 单元（见 [`../deploy/README.md`](../deploy/README.md) 「四、回滚」）。
+**WebDAV**（`core/src/api/webdav.dawn`）与 `POST /api/fm/upload`
+（multipart 代理上传，`core/src/util/multipart.dawn`）均已落地，生产下载已启用 K2 Nginx 内部交接。
 
 契约由 `scripts/golden/*.json` 钉住（`scripts/contract_run.py`，CI 每次 push 都跑）：
 播种固定 fixture → 起后端 → 每臂 675 条响应比对（read 58 / edge 355 / webdav 104 / qiniu 158）。
 `backend-dawn/scripts/dual-arm/run.sh` 构建 native，先跑四个负控，再跑独立 JVM/native
-两臂与另计的真实 simple FTS 路由。`contract_run.py` 默认仍为 JVM；`--arm both
---native-binary /path/to/ELF` 使用同四套脚本、归一化与七个 skip。native 测试 listener
-只 accept 并把 socket 交给每请求一个实际 ELF，strace 追踪全部 exec，PATH 只提供 curl；
-包括迁移的任意 Java/JAR 执行尝试都会拒绝。
+两臂与另计的真实 simple FTS 路由。`contract_run.py` 支持 `--arm both --native-binary /path/to/ELF`
+使用同四套脚本、归一化与七个 skip；native 独立常驻 TCP 守护进程使用纯 Dawn `tls/outbound` 出站，
+无任何 Java/JAR 或外部 curl 子进程依赖。
 
 **比的是什么，别当成「逐字节」**——三种粒度，各自的理由写在 `contract_golden.py` 与
 `contract_webdav.py` 的注释里：
@@ -81,36 +80,28 @@ dawnop.com 博客后端的 **Dawn 重写**（dawn-lang M6，计划见 dawn-lang 
   仅缓存固定摘要下载与完整插桩 SQLite 引擎，命中仍验摘要并重跑全部负控与 sanitizer。
   缓存身份含源码摘要、编译器、参数、平台和实现摘要；`mutants-complete` 显式核对该 job 成功。
   保留原有全部 JVM 测试（S2 后含依赖共 452 项）及 11 条 FFI 断言；无需 .env、外部库或真实服务。
-- curl 顺序传输：`backend-dawn/scripts/curl-transport/run.sh --work <空目录>`。
+- 出站传输回归：`backend-dawn/scripts/curl-transport/run.sh --work <空目录>`。
   `test/transport` 是 JVM 与 native 共用的真实出站 consumer；Python 外部进程只监听回环。
-  默认执行 256/512 MiB 完整摘要、进程树 RSS/PSS、暂存磁盘与 TTFB，及五个源码负控。
-  管理回复限制 4 MiB；私有请求目录、无默认 curl 配置、无代理/重定向，TLS 校验开启。
-  ENOSPC 使用私有 mount namespace 的 128 KiB tmpfs，先独立证实 errno 28；CI 使用
-  runner 的 sudo/unshare，不改变宿主挂载。还测实际 socket 断连、慢源、早拒绝与文件配额。
-  原 JVM 生产入口不改；大文件下载暂存的 TTFB 未获 S13 放行，详见根目录
-  `docs/curl-transport-design.md`。上传按追加裁决改用 upload-file，显式 method/request-target，固定长度并抑制 Expect；
-  原内存阈值不变，退回 data-binary 的真实256/512 MiB负控必须红。
+  生产 native 出站已切换为纯 Dawn `tls/outbound` 与 `outbound_batch`（零外部 curl 子进程），
+  该门禁保留验证 256/512 MiB 完整摘要、进程树 RSS/PSS、暂存磁盘、ENOSPC、断连与源码负控。
 
-- Native FM download prototype (K1b, same-instance private Unix socket response adaptation): `scripts/download-transport/run.sh --work <empty-directory>`;
-  add `--full` for three-arm timing and 256/512 MiB resource gates. Default off via
-  `DAWN_DOWNLOAD_HANDOFF=off`; protocol and production blockers are documented in
-  [`../docs/download-handoff-design.md`](../docs/download-handoff-design.md). K2 migrates DAV GET/HEAD/PROPFIND as one capability group; see [`../docs/download-k2-design.md`](../docs/download-k2-design.md).
+- K2 下载交接（`DAWN_DOWNLOAD_HANDOFF=on` + `DAWN_DOWNLOAD_ORIGIN` + Nginx 内部 `/_dawn_object`）：
+  已在 `dawnop.com` 与 `dav.dawnop.com` 生产上线，本地开发默认 `DAWN_DOWNLOAD_HANDOFF=off`。
+  离线验证：`scripts/download-transport/run.sh --work <empty-directory>`（加 `--full` 跑完整门禁）；
+  设计见 [`../docs/download-handoff-design.md`](../docs/download-handoff-design.md) 与
+  [`../docs/download-k2-design.md`](../docs/download-k2-design.md)。
 
-- native 入口：仓库根运行 `backend-dawn/scripts/native-entry/run.sh`，实际 check/build/test app/native，
-  检查完整依赖图零 Java，并先证明应用手写重复响应长度、启动 println、吞 guard 拒绝、立即关闭 socket 和请求期重跑迁移五个负控会红。
-  原始响应逐行断言 Content-Length 至多一行，覆盖 DAV OPTIONS、HEAD 文件元数据、零字节 200、204 和错误；native 单测另覆盖无生产路由的 304。
-  包含手写 HTTP 字节、TCP 早拒绝/晚到 body/断连、256/512 MiB 全摘要与全进程树 RSS、单交换冷启动。
-  CLI 为无参数 serve（stdin/stdout）、`--migrate`、`--cleanup-pastes` 与 `--backup <dest>`；日志均走 stderr。
+- native 独立守护进程：`app/native/src/main.dawn` 是基于 `web/reactor_server` 与 `web/hub`
+  的常驻 TCP 守护进程（`127.0.0.1:$DAWN_PORT`），支持合作式 `WakeHub` 聊天长轮询、纯 Dawn
+  `tls/outbound` 出站、`SIGTERM` 优雅排空（`drain_timeout_ms=10000` 后退出 0）以及全部运维 CLI 模式：
+  无参数 serve、`--engine-info`、`--migrate`、`--cleanup-pastes`、`--cleanup-chat`、`--backup <dest>`、
+  `--seed-admin`、`--check-qiniu`、`--sweep-orphans` 与 `--representation-backfill`；日志均走 stderr。
+  门禁：`backend-dawn/scripts/native-entry/run.sh`（独立 `native-entry` CI job，另跑 `check-chat.py --native-binary`
+  与 `ops-cli/run.py --native-binary`）。
   手工构建：`DAWNC=$(scripts/fetch-dawn-native.sh)` 后 `$DAWNC build backend-dawn/app/native -o /tmp/dawnop-native`。
-  先用已有业务 schema 的隔离库和同一 DAWNOP_ENV 执行 --migrate，再喂请求到 stdin；此处无部署授权。
-  fd teardown 在 flush 后半关闭写端，最多排空 8 MiB / 300 ms，随后退出，不会循环服务第二个交换。
-  S10 在独立的 `native-entry` CI job 执行；原 native-acceptance 仍跑 S2/S4/S5/S6/S8/S9（现分三条并行腿）。
-  S8 的完整暂存 TTFB 限制继续适用；S11 的 675 双臂已接入 backend CI。
-  S12 私有引擎 artifact、systemd 单元、0% 安装/撤回与离线验收命令见
-  [`deploy/native-package.md`](deploy/native-package.md)；CI native-package 固定 Ubuntu 22.04。
-  artifact 的 `--engine-info` 报实际私有 dlopen 路径、SQL 版本/source id，不打开业务库。
-  wire/headers 只重排第一次完整 head write，保持 JVM 的 Date、207 空 reason 与文件响应头顺序；
-  body 字节不进入该接缝。curl owner 接受七牛实际使用的三位状态 612，仍校验最终状态/头一致。
+  生产发布包（含固定私有 SQLite 3.54.1、`libsimple.so`、systemd 单元、部署/撤回与离线验收）见
+  [`deploy/native-package.md`](deploy/native-package.md)；CI `native-package` 固定 Ubuntu 22.04。
+  artifact 的 `--engine-info` 报实际私有 `dlopen` 路径、SQL 版本/source id，不打开业务库。
 - core 门禁：`python3 scripts/check_core.py --negative-controls`。对整个 core 根运行
   发布版 native dawnc check，再扫描所有可达源码包的完整源码及 manifest，拒绝 Java、
   java-deps、web_jvm 与回指 app/test 的本地依赖。CI 先证明 Java 导入与 app 导入负控会红。
@@ -160,14 +151,14 @@ WAL 查询结果必须是 wal、配置扩展必须加载；错误关闭连接并
 
 ## 模块地图
 
-S10 保留独立的 core、JVM/native app 和 test 根。core 持有全部路由、业务、
-配置装配与迁移接口；两个入口通过路径依赖消费同一份 application.app_routes_with_download。
-JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块及 fd teardown C 接缝。模块数以目录为准，这里不重复。
+保留独立的 core、JVM/native app 和 test 根。core 持有全部路由、业务、
+配置装配与迁移接口；两个入口通过路径依赖消费同一份 `application.app_routes_with_download`。
+`app/native` 是生产独立常驻守护进程（`web/reactor_server` + `WakeHub` + 纯 Dawn `tls/outbound` + `native_sqlite`）；
+`app/jvm` 作为回滚单元保留入口、JDBC、HTTP 适配及测试构造。模块数以目录为准，这里不重复。
 测试仍在一次性 JVM 同模块镜像合并白盒片段；core 自身和 native 完整依赖图分别接受零 Java 扫描。
 
-- `core/src/db/runtime.dawn` 的 DbConfig 保存配置与纯 Dawn DbOps 工厂，泛型 with_db 在操作记录
-  的 bracket 内安装 Db 六臂。JVM 工厂每工作单元开关真实 JDBC；native 外层 sqlite.with_db 拥有
-  单交换唯一连接，借用操作只在该动态作用域内执行，不扩展既有写事务。
+- `core/src/db/runtime.dawn` 的 `DbConfig` 保存配置与纯 Dawn `DbOps` 工厂，泛型 `with_db` 在操作记录
+  的 bracket 内安装 Db 六臂。JVM 与 native 均按工作单元独立打开并关闭真实连接，不跨请求共享连接。
 - `core/src/util/download_handoff.dawn`: site-only signed download target and MIME control response, with no network IO.
 - `core/src/util/http_runtime.dawn` 保存四种出站形状和显式 batch 的 IO 回调；两端
   util/application_http 适配实际 owner，共享路由实际执行时安装 Upstream/UpstreamBatch。
@@ -492,23 +483,22 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
 - 私人记录复用现有 `/api/fm/create-file` 和 `/api/fm/save`，七牛私有正文不进入公开 Paste。
   产品与部署细节见 [`../docs/paste.md`](../docs/paste.md)。
 
-**聊天室（设计 `agent-handoff/design-im-rooms`，分刀落地中）**
+**聊天室**
 - `core/src/util/chat_hub.dawn` — 长轮询的进程内唤醒信号 `ChatHub`（`ticket`/`notify`/`enter`/`leave`/`waiting`），
-  core 只有类型与不等待实现 `no_wait_hub`（native 与测试用，长轮询退化为短轮询）。
-  `app/jvm/src/util/chat_hub_jvm.dawn` 是 JVM 实现：每房间一个 `CompletableFuture`，`notify` 摘除并完成它，
-  `get(ms)` 的超时、中断、取消经 `catch_fault` 一律变成「无信号」；等待者名额用 `AtomicInteger`。
-  Java 互操作未遇阻碍，没有启用「每秒查库」退路。
+  core 持有接口类型与测试用 `no_wait_hub`。生产 Native 守护进程在 `app/native/src/main.dawn` 使用 `web/hub` 的合作式 `WakeHub`
+  挂接异步路由 `GET /api/chat/rooms/{slug}/messages`（等待期间不占线程与 DB 连接，写事务提交后调用 `hub_notify_sync` 唤醒）；
+  `app/jvm/src/util/chat_hub_jvm.dawn` 是 JVM 回滚臂的 `CompletableFuture` + `AtomicInteger` 实现。
 - `repo/repo_chat.dawn` — `chat_rooms`、`chat_messages`、`chat_bans`、`chat_budgets`、`chat_settings`（不预置房间）
   （`insert or ignore`，管理员改过的不被覆盖）；没有举报表。每次房间内容变化推进房间 `seq`（长轮询游标），
   撤回（`soft_delete`）把原文搬到 `removed_body`（`evidence_days` 为 0 则不留）并推进 `seq`，公开端是占位墓碑；删除（`hide`，列 `hidden_at`）同样推进 `seq` 且让行离开 `recent`/`before`/`has_older`，增量读（`changes_after`）对公开端只给 `{id,seq,gone:true}`，已撤回的消息也可再删除；物理删除（保留期、每房条数上限、清空旧消息）不推进。
   全部额度、保留、慢速默认值、等待名额都在 `LIMITS`（键、默认、下限、上限），房间可覆盖保留天数与条数（空 = 用全局，0 = 不限）。
   全站存量字节是 `chat_budgets` 里 (day 0, 'stored') 一行，清理时由全表求和校正。
 - `main --cleanup-chat`（两臂）— 分批（每事务 500 行）删过期与超额消息、清过期的原文留存，再删过期封禁与旧计数并校正存量。
-  `dawnop-paste-cleanup`/`dawnop-native-cleanup` 单元尚未加这一行，随后端接口上线时一并加。
+  `dawnop-native-cleanup.service` 与 `dawnop-paste-cleanup.service` 两个单元均已配置两行 `ExecStart=`，按顺序执行 `--cleanup-pastes` 与 `--cleanup-chat`（由 `tests/test_server_drift.py` 钉住）。
 - `api/api_chat.dawn`、`svc/chat.dawn`、`util/chat_token.dawn` — 公开读写（房间列表、房间、`messages` 历史与按 `seq` 增量、发消息）。
   成员密钥只认 `X-Chat-Key`（43 字符 base64url，不落库，只存 HMAC 摘要）；标记按房间派生；发消息在一个即时事务内按
   封禁、锁房、客户端重发、慢速、重复、来源分钟/日、房间分钟、全站分钟/日、存量依次判定并扣额，被拒不写任何东西。
-  未知房间与密码房同答 401（房间令牌属于下一期）。`after` 加 `wait` 是长轮询：先取 ticket 再查库，等待不占连接，唤醒后合批 150 ms 再查一次；名额满、`max_waiters=0` 或 native 时立刻回 `waited:false`、`retry_ms:5000`。
+  未知房间与密码房同答 401（密码房另支持 `POST /api/chat/join` 凭证入房）。`after` 加 `wait` 是长轮询：先取 ticket 再查库，等待不占连接，唤醒后合批 150 ms 再查一次；名额满或 `max_waiters=0` 时立刻回 `waited:false`、`retry_ms:5000`。
   契约 43 条在 edge 套末尾（`scripts/contract_chat.py`；慢速模式的等待秒数只记范围，因为它取决于上一条落库的整秒）。
 - `api/api_chat_admin.dawn`、`svc/chat_admin.dawn` — 管理端（JWT）。写操作各在一个即时事务里，返回受影响的房间，由 HTTP 层在提交之后 `notify`，
   于是长轮询里的读者在约 0.2 秒内看到删除墓碑、锁房、清空（`reset`）、改名、站长发言。站长发言 `kind=admin`、昵称「站长」、无标记、
@@ -569,16 +559,21 @@ JVM 只留入口、JDBC、HTTP 适配及测试构造，native 另有 Dawn 模块
 ## 部署
 
 ```bash
+# 生产 Native 发布（要求显式 40 位 main SHA 且该提交全量 CI 绿）
+ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy-native.sh <full-sha>
+
+# JVM 回滚包更新（保留用于回滚）
 ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh          # main 最新绿
 ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh <sha>    # 指定提交
 ```
 
-取该提交 CI 产物（`backend-dawn-<sha>`），故**上线的就是 CI 测过的那份**。校验 jar 与
-manifest `Class-Path` 要的 `lib/` 齐全后才装，起不来自动回滚到 `.prev/`。幂等（同 sha 不重装）。
-服务器需 `/opt/dawnop-dawn/.github-token`（fine-grained PAT，Actions: read-only）——
-artifact 下载即使公开仓也要鉴权。
+生产拉取该提交 CI 产物 `backend-native-<sha>`（含私有 SQLite 3.54.1、`libsimple.so` 与四份 systemd 单元），
+校验完整 SHA-256 manifest 后原子切换 `current`、启用 `dawnop-native.service` 与 `dawnop-native-cleanup.timer`，
+失败自动回滚。服务器需 `/opt/dawnop-dawn/.github-token`（fine-grained PAT，Actions: read-only）。
 
 见 `deploy/`：
-- `deploy.sh` — 上面那个。
-- `dawnop-dawn.service` — systemd 单元（`/opt/dawnop-dawn`，`-Xmx256m`，`User=dawnop`）。
-- `nginx-cutover.md` — M6 分阶段切流记录 + 全量切换 snippet（已执行）。
+- `deploy-native.sh` / `deploy_native.py`：生产 Native 部署与回滚入口。
+- `dawnop-native.service` / `dawnop-native.slice` / `dawnop-native-cleanup.{service,timer}`：生产 Native systemd 单元。
+- `deploy.sh` / `dawnop-dawn.service` / `dawnop-paste-cleanup.{service,timer}`：JVM 回滚脚本与单元（与 Native 单元互斥）。
+- `native-package.md`：生产 Native 发布包规格、安装与离线验收说明。
+- `nginx-cutover.md`：M6 分阶段切流记录（历史档案）。

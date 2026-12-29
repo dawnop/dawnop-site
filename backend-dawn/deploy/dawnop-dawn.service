@@ -1,17 +1,19 @@
 [Unit]
-Description=dawnop.com backend, rewritten in Dawn (M6)
+Description=dawnop.com backend (Dawn JVM rollback unit)
 After=network.target
+# Mutually exclusive with the standalone native daemon on loopback :8001.
+Conflicts=dawnop-native.service
 
 [Service]
 Type=simple
-# runs alongside the FastAPI service (dawnop-backend) during the gradual cutover;
-# nginx routes individual /api locations here as they are ported and verified.
+# Retained as the JVM rollback unit while standalone dawnop-native.service
+# serves production traffic on 127.0.0.1:8001.
 User=dawnop
 Group=dawnop
 WorkingDirectory=/opt/dawnop-dawn
-# share the FastAPI .env for secrets (SECRET_KEY / QINIU_* / TENCENT_* / VAULT_*),
-# single source of truth; Dawn-specific non-secret config is passed below and,
-# being process env, wins over the file (config.dawn is env-first).
+# Share /opt/dawnop/backend/.env for secrets (SECRET_KEY / QINIU_* / TENCENT_*
+# / VAULT_* / DAWN_DOWNLOAD_*); process Environment= below overrides file keys
+# because config.dawn is env-first.
 Environment=DAWNOP_ENV=/opt/dawnop/backend/.env
 Environment=DAWN_DB_PATH=/opt/dawnop/data/dawnop.db
 Environment=DAWN_SIMPLE_EXT=/opt/dawnop/backend/extensions/libsimple
@@ -33,28 +35,21 @@ ExecStart=/usr/bin/java -Xmx256m -jar /opt/dawnop-dawn/backend-dawn.jar
 # around them. 143 is an exit *status* here, not a kill (systemd prints
 # status=15/TERM for those), so this is the directive that matches.
 SuccessExitStatus=143
-# Verified that this does not swallow the failures worth having: SIGKILL — what
-# the OOM killer sends, and what a stop timeout escalates to — still logs
+# Verified that this does not swallow the failures worth having: SIGKILL (what
+# the OOM killer sends, and what a stop timeout escalates to) still logs
 # "Failed with result 'signal'" and still restarts.
 #
 # `always` rather than `on-failure` because of what the line above costs: with
 # 143 reclassified as success, on-failure would no longer resurrect the process
 # if anything outside systemd SIGTERMed it (measured: the service stayed down).
-# `always` gives that back. Nothing is lost by restarting after a clean exit —
+# `always` gives that back. Nothing is lost by restarting after a clean exit:
 # the app has no deliberate exit at all, so any exit is unexpected, and an
 # explicit `systemctl stop` is never overridden by Restart= anyway.
 Restart=always
 RestartSec=3
-# hardening. This is NOT mirrored by the rollback target: dawnop-backend.service
-# carries none of these four directives, so rolling back also drops the sandbox.
-# Deliberate, not an oversight. That unit is an emergency path nobody has run end
-# to end yet (#249), and ProtectHome/ProtectSystem can collide with the venv, the
-# libsimple.so load and the .env read in ways that would only surface at the one
-# moment a rollback is actually needed. Revisit after a drill. The person
-# deciding to roll back is told the same thing in deploy/README.md, section
-# "四、回滚安全链".
-# /opt/dawnop/data holds the shared DB + WAL/SHM (writable); the jar dir and
-# libsimple.so are read-only, which is fine.
+# Sandboxing aligned with dawnop-native.service: /opt/dawnop/data holds the
+# shared SQLite DB and WAL/SHM (writable); the jar directory and libsimple.so
+# remain read-only. See deploy/README.md for rollback procedures.
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/opt/dawnop/data

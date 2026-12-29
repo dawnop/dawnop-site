@@ -334,7 +334,9 @@ sys.exit(subprocess.run([{shutil.which("curl")!r}, *args]).returncode)
             "id": 123,
         }
         names = [
+            "changes",
             "backend",
+            "download-metadata",
             "native-entry",
             "download-transport (stock)",
             "download-transport (pinned)",
@@ -347,7 +349,9 @@ sys.exit(subprocess.run([{shutil.which("curl")!r}, *args]).returncode)
             "frontend",
             "python",
             "backup-mutants",
-        ] + [f"mutant {i}" for i in range(19)]
+            "client",
+            "remote-e2e",
+        ] + [f"mutant {i}" for i in range(18)]
         jobs = [dict(name=n, status="completed", conclusion="success") for n in names]
         with self.network():
             self.configure_proxy()
@@ -409,6 +413,249 @@ sys.exit(subprocess.run([{shutil.which("curl")!r}, *args]).returncode)
             self.assertEqual(errors.getvalue().count("curl exit 28"), 2)
             self.assertEqual(errors.getvalue().count("curl exit 35"), 2)
             self.assertTrue(all(not any(c["env"].values()) for c in self.records()))
+
+    def test_successful_jobs_requires_full_main_set(self):
+        base = [
+            "changes",
+            "backend",
+            "download-metadata",
+            "native-entry",
+            "download-transport (stock)",
+            "download-transport (pinned)",
+            "native-acceptance (sqlite-ttl)",
+            "native-acceptance (auth-clock)",
+            "native-acceptance (curl-monitor)",
+            "native-package",
+            "mutants-complete",
+            "secrets",
+            "frontend",
+            "python",
+            "backup-mutants",
+            "client",
+            "remote-e2e",
+        ] + [f"mutant {i}" for i in range(18)]
+
+        def make_jobs(names):
+            return [
+                dict(name=n, status="completed", conclusion="success") for n in names
+            ]
+
+        self.helper.successful_jobs(make_jobs(base))
+        for missing in ("download-metadata", "client", "remote-e2e", "changes"):
+            with self.assertRaises(ValueError):
+                self.helper.successful_jobs(
+                    make_jobs([n for n in base if n != missing] + ["extra-job"])
+                )
+        with self.assertRaises(ValueError):
+            self.helper.successful_jobs(make_jobs(base[:-1]))
+
+    def _make_fake_release(self):
+        release = self.work / "fake-release"
+        (release / "deploy").mkdir(parents=True)
+        (release / "dawnop-native").write_text("#!/bin/sh\nexit 0\n")
+        (release / "dawnop-native").chmod(0o755)
+        (release / "deploy/dawnop-native.service").write_text(
+            "[Unit]\nConflicts=dawnop-dawn.service\n[Service]\nEnvironment=DAWN_PORT=8001\n"
+        )
+        (release / "deploy/dawnop-native-cleanup.timer").write_text("[Timer]\n")
+        (release / "deploy/dawnop-native-cleanup.service").write_text("[Service]\n")
+        (release / "deploy/dawnop-native.slice").write_text("[Slice]\n")
+        return release
+
+    def test_install_enables_native_timer_and_stops_jvm_daemon(self):
+        release = self._make_fake_release()
+        systemd_dir = self.work / "systemd"
+        systemd_dir.mkdir()
+        commands = []
+        active = {
+            "dawnop-native.service": False,
+            "dawnop-native-cleanup.timer": False,
+            "dawnop-paste-cleanup.timer": True,
+            "dawnop-dawn.service": True,
+        }
+        enabled = {
+            "dawnop-native.service": False,
+            "dawnop-native-cleanup.timer": False,
+            "dawnop-paste-cleanup.timer": True,
+        }
+
+        def fake_command(argv):
+            argv = list(map(str, argv))
+            commands.append(argv)
+            if argv[:2] == ["systemctl", "--version"]:
+                return "systemd 249 (249.11)"
+            if argv[:3] == ["systemctl", "show", "-p"]:
+                return "4242"
+            if argv == ["systemctl", "restart", "dawnop-native.service"]:
+                active["dawnop-native.service"] = True
+            return ""
+
+        with (
+            patch.object(self.helper, "SYSTEMD_DIR", systemd_dir),
+            patch.object(self.helper, "LEGACY_FILES", ()),
+            patch.object(self.helper, "verifier", return_value={}),
+            patch.object(self.helper, "os", wraps=os) as mock_os,
+            patch.object(self.helper, "command", side_effect=fake_command),
+            patch.object(
+                self.helper,
+                "unit_is_active",
+                side_effect=lambda u: active.get(u, False),
+            ),
+            patch.object(
+                self.helper,
+                "unit_is_enabled",
+                side_effect=lambda u: enabled.get(u, False),
+            ),
+            patch.object(self.helper, "wait_local_health", return_value=None),
+            patch.object(
+                self.helper.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0),
+            ),
+        ):
+            mock_os.chown = lambda *a, **kw: None
+            self.helper.install(release, SHA)
+
+        self.assertIn(
+            ["systemctl", "disable", "--now", "dawnop-paste-cleanup.timer"], commands
+        )
+        self.assertIn(
+            ["systemctl", "enable", "--now", "dawnop-native-cleanup.timer"], commands
+        )
+        self.assertIn(["systemctl", "stop", "dawnop-dawn.service"], commands)
+        self.assertLess(
+            commands.index(["systemctl", "stop", "dawnop-dawn.service"]),
+            commands.index(["systemctl", "restart", "dawnop-native.service"]),
+        )
+
+    def test_install_native_only_host_skips_missing_jvm_timer(self):
+        release = self._make_fake_release()
+        systemd_dir = self.work / "systemd-native-only"
+        systemd_dir.mkdir()
+        commands = []
+        active = {
+            "dawnop-native.service": True,
+            "dawnop-native-cleanup.timer": True,
+            "dawnop-paste-cleanup.timer": False,
+            "dawnop-dawn.service": False,
+        }
+        enabled = {
+            "dawnop-native.service": True,
+            "dawnop-native-cleanup.timer": True,
+            "dawnop-paste-cleanup.timer": False,
+        }
+
+        def fake_command(argv):
+            argv = list(map(str, argv))
+            commands.append(argv)
+            if argv[:2] == ["systemctl", "--version"]:
+                return "systemd 249 (249.11)"
+            if argv[:3] == ["systemctl", "show", "-p"]:
+                return "5150"
+            return ""
+
+        with (
+            patch.object(self.helper, "SYSTEMD_DIR", systemd_dir),
+            patch.object(self.helper, "LEGACY_FILES", ()),
+            patch.object(self.helper, "verifier", return_value={}),
+            patch.object(self.helper, "os", wraps=os) as mock_os,
+            patch.object(self.helper, "command", side_effect=fake_command),
+            patch.object(
+                self.helper,
+                "unit_is_active",
+                side_effect=lambda u: active.get(u, False),
+            ),
+            patch.object(
+                self.helper,
+                "unit_is_enabled",
+                side_effect=lambda u: enabled.get(u, False),
+            ),
+            patch.object(self.helper, "wait_local_health", return_value=None),
+            patch.object(
+                self.helper.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0),
+            ),
+        ):
+            mock_os.chown = lambda *a, **kw: None
+            self.helper.install(release, SHA)
+
+        self.assertNotIn(
+            ["systemctl", "disable", "--now", "dawnop-paste-cleanup.timer"], commands
+        )
+        self.assertNotIn(["systemctl", "stop", "dawnop-dawn.service"], commands)
+        self.assertIn(
+            ["systemctl", "enable", "--now", "dawnop-native-cleanup.timer"], commands
+        )
+
+    def test_install_rejects_foreign_listener_and_rolls_back_enable_and_timers(self):
+        release = self._make_fake_release()
+        systemd_dir = self.work / "systemd-rb"
+        systemd_dir.mkdir()
+        commands = []
+        subproc_calls = []
+        active = {
+            "dawnop-native.service": False,
+            "dawnop-native-cleanup.timer": False,
+            "dawnop-paste-cleanup.timer": True,
+            "dawnop-dawn.service": True,
+        }
+        enabled = {
+            "dawnop-native.service": False,
+            "dawnop-native-cleanup.timer": False,
+            "dawnop-paste-cleanup.timer": True,
+        }
+        pids = iter(["7001", "7002"])
+
+        def fake_command(argv):
+            argv = list(map(str, argv))
+            commands.append(argv)
+            if argv[:2] == ["systemctl", "--version"]:
+                return "systemd 249 (249.11)"
+            if argv[:3] == ["systemctl", "show", "-p"]:
+                return next(pids)
+            if argv == ["systemctl", "restart", "dawnop-native.service"]:
+                active["dawnop-native.service"] = True
+            return ""
+
+        def fake_run(argv, **kwargs):
+            subproc_calls.append(list(map(str, argv)))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with (
+            patch.object(self.helper, "SYSTEMD_DIR", systemd_dir),
+            patch.object(self.helper, "LEGACY_FILES", ()),
+            patch.object(self.helper, "verifier", return_value={}),
+            patch.object(self.helper, "os", wraps=os) as mock_os,
+            patch.object(self.helper, "command", side_effect=fake_command),
+            patch.object(
+                self.helper,
+                "unit_is_active",
+                side_effect=lambda u: active.get(u, False),
+            ),
+            patch.object(
+                self.helper,
+                "unit_is_enabled",
+                side_effect=lambda u: enabled.get(u, False),
+            ),
+            patch.object(self.helper, "wait_local_health", return_value=None),
+            patch.object(self.helper.subprocess, "run", side_effect=fake_run),
+        ):
+            mock_os.chown = lambda *a, **kw: None
+            with self.assertRaisesRegex(ValueError, "MainPID unstable"):
+                self.helper.install(release, SHA)
+
+        self.assertIn(["systemctl", "disable", "dawnop-native.service"], subproc_calls)
+        self.assertIn(
+            ["systemctl", "disable", "--now", "dawnop-native-cleanup.timer"],
+            subproc_calls,
+        )
+        self.assertIn(
+            ["systemctl", "enable", "--now", "dawnop-paste-cleanup.timer"],
+            subproc_calls,
+        )
+        self.assertIn(["systemctl", "start", "dawnop-dawn.service"], commands)
+        self.assertFalse((self.helper.APP / "current").exists())
 
 
 if __name__ == "__main__":

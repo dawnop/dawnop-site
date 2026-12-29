@@ -27,8 +27,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | 层 | 选型 | 理由 |
 |----|------|------|
-| 后端 | **Dawn**（自制语言 → JVM 字节码），版本由根目录 `.dawn-version` 钉住 | M6 用 strangler-fig 逐路由迁移，2026-07 全量切流，2026-12 FastAPI 实现从仓库删除（回滚 = 还原 `.prev` jar）。见 `backend-dawn/` 与 [`docs/m6-retro.md`](https://github.com/dawnop/dawn-lang/blob/main/docs/m6-retro.md) |
-| DB | **SQLite**（Dawn 侧直接用 sqlite-jdbc；原 SQLAlchemy 随 FastAPI 退役） | 需求明确指定 SQLite |
+| 后端 | **Dawn**（自制语言，生产为独立 Native ELF `dawnop-native.service`，JVM 字节码 `dawnop-dawn.service` 保留用于回滚），版本由根目录 `.dawn-version` 钉住 | M6 用 strangler-fig 逐路由迁移，2026-07 全量切流至 Dawn JVM，2026-12 切至独立 Native 守护进程并移除 FastAPI 实现。见 `backend-dawn/` 与 [`docs/m6-retro.md`](https://github.com/dawnop/dawn-lang/blob/main/docs/m6-retro.md) |
+| DB | **SQLite**（WAL 模式强制；Native 自带固定私有 SQLite 3.54.1，JVM 回滚臂用 sqlite-jdbc 3.53.4.0） | 需求明确指定 SQLite |
 | 鉴权 | OAuth2 Password + **JWT**（HS256，bcrypt 校验） | 前后端分离用 token；Dawn 自实现（`util/jwt.dawn`） |
 | 对象存储 | 七牛云 **Kodo**（Dawn 自拼 REST，`qiniu/`） | 需求指定 |
 | 前端框架 | **Vue 3 + Vite** | 简单、构建快、契合「简洁干净」 |
@@ -37,7 +37,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | LaTeX | **KaTeX**（编辑器内置 + 文章页 `@mdit/plugin-katex`） | 编辑器与文章页同款渲染；本地实例(不依赖 CDN) |
 | 代码高亮 | `highlight.js` | 文章代码块 |
 | 文件管理 UI | **自建**（Element Plus + `qiniu-js`） | SVAR 观感：目录树/面包屑/右键菜单/框选多选/拖拽上传/拖动移动/预览编辑/传输列表 |
-| 部署 | **Nginx**（托管前端静态 + `/api` 反代 Dawn 后端 `dawnop-dawn`，:8001）+ systemd | 4 核 4G 足够。发版 = CI 出 artifact + `deploy.sh` 拉取，见 `deploy/README.md`。**nginx 配置在 `~/workspace/dawnop-ops/`（私有，不推送）** |
+| 部署 | **Nginx**（托管前端静态 + `/api` 与 `dav.dawnop.com` 反代 Dawn Native 后端 `dawnop-native.service` `:8001` + 内部 `/_dawn_object` K2 下载交接）+ systemd | 4 核 4G 足够。发版 = CI 出 artifact + `deploy-native.sh` 拉取（JVM 回滚走 `deploy.sh`），见 `deploy/README.md`。**nginx 配置在 `~/workspace/dawnop-ops/`（私有，不推送）** |
 
 > 这些是推荐默认值。若你（用户）更倾向 Flask / React 等，请在动工前提出，我会相应调整计划。
 
@@ -54,22 +54,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```
 dawnop-site/
-├── backend-dawn/               # 生产后端（Dawn → JVM 字节码）
+├── backend-dawn/               # 生产后端（Dawn：Native ELF 生产 + JVM 回滚）
 │   ├── core/                   # 可移植包 site_core；共享路由与业务，零 Java
 │   │   ├── src/                # config、db/sql、repo、svc 与纯 util/qiniu/tencent，含 Upstream 与 HTTP 类型
 │   │   └── dawn.toml           # web/json/sha2，保持 v0.110.0 tag/hash
-│   ├── app/jvm/                # JVM 应用；路径依赖 ../../core
+│   ├── app/jvm/                # JVM 回滚应用；路径依赖 ../../core
 │   │   ├── src/                # main、JDBC owner、HTTP 适配与测试用缓存构造
 │   │   ├── dawn.toml           # web_jvm、sqlite-jdbc 与 site_core
 │   │   └── dawn.lock           # JDBC 3.53.4.0 artifact 字节锁
-│   ├── app/native/             # native 单交换入口、SQLite/curl handler 与有界 fd teardown
+│   ├── app/native/             # 生产独立常驻 TCP 守护进程：合作式 WakeHub 聊天长轮询、纯 Dawn tls/outbound 与 SQLite handler
 │   ├── test/{core,jvm}/        # 按原模块路径保存测试与专用夹具
 │   ├── test/{sql,native,transport,monitor}/ # 共用 SQL/HTTP 场景与 native consumer
 │   ├── build.sh                # 临时镜像跑测试 → 直接 build app/jvm
 │   ├── scripts/test_project.py # 生成同模块白盒测试镜像，不扩大私有 API
 │   ├── scripts/check_core.py   # native check 与源码依赖闭包门禁，含真实负控
 │   ├── scripts/contract_*.py   # 675 golden + 7 具名 skip，本地假七牛
-│   └── deploy/                # 既有部署与回滚脚本，S1 不改
+│   └── deploy/                 # Native 生产部署（deploy-native.sh / deploy_native.py / dawnop-native.*）与 JVM 回滚单元（deploy.sh / dawnop-dawn.service）
 │   # backend-dawn.jar 与 lib/ 保持原位置，CI artifact 与部署接口不变
 ├── config/                     # .env.example 模板；本地开发的默认 .env / dawnop.db / extensions/libsimple 都落这里（生产由 systemd 单元的 DAWNOP_ENV 等显式指定）
 ├── tests/                      # pytest：native 部署代理、库备份（真引擎）、服务器漂移（CI 的 python job）
@@ -95,9 +95,9 @@ dawnop-site/
 │   ├── vaultwarden/            # vault.dawnop.com 相关件
 │   └── README.md               # 部署权威文档（现状 = Dawn）
 ├── docs/                       # 设计文档 + articles/ + viz/ 组件源
-├── scripts/                    # check-no-server-identity.py（守卫）/ fetch-dawn.sh
+├── scripts/                    # check-no-server-identity.py（守卫）/ fetch-dawn.sh / fetch-dawn-native.sh
 ├── .dawn-version               # 钉住 Dawn 编译器版本
-├── .dawn-version.sha256        # 每个 tag 的编译器 jar sha256（与上面同批改，fetch-dawn.sh 强制）
+├── .dawn-version.sha256        # 每个 tag 的编译器 jar sha256（升钉时须与 .dawn-version 及 scripts/fetch-dawn-native.sh 同批改）
 ├── .gitignore                  # 必含 .env、*.db、node_modules、__pycache__、dist、backend-dawn.jar
 ├── CLAUDE.md  CONTRIBUTING.md  README.md  program.md
 ```
@@ -179,8 +179,10 @@ dawnop-site/
   `LOCK` 是**假锁**（单管理员无写并发，总是授予、回 opaquelocktoken 不真追踪，仅为让 webdavfs 认为可写）。
   鉴权 **HTTP Basic**（管理员账号，bcrypt 结果带 TTL 缓存挡住挂载高频请求）。
   取字节两条路：**UA 命中会跟随 302 的客户端**（rclone/cyberduck/mountain duck/raidrive）→ 302 直连七牛省流量；
-  **其余**（含 macOS webdavfs、Windows mini-redirector，跨域 302 不可靠）→ 后端代理并**透传 Range**
-  （QuickLook/流媒体/续传要分段读）。
+  **其余**（含 macOS webdavfs、Windows mini-redirector，跨域 302 不可靠）→ 生产已上线 **K2 下载交接**
+  （`/opt/dawnop/backend/.env` 配置 `DAWN_DOWNLOAD_HANDOFF=on` 与 `DAWN_DOWNLOAD_ORIGIN`，后端仅签发
+  `X-Accel-Redirect: /_dawn_object` + `X-Dawn-Download-Target`，由 Nginx 内部直连七牛拉流并**透传 Range**，
+  大文件流式传输不再经后端缓冲；未配置 K2 的本地开发默认 `off`，回退后端代理）。
   **唯一入口 = 专用子域名 `dav.dawnop.com`**（根挂载，客户端只填 `https://dav.dawnop.com`，比子路径更兼容
   iOS/内核挂载器）。**后端路由内部仍是 `/dav`**（路由前缀 `/dav`），子域名 vhost 把 `/` 反代到后端
   `/dav/`；主域 `dawnop.com/dav` 已下线（404）。href 前缀**跟随请求**（`_dav_prefix` 读 `X-Dav-Prefix`，
@@ -235,15 +237,14 @@ dawnop-site/
   `GET /api/pages/{slug}/articles`（公开，列表页文章分页）、`GET /api/pages/admin`（需鉴权，全部）、
   `GET /api/pages/admin/{id}`（需鉴权，单行，编辑页取数）、
   `POST/PUT/DELETE /api/pages`（需鉴权）、`POST /api/pages/reorder`（需鉴权，按 id 列表排序）。
-- 聊天室（匿名房间，`api/api_chat.dawn` + `svc/chat.dawn` + `repo/repo_chat.dawn` + `util/chat_token.dawn`，设计稿
-  `agent-handoff/design-im-rooms-20261217.md`，分刀落地中）：公开端 `GET /api/chat/rooms`（只列公开房，密码房不出现，不泄露其 slug/名称）、`GET /api/chat/rooms/{slug}`、
-  `GET /api/chat/rooms/{slug}/messages`（`limit`/`before`/`after`/`wait`；`after`+`wait` 是长轮询，JVM 最多挂 `max_wait_s` 秒，native 与名额满时立刻回 `waited:false, retry_ms`）、`POST .../messages`
+- 聊天室（匿名房间，`api/api_chat.dawn` + `svc/chat.dawn` + `repo/repo_chat.dawn` + `util/chat_token.dawn`）：公开端 `GET /api/chat/rooms`（只列公开房，密码房不出现，不泄露其 slug/名称）、`GET /api/chat/rooms/{slug}`、
+  `GET /api/chat/rooms/{slug}/messages`（`limit`/`before`/`after`/`wait`；`after`+`wait` 是长轮询，生产 Native 独立守护进程通过合作式 `WakeHub`、JVM 回滚臂通过 `CompletableFuture` 最多挂 `max_wait_s` 秒，名额满或 `max_waiters=0` 时立刻回 `waited:false, retry_ms`）、`POST .../messages`
   （头 `X-Chat-Key`=浏览器本地 43 字符成员密钥，服务端只存 HMAC；标记 tag 每房间不同；慢速模式、重复拦截、链接上限与
   来源/房间/全站分层额度同一个即时事务）。全部响应 `Cache-Control: no-store`；未知房间与密码房同答 401。密码房也可只凭密码进入：`POST /api/chat/join {password}` 经 `chat_rooms.pw_lookup`（HMAC(SECRET_KEY, 密码) 的唯一部分索引，由 `--migrate` 加列，旧密码房改一次密码后才有）找房，限流同 slug 入房但无「每房间失败」档，后台设同一密码回 409，密码最短 8 位；前端 `/chat` 只列公开房，顶栏「密码房」按钮开对话框。
   额度、保留期、每房条数、证据留存、令牌天数等全部是 `chat_settings` 里的可配置项（`repo_chat.LIMITS`），默认值见该文件；
   移除分两种：撤回（`/messages/recall`，公开端留“消息已撤回”占位）与删除（`/messages/delete`，列 `hidden_at`，历史页不再返回，增量读只给 `{id,seq,gone:true}` 让在线客户端摘掉）；两者都留 `removed_body` 供站长看，公开 JSON 永不带出，没有举报、过滤词与举报表。
-  表由 `--migrate` 与 JVM 启动建，不内置任何房间（所有房间一视同仁，站长在后台自建，可锁、可清空、可设密码、可删），`--cleanup-chat` 分批清理。长轮询的进程内唤醒 `ChatHub` 见
-  `util/chat_hub.dawn`（JVM 实现在 app/jvm，native 不等待）；先挂号再查库、等待期间不占连接、写事务提交后才 `notify`。
+  表由 `--migrate` 与启动初始化建，不内置任何房间（所有房间一视同仁，站长在后台自建，可锁、可清空、可设密码、可删），`--cleanup-chat` 分批清理。长轮询的进程内唤醒 `ChatHub` 见
+  `util/chat_hub.dawn`（生产 Native 守护进程在 `app/native/src/main.dawn` 用合作式 `WakeHub` 异步路由处理，JVM 实现在 `app/jvm`）；先挂号再查库、等待期间不占连接、写事务提交后才 `notify`。
   管理端 `/api/chat/admin/*`（`api/api_chat_admin.dawn` + `svc/chat_admin.dawn`，需鉴权）：房间增改删（只公开房间）、锁/解锁、清空、
   站长发言（`kind=admin`，不受慢速与额度限制）、撤回/删除消息、按来源/成员封禁（可限时、可连带删近 24 小时消息）、设置 GET/PUT、统计。
   `scripts/check-chat.py` 测唤醒时延、丢唤醒竞态、等待名额与各档额度恰好放行 N 条，另含密码房的请出/换密码/加密码唤醒（1.5 秒内回 401）、请出后发帖竞争、入房第 1 档与第 5 档恰好放行 N 次、未知房间与错密码 403 逐字节相同；`chat-boundary-mutants`（2 个分片）钉住游标、公开 JSON、挂号顺序、慢速、封禁，以及入房令牌绑定、五档入房额度与退还、请出/换密码的唤醒，共 28 处。
@@ -314,8 +315,9 @@ dawnop-site/
 
 - 机器：4 核 4G；登录：`ssh <user>@<server>`（真实地址见本地私有记录，不入库）；**80 端口已开放**。
 - 验证：可用公网域名 `dawnop.com` 测试。
-- 形态：Nginx 托管 `frontend/dist` 静态文件，并将 `/api` 反向代理到
-  **Dawn 后端 `127.0.0.1:8001`**（systemd `dawnop-dawn`）。回滚 = 还原 `.prev` jar（见 `deploy/README.md`）。
+- 形态：Nginx 托管 `frontend/dist` 静态文件，将 `/api` 与 `dav.dawnop.com` 反向代理到
+  **Dawn Native 独立守护进程 `127.0.0.1:8001`**（systemd `dawnop-native.service`，配 `dawnop-native-cleanup.timer`），
+  并通过内部 `/_dawn_object` 承接 K2 下载交接。回滚可还原 Native `.prev` 或切回 JVM 回滚单元 `dawnop-dawn.service`（见 `deploy/README.md`）。
 - **nginx 的服务器配置不在本仓库**，在 `~/workspace/dawnop-ops/`（私有）：站点 vhost、
   443 接入、proxy 头、真实 IP 恢复手册都在那儿。**改 nginx 看那份笔记。** CI 守卫 + pre-commit/pre-push hook
   （`scripts/check-no-server-identity.py`）挡住服务器身份信息进公开仓库。
@@ -343,9 +345,9 @@ python3 backend-dawn/scripts/check_core.py --negative-controls # core native 门
 backend-dawn/scripts/clock-fs/run.sh       # Clock/Fs 双臂与真实源码负控
 backend-dawn/scripts/monitor-batch/run.sh # S9 双臂批次、隔离、并行和负控（含 HTTP 类型泄漏负控）
 
-# 编译器版本由 .dawn-version 钉住，scripts/fetch-dawn.sh 自动下载并缓存到 .dawn/。
-# **升钉是两个文件一起改**：.dawn-version 换 tag，.dawn-version.sha256 补该 tag 的
-# sha256（fetch-dawn.sh 每次使用前都验，未记录的 tag 直接失败并把实测值打出来照抄）。
+# 编译器版本由 .dawn-version 钉住，scripts/fetch-dawn.sh 与 scripts/fetch-dawn-native.sh 自动下载并缓存到 .dawn/。
+# **升钉须同批更新三处**：.dawn-version 换 tag，.dawn-version.sha256 补该 tag 的
+# jar sha256，并在 scripts/fetch-dawn-native.sh 补该 tag 的 dawnc-linux-x86_64 sha256。
 # 同时改语言和后端时的逃生阀（二选一，都跳过校验并明说）：
 #   echo main > .dawn-version                                  # 克隆 dawn-lang 现编
 #   DAWN_BIN=~/workspace/dawn-lang/bin/dawn ./backend-dawn/build.sh

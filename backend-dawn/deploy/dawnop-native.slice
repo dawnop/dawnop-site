@@ -1,5 +1,5 @@
 [Unit]
-Description=Shared budget for Dawn native candidate exchanges
+Description=Shared budget for Dawn native production units
 
 [Slice]
 MemoryAccounting=true

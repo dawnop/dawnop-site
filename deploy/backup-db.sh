@@ -8,7 +8,7 @@
 #   deploy/backup-db.sh --db /tmp/x.db --dest /tmp/bk --keep 3
 #
 # 快照与校验由站点自己的 --backup 维护命令完成，版本门要求 SQLite >= 3.51.3。
-# JVM 默认使用正式 jar 与同目录 lib/；S13 验收后可配置 BACKUP_ENGINE=native。
+# 默认使用生产 native ELF（并默认加载包内 libsimple.so）；回滚时可配置 BACKUP_ENGINE=jvm 使用正式 jar 与同目录 lib/。
 # 不使用系统 SQLite CLI，也不加载后端密钥；扩展路径须显式配置。
 # 依赖：JVM 模式需要 Java，native 模式需要已验收的 ELF；两者均需 gzip、sha256sum。
 #
@@ -20,7 +20,7 @@ shopt -s nullglob
 DB=${DB:-/opt/dawnop/data/dawnop.db}
 DEST=${DEST:-/opt/dawnop/backups}
 KEEP=${KEEP:-14}
-BACKUP_ENGINE=${BACKUP_ENGINE:-jvm}
+BACKUP_ENGINE=${BACKUP_ENGINE:-native}
 BACKUP_JAR=${BACKUP_JAR:-/opt/dawnop-dawn/backend-dawn.jar}
 BACKUP_NATIVE=${BACKUP_NATIVE:-/opt/dawnop-dawn/native/current/dawnop-native}
 JAVA=${JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/}java}
@@ -69,6 +69,7 @@ case "$BACKUP_ENGINE" in
     ;;
   native)
     [[ -f $BACKUP_NATIVE && -x $BACKUP_NATIVE ]] || die "不能执行 native：$BACKUP_NATIVE"
+    export DAWN_SIMPLE_EXT="${DAWN_SIMPLE_EXT-/opt/dawnop-dawn/native/current/extensions/libsimple.so}"
     engine=("$BACKUP_NATIVE")
     ;;
   *) die "BACKUP_ENGINE 必须是 jvm 或 native：$BACKUP_ENGINE" ;;

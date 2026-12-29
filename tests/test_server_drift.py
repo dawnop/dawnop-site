@@ -7,7 +7,6 @@
 """
 
 import importlib.util
-import re
 from pathlib import Path
 
 import pytest
@@ -166,9 +165,42 @@ def test_backup_script_edited_on_the_server_is_reported():
 
 
 def test_the_dawn_unit_compared_is_the_tracked_one():
-    """比对的必须是仓库里跟踪的那份生产单元文件。"""
+    """比对的必须是仓库里跟踪的 native 生产单元与 JVM 回滚单元（含 cleanup）。"""
+    expected = drift.repo_side()
+    for group, names in (
+        (
+            "unit:dawnop-native",
+            (
+                "dawnop-native.service",
+                "dawnop-native.slice",
+                "dawnop-native-cleanup.service",
+                "dawnop-native-cleanup.timer",
+            ),
+        ),
+        (
+            "unit:dawnop-dawn",
+            (
+                "dawnop-dawn.service",
+                "dawnop-paste-cleanup.service",
+                "dawnop-paste-cleanup.timer",
+            ),
+        ),
+    ):
+        assert set(expected[group]) == set(names), group
+        for name in names:
+            assert expected[group][name] == drift.sha256_of(
+                REPO / "backend-dawn" / "deploy" / name
+            ), name
     src = SCRIPT.read_text(encoding="utf-8")
-    assert re.search(r'"backend-dawn"\s*/\s*"deploy"\s*/\s*"dawnop-dawn\.service"', src)
+    assert "dawn@dawnop.com" not in src
+    assert "dawn@host" not in src
+
+
+def test_native_and_jvm_services_declare_mutual_conflicts():
+    native = (REPO / "backend-dawn/deploy/dawnop-native.service").read_text()
+    jvm = (REPO / "backend-dawn/deploy/dawnop-dawn.service").read_text()
+    assert "Conflicts=dawnop-dawn.service" in native
+    assert "Conflicts=dawnop-native.service" in jvm
 
 
 def test_backup_service_uses_the_tracked_engine_config():
@@ -176,6 +208,7 @@ def test_backup_service_uses_the_tracked_engine_config():
     assert "EnvironmentFile=/opt/dawnop/backup-engine.conf" in service
     assert "User=dawnop" in service and "Group=dawnop" in service
     assert "ReadWritePaths=/opt/dawnop/data /opt/dawnop/backups" in service
+    assert "ReadOnlyPaths=/opt/dawnop-dawn -/opt/dawnop/backend/extensions" in service
     timer = (REPO / "deploy/dawnop-backup.timer").read_text()
     assert "OnCalendar=*-*-* 00:20:00" in timer
     assert "RandomizedDelaySec=300" in timer
@@ -204,7 +237,11 @@ def test_backup_config_matches_packaged_entry_and_cleanup_schedule():
     assert (
         "ExecStart=" + config["BACKUP_NATIVE"] + " --cleanup-pastes" in native_cleanup
     )
-    assert config["BACKUP_ENGINE"] == "jvm"
+    assert config["BACKUP_ENGINE"] == "native"
+    assert (
+        config["DAWN_SIMPLE_EXT"]
+        == "/opt/dawnop-dawn/native/current/extensions/libsimple.so"
+    )
     assert config["BACKUP_JAR"] == "/opt/dawnop-dawn/backend-dawn.jar"
     assert config["PATH"].split(":")[0] == config["JAVA_HOME"] + "/bin"
     for name in ["dawnop-paste-cleanup.timer", "dawnop-native-cleanup.timer"]:

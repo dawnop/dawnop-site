@@ -1,9 +1,11 @@
 # 部署指南
 
-线上形态：Nginx 托管前端静态产物，把 `/api` 反代到 **Dawn 后端
-`127.0.0.1:8001`**（systemd `dawnop-dawn`）；`dav.dawnop.com` 是独立 vhost，同样反代到 Dawn。
-原先的 FastAPI/uvicorn 后端（`:8000`）已从仓库退役，**回滚就是还原上一个 jar**（`.prev`，见
-[「四、回滚」](#四回滚)），没有跨语言的回滚目标。
+线上形态：Nginx 托管前端静态产物，把 `/api` 与 `dav.dawnop.com` 反代到 **Dawn 独立 Native 后端
+`127.0.0.1:8001`**（systemd `dawnop-native.service`，配 `dawnop-native-cleanup.timer`），
+并通过 Nginx 内部 `/_dawn_object` 承接 K2 下载交接（`DAWN_DOWNLOAD_HANDOFF=on`）。
+Dawn JVM 后端（`dawnop-dawn.service` + `backend-dawn.jar`）保留作为回滚单元，与
+`dawnop-native.service` 双向声明 `Conflicts=`，同一时刻只能运行其一。
+原先的 FastAPI/uvicorn 后端（`:8000`）已从仓库退役。
 
 > ## ⚠️ nginx 配置不在这个仓库
 >
@@ -19,27 +21,34 @@
 
 | 路径 | 是什么 |
 |---|---|
-| `/opt/dawnop-dawn/` | **生产后端**：`backend-dawn.jar` + `lib/`（CI artifact），root 所有 |
-| `/opt/dawnop/data/dawnop.db` | **数据库**（见下方「数据库」一节——**不在** `/opt/dawnop/backend/`） |
-| `/opt/dawnop/backend/` | **`.env`** + `extensions/libsimple.so`（目录名是历史遗留，里面不再有应用代码） |
+| `/opt/dawnop-dawn/native/current/` | **生产后端（Native）**：`dawnop-native`、`lib/libsqlite3.so.0`、`extensions/libsimple.so`（CI `backend-native-<sha>` artifact），root 只读 |
+| `/opt/dawnop-dawn/` | **JVM 回滚后端**：`backend-dawn.jar` + `lib/`（CI `backend-dawn-<sha>` artifact），root 所有 |
+| `/opt/dawnop/data/dawnop.db` | **数据库**（WAL 模式强制，旁含 `-wal`/`-shm`；不在 `/opt/dawnop/backend/`） |
+| `/opt/dawnop/backend/` | **`.env`**（共享密钥与 `DAWN_DOWNLOAD_*` 配置）+ JVM 回滚用 `extensions/libsimple.so` |
 | `/var/www/dawnop/dist/` | 前端静态产物 |
 
-`.env` 与 libsimple 住在 `/opt/dawnop/backend/` 是历史原因（FastAPI 时代建的，仓库不再有那个目录），
-Dawn 服务直接复用：`dawnop-dawn.service` 里 `DAWNOP_ENV` 与 `DAWN_SIMPLE_EXT` 指过去。
-所以那个目录**不是遗迹，删了生产会挂**。
+`.env` 住在 `/opt/dawnop/backend/` 是历史原因（FastAPI 时代建的，仓库不再有那个目录），
+Native 与 JVM 单元均通过 `DAWNOP_ENV` 指过去。所以那个目录**不是遗迹，删了生产会挂**。
 
 ---
 
 ## 一、日常更新（常态）
 
-**后端**（改了 `backend-dawn/`）：push 到 main，等 CI 绿，然后
+**后端（生产 Native）**（改了 `backend-dawn/`）：push 到 main，等全部 CI 绿，然后
+```bash
+ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy-native.sh <full-sha>
+```
+脚本核对同 SHA 全量 main CI 成功与 ZIP/manifest 完整摘要，原子切换 `/opt/dawnop-dawn/native/current`，
+启用 `dawnop-native.service` 与 `dawnop-native-cleanup.timer`（并停用旧 JVM 服务与定时器），
+验证回环 `/api/health` 与 `MainPID` 稳定；失败自动回滚到先前状态。详见
+[`backend-dawn/deploy/native-package.md`](../backend-dawn/deploy/native-package.md)。
+
+**同步刷新 JVM 回滚包**（可选）：
 ```bash
 ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh          # 最新的绿 main
 ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh <sha>    # 指定提交
 ```
-脚本从 CI artifact 取 jar + lib/（**部署的就是 CI 测过的那个构建**），校验 manifest
-Class-Path 齐全，装好后 `systemctl restart dawnop-dawn` 并健康检查；不健康自动回滚到上一个
-构建。需要服务器上有 `/opt/dawnop-dawn/.github-token`（fine-grained PAT，Actions 只读，chmod 600）
+上述脚本均需要服务器上有 `/opt/dawnop-dawn/.github-token`（fine-grained PAT，Actions 只读，chmod 600）
 和 `/opt/dawnop-dawn/.deploy-proxy`（见下）。
 
 > **不要在调用前加 `https_proxy=` 之类的前缀**——脚本自己处理代理，而那个前缀会坑你，
@@ -111,13 +120,20 @@ chmod 600 .env
 > 都不含危险字符。约束落在模板上，`scripts/check_config_defaults.py` 在 CI 里逐行守着
 > `config/.env.example`。
 >
-> 生产库路径、端口、libsimple 路径由 `dawnop-dawn.service` 的 `Environment=` 提供，
-> 进程环境优先于 `.env`，所以在 `.env` 里改它们不生效。
+> 生产库路径、端口、libsimple 路径由 `dawnop-native.service`（以及 JVM 回滚单元 `dawnop-dawn.service`）
+> 的 `Environment=` 提供，进程环境优先于 `.env`，所以在 `.env` 里改它们不生效。
+>
+> **K2 下载交接配置**（生产已在 `dawnop.com` 与 `dav.dawnop.com` 启用）：在 `/opt/dawnop/backend/.env`
+> 中设置 `DAWN_DOWNLOAD_HANDOFF=on` 与 `DAWN_DOWNLOAD_ORIGIN=https://<你的七牛域名>`（须与 `QINIU_DOMAIN` 一致，
+> 纯 HTTPS 源站无路径）。开启前须先完成 K2 表示回填（`--representation-backfill`，见 `docs/download-k2-maintenance.md`）
+> 并在私有 ops 仓的 Nginx vhost 中配好内部 `location = /_dawn_object` 代理块。
 
-**libsimple**（中文分词，写 `articles` 必须有它——FTS 触发器用 `tokenize='simple'`）：
+**libsimple**（中文分词，写 `articles` 必须有它，FTS 触发器用 `tokenize='simple'`）：
+Native 发布包已自带验过 SHA-256 的 `/opt/dawnop-dawn/native/current/extensions/libsimple.so`。
+若本地开发或 JVM 回滚环境需要单独放置：
 ```bash
-# 服务器连不上 GitHub releases，fetch_simple_ext.py 在上面跑不通 → 本地下好再传
-python3 scripts/fetch_simple_ext.py        # 本地（若本地也连不上，手动下 linux 版）
+# 服务器连不上 GitHub releases，fetch_simple_ext.py 在上面跑不通，需本地下好再传
+python3 scripts/fetch_simple_ext.py        # 本地（Linux x86_64 自动按 fixtures.lock.json 校验 SHA-256）
 scp config/extensions/libsimple.so <user>@<server>:/opt/dawnop/backend/extensions/
 ```
 
@@ -140,10 +156,9 @@ sudo chown -R dawnop:dawnop /opt/dawnop/data
 sudo chmod 750 /opt/dawnop/data
 sudo chmod 644 /opt/dawnop/data/dawnop.db
 ```
-> 以上权限是 **2026-08-14 在生产机上实测抄下来的**，不是推导的：`/opt/dawnop/data` =
-> `drwxr-x--- dawnop:dawnop`，库 = `-rw-r--r-- dawnop:dawnop`，`journal_mode=delete`。
-> 运维手册里没被机器核对过的那部分，默认当它是错的；单元文件那一半现在由
-> `scripts/check_server_drift.py` 盯着。
+> `/opt/dawnop/data` = `drwxr-x--- dawnop:dawnop`，库文件归属 `dawnop:dawnop`，
+> **必须处于 `journal_mode=wal`**（旁含 `-wal`/`-shm`；Native 与 JVM 启动均会拒绝非 WAL 库）。
+> 单元文件、备份配置与脚本一致性由 `scripts/check_server_drift.py` 核对。
 
 ### 2b. 七牛连通性自检
 改了 `.env` 里的七牛密钥、换了空间或域名之后，在服务器上（环境同服务）跑：
@@ -177,35 +192,28 @@ java -jar backend-dawn.jar --sweep-orphans --full --apply
 - 退出码：0 完成（含干跑）；1 有删除失败或列举失败；2 用法错误 / 宽限期过短 / 七牛配置不全。
 - 原 `wipe_qiniu.py`（清空整个空间）没有移植，故意的：它没有「安全规则」可言。
 
-### 3. Dawn 后端（生产）
+### 3. Dawn Native 后端（生产）与定时清理
 ```bash
-# 装 systemd unit 并设为开机自启
-sudo cp backend-dawn/deploy/dawnop-dawn.service /etc/systemd/system/    # 或 scp 后 mv
-sudo systemctl daemon-reload
-sudo systemctl enable dawnop-dawn     # deploy.sh 只 restart，不 enable——首次必须手动开
-
-# 放 GitHub token 供 deploy.sh 拉 artifact
+# 放 GitHub token 供 deploy-native.sh / deploy.sh 拉 artifact
 sudo install -m 600 /dev/stdin /opt/dawnop-dawn/.github-token   # 粘贴 PAT，Ctrl-D
 
 # 代理地址（artifact 下载那一段直连慢到不可用，理由见「一、日常更新」）
 sudo install -m 600 /dev/stdin /opt/dawnop-dawn/.deploy-proxy   # 一行 host:port，Ctrl-D
 
-# 首次部署（脚本装 jar + lib/、restart、健康检查）
-ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy.sh
+# 首次部署生产 Native（安装 dawnop-native.service / slice / dawnop-native-cleanup.{service,timer} 并启动校验）
+ssh <user>@<server> 'sudo bash -s' < backend-dawn/deploy/deploy-native.sh <full-sha>
 
-# 以下两条在服务器上跑
-curl -s http://127.0.0.1:8001/api/health    # 期望 {"status":"ok",...}
-systemctl is-enabled dawnop-dawn            # 期望 enabled（否则重启后站点不起）
+# 以下在服务器上跑
+curl -s http://127.0.0.1:8001/api/health          # 期望 {"status":"ok",...}
+systemctl is-enabled dawnop-native.service        # 期望 enabled
+systemctl is-active dawnop-native-cleanup.timer   # 期望 active
 ```
 
-> **首次部署没有自动回滚**：日常更新时 `deploy.sh` 会把在跑的 jar 存进 `/opt/dawnop-dawn/.prev`，
-> 新构建不健康就还原回去；首次部署没有「上一个构建」可还原，脚本会在开头就说明这一点，
-> 起不来时它把新 jar 留在原地、服务停着、退出码非 0。此时看
-> `journalctl -u dawnop-dawn -n 50 --no-pager`。
-
-> `dawnop-dawn.service` 开了 `ProtectSystem=strict` + `ReadWritePaths=/opt/dawnop/data`：
-> **服务只能写库那一个目录**。这正是库放在 `/opt/dawnop/data/` 而非 `backend/` 下的原因；
-> 改库路径必须同步改 `ReadWritePaths`，否则服务起得来、写库时报只读文件系统。
+> `dawnop-native.service` 与回滚单元 `dawnop-dawn.service` 均开启 `ProtectSystem=strict` +
+> `ReadWritePaths=/opt/dawnop/data`：**服务只能写库那一个目录**（包含 WAL/SHM 旁文件）。
+> 改库路径必须同步改 `ReadWritePaths`，否则服务写库时报只读文件系统。
+> 如需部署 JVM 回滚包，先拷 `dawnop-dawn.service` 与 `dawnop-paste-cleanup.{service,timer}`
+> 到 `/etc/systemd/system/` 并保持禁用状态，需要切回时再停用 Native 单元并启动 JVM 单元。
 
 ### 4. 前端
 ```bash
@@ -253,19 +261,16 @@ HTTPS 与证书（含 `storage.` / `cdn.` / `dav.` 子域名的通配符证书�
 
 ## 三、注意事项
 
-- **数据库**：SQLite 在 **`/opt/dawnop/data/dawnop.db`**。
-  `journal_mode` **实测是 `delete` 不是 WAL**（2026-08-14 读文件头第 18 字节 = 1，
-  且目录里没有 `-wal`/`-shm`）。这里以前写着 WAL，别再照抄。
-  - 权威来源：`dawnop-dawn.service` 的 `DAWN_DB_PATH`，与 `nginx-cutover.md` 的前置条件。
-  - **备份的就是这个文件**，每天自动一份，见「五、库备份」。热备份用
-    `sqlite3 <db> ".backup out.db"`，别直接 cp 一个正在写的库。
+- **数据库**：SQLite 在 **`/opt/dawnop/data/dawnop.db`**，强制 **`journal_mode=wal`**
+  （目录内伴随 `dawnop.db-wal` / `dawnop.db-shm`，Native 与 JVM 均在启动时校验 WAL 模式）。
+  - 权威来源：`dawnop-native.service`（及回滚单元 `dawnop-dawn.service`）的 `DAWN_DB_PATH`。
+  - **备份的就是这个库**，每天由 `dawnop-backup.timer` 经站点的 `--backup`（`VACUUM INTO` + 完整完整性与 FTS 校验）自动产出压缩快照，见「五、库备份」。切勿直接 `cp` 正在写的 WAL 库，也不要用旧系统 `sqlite3` CLI 写或 checkpoint 共享库。
   - 不在任何 rsync 范围内（`*.db` 已 exclude），更新代码不会动它。
-  - 表结构由 Dawn 的 `--migrate` 与启动时的 `create table if not exists` 维护，不要手改。
-  - 裸 `sqlite3` 打开这个库后**改 `articles` 会报 `no such tokenizer: simple`**——
-    FTS 触发器要 libsimple，命令行没加载它。要么 `.load` 它，要么走 API。
+  - 表结构由 Dawn 的 `--migrate` 维护，不要手改。
+  - 裸 `sqlite3` 打开这个库后**改 `articles` 会报 `no such tokenizer: simple`**（FTS 触发器要 libsimple）。
 - **密钥/账号**：只在服务器的 `/opt/dawnop/backend/.env`（权限 600），仓库只有 `config/.env.example`。
 - **端口**：对外只有 80/443（443 的接入方式见 `~/workspace/dawnop-ops/`）。后端本机端口：
-  `:8001` = Dawn（生产），`:8087` = Dawn playground，
+  `:8001` = Dawn Native 守护进程（`dawnop-native.service`，回滚时为 `dawnop-dawn.service`），`:8087` = Dawn playground，
   `:8222` = Vaultwarden 容器。这些全部只监听 `127.0.0.1`。
 - **CDN**：`cdn.dawnop.com` 回源分发 `/assets`，前端 `VITE_CDN_BASE` 在 `.env.local` 配（不入库）。
 - **fail2ban**：两个 jail 在跑——`sshd` 与 `dawnop-dav-auth`（封 `dav.dawnop.com` 的 WebDAV 鉴权爆破——
@@ -308,8 +313,9 @@ curl -s http://127.0.0.1:8001/api/health
 ## 五、库备份
 
 `/opt/dawnop/data/dawnop.db` 每天存一份压缩快照到 `/opt/dawnop/backups`，保留 14 份。
-脚本 [`backup-db.sh`](./backup-db.sh) 调站点的 `--backup <dest>`，默认运行正式 JVM jar
-及旁边完整 `lib/`，不依赖系统 SQLite CLI。维护命令对实际引擎执行 >=3.51.3 版本门，
+脚本 [`backup-db.sh`](./backup-db.sh) 调站点的 `--backup <dest>`，默认运行生产 Native 发布包
+（`/opt/dawnop-dawn/native/current/dawnop-native` + 包内 `libsimple.so`），不依赖系统 SQLite CLI；
+回滚 JVM 时可将 `BACKUP_ENGINE` 切回 `jvm`（使用正式 jar 及旁边完整 `lib/`）。维护命令对实际引擎执行 >=3.51.3 版本门，
 用 `VACUUM INTO` 取一致快照，再由同一连接 attach 副本，检查完整的
 `PRAGMA integrity_check` 结果与所有 FTS5 的 `integrity-check`（rank=1，同时验证外部正文）。
 任何失败都不压缩、不发布、不轮转；不运行 migrate，不修改源库日志模式。
@@ -339,24 +345,18 @@ sudo systemctl daemon-reload
 ```
 
 公开配置 [`backup-engine.conf`](./backup-engine.conf) 由 systemd `EnvironmentFile` 读取，
-包含 `BACKUP_ENGINE=jvm`、`BACKUP_JAR=/opt/dawnop-dawn/backend-dawn.jar`、JRE21 的
-`JAVA_HOME`/`PATH` 与 tokenizer 路径，不放任何密钥。脚本用 argv 数组执行引擎，
-不接受一整串 shell 命令。单元仍以 dawnop 运行，只允许库目录及备份目录写入；
-jar、lib/ 和扩展只读。`PrivateTmp` 允许 JDBC 解包内嵌引擎。
-安装前以 dawnop 身份核对 JRE 可执行、jar/lib/ 与扩展可读、所有父目录可遍历。
-
-S13 验收通过后，才可把 `BACKUP_ENGINE` 改为 `native`，其
-`BACKUP_NATIVE=/opt/dawnop-dawn/native/current/dawnop-native` 必须来自已验收的私有引擎包，
-不能指向随便链接系统 SQLite 的 ELF。同时把 `DAWN_SIMPLE_EXT` 改为
-`/opt/dawnop-dawn/native/current/extensions/libsimple.so`。native 包 constructor 的来源/版本门与 core
-版本门都必须保留；不配置全局 `LD_LIBRARY_PATH`。切换后重跑下面手动自检，记录配置
-偏离仓库默认 JVM 的原因。更改该文件后下一次 oneshot 直接读取，无需重启后端。
+默认包含 `BACKUP_ENGINE=native`、`BACKUP_NATIVE=/opt/dawnop-dawn/native/current/dawnop-native`、
+`DAWN_SIMPLE_EXT=/opt/dawnop-dawn/native/current/extensions/libsimple.so`（同时保留
+`BACKUP_JAR`、`JAVA_HOME`/`PATH` 供回滚切回 `BACKUP_ENGINE=jvm`），不放任何密钥。
+脚本用 argv 数组执行引擎，不接受一整串 shell 命令。单元仍以 dawnop 运行，只允许库目录及备份目录写入；
+`ReadOnlyPaths=/opt/dawnop-dawn -/opt/dawnop/backend/extensions` 使用 `-` 前缀保证旧扩展目录后续移除时单元仍可正常启动。
+更改该文件后下一次 oneshot 直接读取，无需重启后端。
 
 ### 自检
 
 ```bash
-sudo -u dawnop /usr/lib/jvm/java-21-openjdk-amd64/bin/java -jar /opt/dawnop-dawn/backend-dawn.jar --engine-info
-# 应是固定 JDBC 实际版本与 source id，且不打开业务库。
+sudo -u dawnop /opt/dawnop-dawn/native/current/dawnop-native --engine-info
+# 应输出固定私有 SQLite 3.54.1 路径、实际版本与 source id，且不打开业务库。
 sudo systemctl start dawnop-backup
 journalctl -u dawnop-backup -n 30 --no-pager
 # 必须出现 database backup verified 和 backup-db: 写入...；退出状态必须成功。
@@ -504,11 +504,12 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
 
 ### 后端与单元
 
-- 先部署 jar（JVM 启动时 `maintenance.migrate` 建表），再发 native 包：native 的 `check_schema` 要求聊天表已存在。
-- 两个 cleanup 单元（`dawnop-paste-cleanup.service`、`dawnop-native-cleanup.service`）各有第二行
-  `ExecStart=... --cleanup-chat`，在清剪贴板之后按每房保留期与条数上限清聊天消息、过期封禁与已删原文。
-  单元装在 `/etc/systemd/system`，drift 脚本不比对它们，所以更新后要手动拷贝并 `systemctl daemon-reload`，
-  再 `systemctl start dawnop-paste-cleanup` 看一次日志。
+- 生产由 `dawnop-native.service` 承接全部聊天室接口（含基于合作式 `WakeHub` 的 `GET /api/chat/rooms/{slug}/messages` 长轮询，
+  等待期间不占连接，关机前自动唤醒排空）；启动前自动执行 `maintenance.migrate` 建齐 `chat_*` 表。
+- 两个 cleanup 单元（`dawnop-native-cleanup.service` 生产、`dawnop-paste-cleanup.service` JVM 回滚）各有两行
+  `ExecStart=`，依次执行 `--cleanup-pastes` 与 `--cleanup-chat`，按每房保留期与条数上限清聊天消息、过期封禁与已删原文。
+  `deploy-native.sh` 自动安装并启用 `dawnop-native-cleanup.timer`（同时停用旧 `dawnop-paste-cleanup.timer`），
+  `scripts/check_server_drift.py` 现已一并核对 Native 单元与两套 cleanup 单元。
 - **`--cleanup-chat` 现在会调七牛**：聊天附件的清理要删对象（`/delete`）并请 CDN 刷新（`/v2/tune/refresh`，主机 `QINIU_FUSION_HOST`，
   默认 `fusion.qiniuapi.com`，缺省可不配）。两个 cleanup 单元已经带 `DAWNOP_ENV=/opt/dawnop/backend/.env`，里面的 `QINIU_ACCESS_KEY`、
   `QINIU_SECRET_KEY`、`QINIU_BUCKET`、`QINIU_DOMAIN` 就是所需凭据，单元不用改，**但出站网络要通**（单元没有 `IPAddressDeny`；
@@ -530,8 +531,6 @@ STUN 端口放行）见 Tailcat 调研与原型报告；它不能放在普通 HT
   对象级 `Cache-Control`（`chgm`）管不住这件事：`imageView2` 的产物不继承它，仍是一年。过期后边缘节点回源校验，对象已删就回 404。
   于是销毁后的残留上限是：刷新生效时约 1 分钟；刷新没生效时不超过 5 分钟。浏览器本地缓存不在此列，读链接本身最多存活
   `urls_expire_at` 那么久。验收：销毁后 5 分钟请求缩略图、预览图、下载三种形式，应全部 404。
-- native 臂**不承接**聊天：nginx 白名单只有精确路径（`/api/health` 等），`/api/chat/*` 落在默认的 JVM
-  `location /api/`。不要把它加进 native 白名单（native 的 hub 不等待，会退化为短轮询）。
 - 运维开关：设置 `max_waiters=0` 关长轮询（全部退化为短轮询）；后台把房间全部锁定则只读。
 
 ### nginx（私有运维笔记里）
